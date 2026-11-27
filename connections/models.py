@@ -1,0 +1,136 @@
+"""Providers, bank links, accounts, balances and untouched source payloads."""
+
+from django.db import models
+from django.db.models import Q
+
+from spending.money import currency_check
+
+
+class ConnectorType(models.TextChoices):
+    ENABLE_BANKING = "enable_banking", "Enable Banking"
+    TRADING212 = "trading212", "Trading 212 API + CSV"
+    SCHWAB = "schwab", "Schwab Trader API"
+    SIMPLEFIN = "simplefin", "SimpleFIN Bridge"
+    FILE = "file", "File import"
+    MANUAL = "manual", "Manual entry"
+
+
+class Institution(models.Model):
+    """One per provider (19 rows, seeded by migration)."""
+
+    name = models.CharField(max_length=100, unique=True)
+    country = models.CharField(max_length=2, help_text="ISO 3166-1 alpha-2")
+    connector_type = models.CharField(max_length=20, choices=ConnectorType.choices)
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class Connection(models.Model):
+    """One bank link. Credentials live in Secret Manager; we keep only a reference."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        ACTIVE = "active", "Active"
+        EXPIRED = "expired", "Expired"
+        ERROR = "error", "Error"
+        REVOKED = "revoked", "Revoked"
+
+    institution = models.ForeignKey(
+        Institution, on_delete=models.PROTECT, related_name="connections"
+    )
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    consent_expires_at = models.DateTimeField(null=True, blank=True)
+    secret_ref = models.CharField(
+        max_length=255, blank=True, help_text="Secret Manager resource name, never the secret"
+    )
+    last_synced_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self) -> str:
+        return f"{self.institution} ({self.get_status_display()})"
+
+
+class Account(models.Model):
+    """A normalised account at a provider."""
+
+    class Type(models.TextChoices):
+        CURRENT = "current", "Current"
+        SAVINGS = "savings", "Savings"
+        CARD = "card", "Card"
+        LOAN = "loan", "Loan"
+        BROKER = "broker", "Broker"
+        PENSION = "pension", "Pension"
+
+    connection = models.ForeignKey(Connection, on_delete=models.PROTECT, related_name="accounts")
+    external_id = models.CharField(max_length=255, help_text="Provider's account id")
+    name = models.CharField(max_length=200)
+    type = models.CharField(max_length=20, choices=Type.choices)
+    currency = models.CharField(max_length=3)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["connection", "external_id"], name="account_unique_external_id"
+            ),
+            currency_check("account"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.currency})"
+
+
+class BalanceSnapshot(models.Model):
+    """Daily balance per account; the source of net-worth history."""
+
+    account = models.ForeignKey(Account, on_delete=models.CASCADE, related_name="balances")
+    as_of = models.DateField()
+    amount = models.BigIntegerField(help_text="Minor units")
+    currency = models.CharField(max_length=3)
+    amount_gbp = models.BigIntegerField(null=True, blank=True, help_text="Pence")
+
+    class Meta:
+        ordering = ["-as_of"]
+        constraints = [
+            models.UniqueConstraint(fields=["account", "as_of"], name="balance_one_per_day"),
+            currency_check("balancesnapshot"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.account} @ {self.as_of}"
+
+
+class RawRecord(models.Model):
+    """Untouched source data, stored before normalising so every stage can re-run."""
+
+    class Kind(models.TextChoices):
+        ACCOUNTS = "accounts", "Accounts"
+        BALANCES = "balances", "Balances"
+        TRANSACTIONS = "transactions", "Transactions"
+        FILE = "file", "File import"
+
+    connection = models.ForeignKey(Connection, on_delete=models.PROTECT, related_name="raw_records")
+    kind = models.CharField(max_length=20, choices=Kind.choices)
+    payload = models.JSONField()
+    fetched_at = models.DateTimeField()
+    hash = models.CharField(max_length=64, help_text="SHA-256 of the canonical payload")
+
+    class Meta:
+        ordering = ["-fetched_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["connection", "kind", "hash"], name="rawrecord_unique_payload"
+            ),
+            models.CheckConstraint(condition=~Q(hash=""), name="rawrecord_hash_not_empty"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.connection} {self.kind} @ {self.fetched_at:%Y-%m-%d %H:%M}"
