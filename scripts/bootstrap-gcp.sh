@@ -36,6 +36,11 @@ owner_id=$(gh api "repos/$REPO" --jq .owner.id)
     -var "staging_project_id=$STAGING_PROJECT"
 )
 
+# Create the (empty) app-layer state so the read-only CI identity can plan.
+terraform -chdir=infra/app init -input=false -reconfigure \
+  -backend-config="bucket=$BUCKET" -backend-config="prefix=app" >/dev/null
+rm -rf infra/app/.terraform
+
 # Django secret key: created once, out of Terraform state.
 if ! gcloud secrets describe django-secret-key --project "$PROJECT" >/dev/null 2>&1; then
   gcloud secrets create django-secret-key --project "$PROJECT" \

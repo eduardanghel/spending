@@ -32,7 +32,7 @@ jobs:
       DATABASE_URL: postgres://spending:spending@localhost:5432/spending
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
       - run: uv sync --frozen
@@ -87,9 +87,11 @@ jobs:
         env:
           BUCKET: ${{ vars[format('GCP_{0}_STATE_BUCKET', matrix.key)] }}
         run: |
-          terraform init -input=false -backend-config="bucket=$BUCKET" -backend-config="prefix=app"
           set +e
-          terraform plan -input=false -lock=false -no-color -var-file="../envs/${{ matrix.env }}.tfvars" > plan.txt 2>&1
+          {
+            terraform init -input=false -no-color -backend-config="bucket=$BUCKET" -backend-config="prefix=app" &&
+            terraform plan -input=false -lock=false -no-color -var-file="../envs/${{ matrix.env }}.tfvars"
+          } > plan.txt 2>&1
           code=$?
           set -e
           cat plan.txt
