@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# Stateless reconciler for the agent pipeline (CLAUDE.md "How work flows").
+# Each run reads GitHub state and takes at most one step forward. Strictly one
+# thing at a time: one agent run, one deploy, one open agent PR.
+#
+#   1. Something running (agent run or staging deploy)        -> wait
+#   2. Agent PR: CI red -> fix | CI green, unreviewed -> review
+#                review rejected -> fix | approved -> merge + deploy staging
+#      (3 fix rounds, then Eddie is asked)
+#   3. Merged plan PR not yet applied                           -> create/rewrite issues
+#   4. Last staging deploy failed                               -> file a bug
+#   5. Issue merged + deployed, awaiting verification           -> verify
+#   6. Milestone finished                                       -> release email
+#   7. Otherwise                                                -> next ready issue (plan or build)
+#
+# Labels: ready, in-progress, verifying, agent-pr, kind:plan, kind:chunk, bug,
+#         deploy-failure, needs-human, human-task, hold, draft, release,
+#         fix-N (rounds on a PR), attempt-N (runs on an issue).
+set -euo pipefail
+
+R="${GITHUB_REPOSITORY:?}"
+OWNER="${OWNER:-eduardanghel}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+MAX_FIX=3
+MAX_ATTEMPTS=3
+DRY_RUN="${DRY_RUN:-false}"
+
+log() { echo "orchestrator: $*"; }
+act() { log "→ $*"; [ "$DRY_RUN" = true ] || "$@"; }
+count_labels() { jq -r --arg p "$1" '[.labels[].name | select(startswith($p))] | length'; }
+has_label() { jq -e --arg l "$1" '[.labels[].name] | index($l) != null' >/dev/null; }
+dispatch() { act gh workflow run agent.yml -R "$R" --ref main -f mode="$1" -f number="$2"; }
+ensure_label() { act gh label create "$1" -R "$R" --color "${2:-EDEDED}" --force >/dev/null; }
+
+if [ "${AGENTS_PAUSED:-false}" = true ]; then log "paused (repo variable AGENTS_PAUSED=true)"; exit 0; fi
+
+active_runs() {
+  gh run list -R "$R" --workflow "$1" --limit 30 --json status,event \
+    --jq '[.[] | select(.status != "completed" and .event == "workflow_dispatch")] | length'
+}
+deploy_running() {
+  gh run list -R "$R" --workflow deploy-staging.yml --limit 10 --json status \
+    --jq '[.[] | select(.status != "completed")] | length'
+}
+
+apply_plan() {  # $1 = plan issue number, $2 = merged PR number
+  local f
+  f=$(gh pr view "$2" -R "$R" --json files --jq '.files[].path | select(endswith(".issues.json"))' | head -1)
+  if [ -z "$f" ]; then
+    act gh issue comment "$1" -R "$R" --body "@$OWNER The plan PR #$2 merged without a \`docs/plans/*.issues.json\` file, so no issues were created. Needs a look."
+    act gh issue edit "$1" -R "$R" --add-label needs-human
+    return
+  fi
+  local tmp; tmp=$(mktemp)
+  gh api "repos/$R/contents/$f?ref=main" -H "Accept: application/vnd.github.raw" > "$tmp"
+  if [ "$DRY_RUN" = true ]; then log "→ apply $f"; else python3 -I "$HERE/apply-plan.py" "$tmp"; fi
+  act gh issue close "$1" -R "$R" --reason completed --comment "Plan merged in #$2 and applied: issues created or rewritten from \`$f\`."
+}
+
+# --- 1. Anything in flight? ---------------------------------------------------
+if [ "$(active_runs agent.yml)" -gt 0 ]; then log "agent run in progress; waiting"; exit 0; fi
+if [ "$(deploy_running)" -gt 0 ]; then log "staging deploy in progress; waiting"; exit 0; fi
+
+# --- 2. Agent PRs ---------------------------------------------------------------
+busy=false
+for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq '.[].number'); do
+  info=$(gh pr view "$pr" -R "$R" --json headRefOid,headRefName,mergeable,labels,title,body)
+  if has_label needs-human <<<"$info" || has_label hold <<<"$info"; then
+    log "PR #$pr parked (needs-human/hold)"; continue
+  fi
+  busy=true
+  sha=$(jq -r .headRefOid <<<"$info")
+  ci=$(gh run list -R "$R" --workflow ci.yml --commit "$sha" --json status,conclusion,event,databaseId \
+        --jq '[.[] | select(.event == "push")][0] // empty')
+  if [ -z "$ci" ]; then log "PR #$pr: CI not started for ${sha:0:7}"; continue; fi
+  if [ "$(jq -r .status <<<"$ci")" != completed ]; then log "PR #$pr: CI running"; continue; fi
+  conclusion=$(jq -r .conclusion <<<"$ci")
+  review=$(gh api "repos/$R/commits/$sha/statuses" --jq '[.[] | select(.context == "agent-review")][0].state // empty')
+
+  blocked_reason=""
+  case "$conclusion" in
+    success) ;;
+    cancelled) act gh run rerun "$(jq -r .databaseId <<<"$ci")" -R "$R"; exit 0 ;;
+    *) blocked_reason="CI failed" ;;
+  esac
+  if [ -z "$blocked_reason" ]; then
+    case "$review" in
+      "") log "PR #$pr: CI green, dispatching independent review"; dispatch review "$pr"; exit 0 ;;
+      failure) blocked_reason="the independent review requested changes" ;;
+      success) ;;
+      *) log "PR #$pr: review status '$review'"; continue ;;
+    esac
+  fi
+
+  if [ -n "$blocked_reason" ]; then
+    n=$(count_labels fix- <<<"$info")
+    if [ "$n" -lt "$MAX_FIX" ]; then
+      ensure_label "fix-$((n + 1))" BFD4F2
+      act gh pr edit "$pr" -R "$R" --add-label "fix-$((n + 1))"
+      dispatch fix "$pr"
+    else
+      act gh pr edit "$pr" -R "$R" --add-label needs-human
+      act gh pr comment "$pr" -R "$R" --body "@$OWNER This PR is still blocked ($blocked_reason) after $MAX_FIX fix rounds, so it needs your judgement. The latest review and fix reports are above. Reply here with how to proceed, and your reply re-queues it."
+    fi
+    exit 0
+  fi
+
+  # CI green + review approved.
+  case "$(jq -r .mergeable <<<"$info")" in
+    MERGEABLE)
+      title=$(jq -r .title <<<"$info")
+      why=$(jq -r .body <<<"$info" | sed -n 's/^<!-- why: \(.*\) -->$/\1/p' | head -1)
+      act gh pr merge "$pr" -R "$R" --merge --delete-branch --match-head-commit "$sha" \
+        --subject "$title (#$pr)" --body "${why:-Merged after CI and an independent agent review.}"
+      branch=$(jq -r .headRefName <<<"$info")
+      if [[ "$branch" =~ ^claude/issue-([0-9]+)$ ]]; then
+        issue="${BASH_REMATCH[1]}"
+        if has_label kind:plan <<<"$info"; then
+          apply_plan "$issue" "$pr"
+        else
+          act gh issue edit "$issue" -R "$R" --add-label verifying --remove-label ready
+          act gh issue comment "$issue" -R "$R" --body "Merged in #$pr. It will be verified on staging after the deploy."
+        fi
+      fi
+      act gh workflow run deploy-staging.yml -R "$R" --ref main
+      exit 0 ;;
+    CONFLICTING)
+      act gh pr edit "$pr" -R "$R" --add-label needs-human
+      act gh pr comment "$pr" -R "$R" --body "@$OWNER This PR conflicts with main. Agents don't rebase or force-push, so it needs a manual merge of main into the branch, or closing so the issue can be redone. Reply here once it's resolved." ;;
+    *) log "PR #$pr: mergeability unknown; will retry" ;;
+  esac
+done
+if [ "$busy" = true ]; then exit 0; fi
+
+# --- 3. Merged plans not yet applied (e.g. a previous apply failed) ---------------
+for n in $(gh issue list -R "$R" --label kind:plan --state open --json number --jq '.[].number'); do
+  merged=$(gh pr list -R "$R" --head "claude/issue-$n" --state merged --json number --jq '.[0].number // empty')
+  if [ -n "$merged" ]; then apply_plan "$n" "$merged"; exit 0; fi
+done
+
+# --- 4. Broken staging? -------------------------------------------------------------
+last=$(gh run list -R "$R" --workflow deploy-staging.yml --branch main --limit 1 \
+        --json conclusion,headSha,databaseId,url --jq '.[0] // empty')
+last_ok=false
+if [ -n "$last" ] && [ "$(jq -r .conclusion <<<"$last")" = success ]; then last_ok=true; fi
+if [ -n "$last" ] && [ "$(jq -r .conclusion <<<"$last")" = failure ]; then
+  open=$(gh issue list -R "$R" --label deploy-failure --state open --json number --jq 'length')
+  if [ "$open" = 0 ]; then
+    sha=$(jq -r .headSha <<<"$last"); url=$(jq -r .url <<<"$last"); id=$(jq -r .databaseId <<<"$last")
+    logs=$(gh run view "$id" -R "$R" --log-failed 2>/dev/null | tail -n 150 | cut -c1-300 || true)
+    ms=$(gh api "repos/$R/milestones?state=open&sort=due_on" --jq 'sort_by(.title) | .[0].title // empty')
+    # shellcheck disable=SC2016
+    act gh issue create -R "$R" --label ready --label bug --label deploy-failure ${ms:+--milestone "$ms"} \
+      --title "Staging deploy failed at ${sha:0:7}" \
+      --body "$(printf 'The staging deploy of %s failed: %s\n\nThis includes the acceptance tests, which run after the deploy. Find the root cause and fix it. Use `gcloud logging read` and Error Reporting on the staging project if it fails at runtime.\n\n<details><summary>Failed step log (tail)</summary>\n\n```\n%s\n```\n</details>' "$sha" "$url" "$logs")"
+    exit 0
+  fi
+fi
+
+# --- 5. Verify merged work on staging ------------------------------------------------
+if [ "$last_ok" = true ]; then
+  v=$(gh issue list -R "$R" --label verifying --state open --json number --jq 'sort_by(.number) | .[0].number // empty')
+  if [ -n "$v" ]; then dispatch verify "$v"; exit 0; fi
+fi
+
+# --- 6. Finished milestones -> release email -------------------------------------------
+milestones=$(gh api "repos/$R/milestones?state=all&per_page=100" --jq 'sort_by(.title) | .[] | .title')
+while IFS= read -r ms; do
+  [ -n "$ms" ] || continue
+  open_work=$(gh issue list -R "$R" --milestone "$ms" --state open --limit 200 --json labels \
+    --jq '[.[] | select([.labels[].name] | (index("human-task") or index("release")) | not)] | length')
+  done_chunks=$(gh issue list -R "$R" --milestone "$ms" --state closed --label kind:chunk --limit 200 --json number --jq 'length')
+  if [ "$open_work" = 0 ] && [ "$done_chunks" -gt 0 ]; then
+    if [ "$(gh issue list -R "$R" --label release --state all --limit 100 --json title | jq --arg t "Release ${ms%% *} to prod" '[.[] | select(.title == $t)] | length')" = 0 ]; then
+      list=$(gh issue list -R "$R" --milestone "$ms" --state closed --label kind:chunk --limit 200 --json number,title --jq '.[] | "- #\(.number) \(.title)"')
+      ensure_label release 1D76DB
+      act gh issue create -R "$R" --label release --milestone "$ms" --title "Release ${ms%% *} to prod" --body "@$OWNER **$ms** is complete and verified on staging. You can promote it to prod whenever you like.
+
+**Deploy:** Actions → *Deploy prod* → *Run workflow* (leave the commit blank to promote the last staging deploy): https://github.com/$R/actions/workflows/deploy-prod.yml
+
+**What's in it**
+$list
+
+Close this issue once it's deployed."
+      exit 0
+    fi
+  fi
+done <<<"$milestones"
+
+# --- 7. Next issue -------------------------------------------------------------------
+issues=$(gh issue list -R "$R" --label ready --state open --limit 300 --json number,labels,body,milestone)
+
+# Release issues whose agent run died without cleaning up (nothing is running now).
+for n in $(jq -r '.[] | select([.labels[].name] | index("in-progress")) | .number' <<<"$issues"); do
+  act gh issue edit "$n" -R "$R" --remove-label in-progress
+done
+
+candidates=$(jq -r '
+  [ .[] | select([.labels[].name] | (index("needs-human") or index("hold") or index("verifying") or index("human-task")) | not) ]
+  | sort_by(([.labels[].name] | index("bug") | not), (.milestone.title // "~"), .number)
+  | .[].number' <<<"$issues")
+
+prev_milestone_open() {  # open non-human issues in the milestone before $1
+  local prev
+  prev=$(awk -v m="$1" 'BEGIN{p=""} $0==m{print p; exit} {p=$0}' <<<"$milestones")
+  [ -n "$prev" ] || { echo 0; return; }
+  gh issue list -R "$R" --milestone "$prev" --state open --limit 200 --json labels \
+    --jq '[.[] | select([.labels[].name] | (index("human-task") or index("release")) | not)] | length'
+}
+
+for n in $candidates; do
+  issue=$(jq --argjson n "$n" '.[] | select(.number == $n)' <<<"$issues")
+  mode=build
+  if has_label kind:plan <<<"$issue"; then
+    mode=plan
+    ms=$(jq -r '.milestone.title // ""' <<<"$issue")
+    if [ "$(prev_milestone_open "$ms")" != 0 ]; then continue; fi  # plan just in time
+  fi
+  deps=$(jq -r '.body // ""' <<<"$issue" | grep -iE '^\s*depends on' | grep -oE '#[0-9]+' | tr -d '#' || true)
+  blocked=false
+  for d in $deps; do
+    [ "$(gh issue view "$d" -R "$R" --json state --jq .state)" = CLOSED ] || { blocked=true; break; }
+  done
+  if [ "$blocked" = true ]; then continue; fi
+
+  a=$(count_labels attempt- <<<"$issue")
+  if [ "$a" -ge "$MAX_ATTEMPTS" ]; then
+    act gh issue edit "$n" -R "$R" --add-label needs-human
+    act gh issue comment "$n" -R "$R" --body "@$OWNER The agent tried this $MAX_ATTEMPTS times without producing a PR. The run logs are linked in the comments above. Reply here with guidance and it will try again."
+    continue
+  fi
+  ensure_label "attempt-$((a + 1))"
+  act gh issue edit "$n" -R "$R" --add-label in-progress --add-label "attempt-$((a + 1))"
+  dispatch "$mode" "$n"
+  exit 0
+done
+
+log "nothing to do"

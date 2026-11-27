@@ -1,107 +1,156 @@
 # CLAUDE.md
 
-Personal finance aggregator: Django on Cloud Run (GCP, europe-west2), iOS app later.
-**`docs/spec.md` is the source of truth for what to build.** This file is how to work.
+Personal finance aggregator: Django on Cloud Run (GCP, europe-west2), with an iOS app later.
+`docs/spec.md` says what to build. This file says how to work. It overrides any skill's
+defaults.
 
-Most runs here are unattended agents dispatched from GitHub issues by
-`.github/workflows/orchestrator.yml`. Nobody reads your output until something
-breaks, so leave the repo better documented than you found it.
+Most runs are unattended agents dispatched by `.github/workflows/orchestrator.yml`.
+Eddie (the owner) isn't watching. He reads the daily summary email and answers questions
+you raise in issues.
 
-## How a task flows
+## How work flows
 
-1. The orchestrator picks the next open issue labelled `ready` (bugs first, then
-   by milestone, skipping issues whose `Depends on: #n` aren't closed) and runs
-   `agent.yml` on branch `claude/issue-<n>`.
-2. You implement it, `make check` passes, you commit and `git push origin <branch>`.
-3. The workflow opens the PR. CI runs. Green CI → the orchestrator squash-merges
-   and deploys to **staging**. Red CI → you get up to 3 fix runs, then `needs-human`.
-4. A failed staging deploy becomes a `bug` issue that is picked up next.
-5. **Prod is deployed only by the human** ("Deploy prod" workflow). GCP refuses
-   the prod deployer identity to anything else. Don't try to work around this.
+```
+Plan M<n> issue ──► plan PR (milestone spec + plan + rewritten issues) ──► review ──► merge
+                                                                                         │
+       ┌─────────────── one issue per plan chunk, created or updated from the plan ◄─────┘
+       ▼
+build PR ──► CI ──► independent review ──► merge ──► staging deploy + acceptance tests ──► verify ──► closed
+   ▲          │            │                                   │                              │
+   └── fix ◄──┴────────────┘                                   └──────── bug issue ◄──────────┘ (on failure)
+```
+
+- **Plan** (superpowers:brainstorming → writing-plans). It starts once the previous milestone
+  is finished. You may research and amend `docs/spec.md`, and you must rewrite the
+  milestone's existing issues from what you learn.
+- **Build** (superpowers:subagent-driven-development + TDD). One plan chunk per PR.
+- **Review.** A separate agent with fresh context and no access to your reasoning. It
+  approves, or requests changes that go to a fix run, up to 3 rounds before Eddie is asked.
+- **Verify.** After the staging deploy, a separate agent checks every acceptance criterion
+  against evidence from staging. **An issue is done only when it's verified, not when it's
+  merged.**
+- **Prod.** Eddie deploys prod by hand, about once per milestone, from a release-note email.
+  GCP refuses the prod deployer to anything but his own manual run. Don't try to work around this.
+- **One thing at a time:** one agent run, one open agent PR, one deploy.
+
+## When to ask Eddie, and when not to
+
+Decide everything yourself and record it as a **Ruling** (`decision - why - cost if wrong`)
+in your PR summary, or in `docs/decisions.md` if it outlives the PR. A reversible wrong call
+costs some rework. A run parked on a question costs a day.
+
+**Ask only for these** (return `needs_approval` with a self-contained question). The
+workflow tags `@eduardanghel` in the issue, which emails him, and he replies there:
+1. Spending money, or a new paid service or plan.
+2. Dropping or shrinking something that's in v1 scope in `docs/spec.md`.
+3. Weakening the security model: scopes, auth, data exposure, who can reach what.
+4. Anything touching prod or real financial data.
+5. Irreversible operations: deleting data, rotating credentials, destroying infrastructure.
+6. Edits to this file's "Rules", "Domain invariants" or "Writing" sections, to
+   `infra/bootstrap/`, or anything under `.github/workflows/`. You can't push workflow
+   files, so put the exact diff in the question.
+
+Return `blocked` (also tagged) only for things only Eddie can physically do, such as
+creating an account or pasting a key.
 
 ## Rules
 
-- **Scope:** do exactly the issue. Found something else? Note it in the PR body
-  under "Follow-ups". Don't fix it in passing.
-- **Decide, don't stall.** When the spec is silent and the choice is reversible,
-  pick the simplest sensible option and add a line to `docs/decisions.md`
-  (date, issue, decision, why). Return `blocked` only for things only the human
-  can do: accounts, credentials, payments, irreversible choices, or edits under
-  `.github/workflows/` (the agent's GitHub App can't push workflow changes; put
-  the exact diff in `blocked_reason`).
-- **Tests first** for domain logic (ingest, FX, transfer matching, refunds,
-  subscriptions, trips, budgets). Write the failing test, then the code.
-  Transfer matching and money totals need thorough, adversarial tests: they decide
-  whether every number in the app is right.
+- **Scope:** do your issue. Note anything else under "Follow-ups" in the PR summary.
+- **Tests first** for domain logic. Transfer matching and money totals need adversarial
+  tests, because they decide whether every number in the app is right.
 - **Never weaken a test to get green.** If a test is wrong, say why in the commit.
-- **No network in tests.** Connectors are tested against recorded fixtures in
-  `tests/fixtures/<connector>/`. Build fixtures from the provider's documented
-  response shapes or sandbox output. Fixtures must be synthetic: never real names,
-  IBANs, account numbers or real transactions.
+- **No network in unit tests.** Connectors are tested against fixtures in
+  `tests/fixtures/<connector>/`. Fixtures are synthetic: never real names, IBANs,
+  account numbers or transactions.
+- **Acceptance tests** (`tests/acceptance/`, own config in `tests/acceptance/pytest.ini`)
+  run as the `acceptance` Cloud Run job on staging after every deploy, against the staging
+  API (`API_URL`), database and provider sandboxes. Each issue's acceptance criteria need
+  tests here, or a stated reason why a criterion can't be checked on staging.
+- **Architecture:** `docs/architecture.md` (written in the M1 plan) is binding. To change
+  it, add a decision record in `docs/decisions.md` in the same PR. The reviewer holds every
+  PR to it.
+- **Spec changes:** edit `docs/spec.md` freely when the evidence supports it, outside the
+  approval categories. Log each change in its "Amendments" section with date, what, why and source.
 
 ## Domain invariants (non-negotiable)
 
-- Money is `int` minor units + ISO 4217 currency code. Never `float`. FX rates are
-  `Decimal`. Rounding happens once, when you convert to GBP, with ROUND_HALF_EVEN.
-- Read-only everywhere: never wire payment, transfer or order endpoints, and never
-  request write scopes.
-- The LLM categoriser sends only merchant, amount, currency, country and MCC. Never
-  account identifiers, names or descriptions that might contain them.
+- Money is `int` minor units + ISO 4217 currency. Never `float`. FX rates are `Decimal`.
+  Round once, converting to GBP, with ROUND_HALF_EVEN.
+- Read-only everywhere: never wire payment, transfer or order endpoints, and never request write scopes.
+- The LLM categoriser sends only merchant, amount, currency, country and MCC.
 - Don't log transaction contents (merchant, amount, description) at INFO or above.
-  Logs go to Cloud Logging, which the CI reader identity can see.
 - Provider secrets live in Secret Manager. The DB holds only `secret_ref`.
+
+## Writing
+
+Everything you write is read by a busy human: commits, PR descriptions, issues, comments,
+specs and summaries.
+- **Sound like a person.** Plain sentences. No stacked jargon, no symbol soup, no
+  "leveraging robust synergies", no wall of bullets where two sentences would do.
+- If a sentence needs reading twice, rewrite it.
+
+**Commits**
+- Make them **atomic, but not tiny.** One commit is one coherent, working step: a feature
+  slice with its tests, a refactor, a fix. Don't commit after every file. Don't mix
+  unrelated changes. A reviewer should be able to read the history as the story of the change.
+- Format: a **title** (imperative, 72 characters at most, no trailing period), a blank line,
+  then **1-2 paragraphs of 2-3 sentences at most**. The body explains **why** the change is
+  being made, not how. The diff shows how.
+- `.githooks/commit-msg` enforces the format (agent runs enable it). Locally, run `make hooks` once.
+
+  ```
+  Match card repayments before generic transfers
+
+  A card repayment looks like any other transfer between own accounts, so the
+  generic matcher was pairing it with the wrong leg about once a month. That
+  double-counted the repayment as spend.
+  ```
+
+**PR descriptions** open with a short paragraph on why the PR exists. Then come the
+sections your mode asks for, written in prose where you can. **History is kept**: PRs merge
+with a merge commit, never squashed, so each commit has to stand on its own.
 
 ## Commands
 
 ```bash
 uv sync                      # install (Python 3.13, uv-managed)
-make db                      # local Postgres 16 via docker compose (agents: already running in CI)
-make check                   # ruff + format check + mypy --strict + pytest   ← must pass before push
+make db                      # local Postgres 16 (agent runs: already on localhost:5432)
+make check                   # ruff + format check + mypy --strict + pytest, must pass before push
 make fmt                     # autofix lint + format
-uv add <pkg> / uv add --dev <pkg>
+make hooks                   # enable the commit-msg hook
 uv run python manage.py makemigrations   # CI fails if models and migrations drift
 ```
 
-In agent runs, Postgres is already on `localhost:5432` (`DATABASE_URL` is set).
-
 ## Infrastructure
 
-- `infra/app/`: everything the app needs. CI applies it, on every merge to staging
-  and on human-run deploys to prod. Add resources here. Secret *containers* go in
-  Terraform; secret *values* never do (they'd land in state). If a new secret needs
-  a value, return `blocked` and say exactly what to `gcloud secrets versions add`.
-- `infra/bootstrap/`: WIF, CI service accounts, Artifact Registry, APIs. **Human-only.**
-  Don't edit it. If you need a new API enabled or role granted, ask via `blocked`.
-- `infra/envs/{staging,prod}.tfvars`: per-environment values.
-- The image is the Terraform variable `image`, so code and config roll out together
-  in one revision. Deploy order: build → `terraform apply -var image=…` → run the
-  `migrate` job → smoke test `/health`. When planning by hand, pass the live image
-  (see `.github/workflows/ci.yml`), or the plan will show it reverting to a placeholder.
-- **New code is live about a minute before its migrations finish**, and prod lags
-  staging. `/health` must never touch the DB. Write backwards-compatible migrations:
-  expand first, contract in a later PR.
-- Cloud Run reserves URL paths ending in `z` (`/healthz`), so don't use them.
-- `terraform fmt -recursive infra` before pushing. To plan against staging in an
-  agent run (read-only credentials are active):
+- `infra/app/`: everything the app needs. CI applies it on every staging deploy, and on
+  Eddie's prod deploys. Secret *containers* go in Terraform. Secret *values* never do:
+  return `blocked` with the exact `gcloud secrets versions add` command.
+- `infra/bootstrap/`: WIF, CI identities, registry and APIs. Human-only (approval category 6).
+- The image is the Terraform variable `image`, so code and config roll out together.
+  Deploy order: build, then `terraform apply -var image=…`, then the `migrate` job, then
+  `/health` smoke, then the `acceptance` job (staging only). Plan by hand with the live
+  image (see `ci.yml`).
+- **New code is live about a minute before its migrations finish**, and prod lags staging.
+  `/health` never touches the DB. Migrations are backwards-compatible: expand first,
+  contract in a later PR.
+- Cloud Run reserves paths ending in `z` (`/healthz`), so don't use them.
+- `terraform fmt -recursive infra` before pushing. To plan against staging (agent runs
+  have read-only credentials):
   `cd infra/app && terraform init -backend-config=bucket=$GCP_STAGING_STATE_BUCKET -backend-config=prefix=app && terraform plan -lock=false -var-file=../envs/staging.tfvars`
-- Debug staging: `gcloud logging read 'resource.type="cloud_run_revision"' --project $GCP_STAGING_PROJECT --limit 50 --freshness 1h`
+- Debug staging with `gcloud logging read 'resource.type="cloud_run_revision"' --project $GCP_STAGING_PROJECT --freshness 1h`
   and `gcloud run jobs executions list --project $GCP_STAGING_PROJECT --region europe-west2`.
-- Staging uses provider **sandboxes** (e.g. Enable Banking's mock ASPSP). Real bank
-  data exists only in prod.
+- Staging uses provider **sandboxes**. Real bank data exists only in prod.
 
 ## Layout
 
 ```
-spending/        Django project (settings from env vars; see .env.example)
-<app>/           Django apps: connections, ledger, insights, notify (per spec)
-tests/           pytest; fixtures/<connector>/ for recorded payloads
-infra/           Terraform (see above)
-docs/spec.md     what to build          docs/decisions.md   choices made along the way
-.github/         CI, deploy, agent, orchestrator (human-edited only)
+spending/            Django project (settings from env; see .env.example)
+<app>/               connections, ledger, insights, notify
+tests/               unit tests; fixtures/<connector>/; acceptance/ (runs on staging)
+infra/               Terraform (see above)
+docs/spec.md         what to build (with Amendments)    docs/architecture.md  how it's built
+docs/specs/          milestone design specs             docs/plans/           implementation plans + issue sets
+docs/research/       research notes with sources        docs/decisions.md     decision records
+.github/workflows/   CI, deploy, agent prompts, orchestrator (human-only)
 ```
-
-## Commits and PRs
-
-- Small, focused commits with imperative subjects. One issue, one PR.
-- PR summary (your `summary` output): what changed, how you tested it, risks,
-  follow-ups, and any `docs/decisions.md` entries you added.

@@ -249,3 +249,12 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 - [ ] Set the large-transaction threshold (default £250) and per-category budgets
 - [ ] Enter APR and promo end dates for each card and loan
 - [ ] Decide the category tree (start from a 12-category default?)
+
+## Amendments
+
+Changes agents (or Eddie) made to this spec after 27 Nov 2026, newest last. Each line
+gives the date, what changed, why, and a source or link. Changes in a CLAUDE.md approval
+category need Eddie's sign-off first.
+
+| Date | Change | Why | Source |
+| --- | --- | --- | --- |

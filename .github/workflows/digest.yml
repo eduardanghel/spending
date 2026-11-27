@@ -1,0 +1,73 @@
+name: Daily summary
+
+# 07:30 UTC every morning. Facts are gathered by a script; a cheap model turns
+# them into a short email. Delivery: an @-mention on the pinned "Daily summary"
+# issue, which GitHub emails to the owner.
+on:
+  schedule:
+    - cron: "30 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+  actions: read
+  id-token: write
+
+env:
+  OWNER: eduardanghel
+  STAGING_API_URL: https://api-vlrumuabwq-nw.a.run.app
+
+jobs:
+  summary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 200
+      - name: Gather facts
+        env:
+          AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ctl" && cp -r .github/workflows/prompts "$RUNNER_TEMP/ctl/"
+          .github/workflows/scripts/digest-facts.sh
+      - name: Compose prompt
+        id: prompt
+        run: |
+          text=$(cat "$RUNNER_TEMP/ctl/prompts/digest.md")
+          { echo 'text<<__PROMPT__'; echo "$text"; echo '__PROMPT__'; } >> "$GITHUB_OUTPUT"
+      - uses: anthropics/claude-code-action@v1
+        id: claude
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          allowed_bots: github-actions
+          prompt: ${{ steps.prompt.outputs.text }}
+          claude_args: >-
+            --model claude-sonnet-5-5
+            --max-turns 20
+            --allowedTools "Read,Glob,Grep"
+            --json-schema '{"type":"object","required":["title","summary"],"properties":{"title":{"type":"string"},"summary":{"type":"string"}}}'
+      - name: Send
+        env:
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          R="$GITHUB_REPOSITORY"
+          if [ -n "$RESULT" ]; then
+            title=$(jq -r .title <<<"$RESULT"); body=$(jq -r .summary <<<"$RESULT")
+          else
+            title="Daily summary (raw facts; the summariser failed)"; body=$(cat .agent/facts.md)
+          fi
+          gh label create digest -R "$R" --color FEF2C0 --force >/dev/null
+          n=$(gh issue list -R "$R" --label digest --state open --json number --jq '.[0].number // empty')
+          if [ -z "$n" ]; then
+            n=$(gh issue create -R "$R" --label digest --title "Daily summary" \
+              --body "One comment per day from the pipeline. Each one emails @$OWNER." | sed 's#.*/##')
+            gh issue pin "$n" -R "$R" || true
+          fi
+          gh issue comment "$n" -R "$R" --body "@$OWNER **$title** ($(date -u +%Y-%m-%d))
+
+          $body"
