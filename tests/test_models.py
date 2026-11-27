@@ -1,0 +1,428 @@
+"""Database constraints on the data model. These guard ingest and every money total."""
+
+import datetime as dt
+from collections.abc import Callable
+from decimal import Decimal
+
+import pytest
+from django.apps import apps
+from django.contrib import admin
+from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
+from django.db import DatabaseError, IntegrityError, connection, transaction
+from django.db.models import BigIntegerField, DecimalField, FloatField, Model
+from django.test import Client
+
+from connections.models import Account, BalanceSnapshot, Institution, RawRecord
+from insights.models import Budget, DebtTerms, ManualValuation, Subscription
+from ledger.models import Category, FxRate, RefundLink, Rule, Transaction, TransferPair, Trip
+from notify.models import Notification
+
+pytestmark = pytest.mark.django_db
+
+MakeTxn = Callable[..., Transaction]
+OUR_APPS = ("connections", "ledger", "insights", "notify")
+
+
+def rejects(fn: Callable[[], object], error: type[Exception] = IntegrityError) -> None:
+    """Assert the DB refuses the write, without poisoning the test transaction."""
+    with pytest.raises(error), transaction.atomic():
+        fn()
+
+
+def our_models() -> list[type[Model]]:
+    return [m for a in OUR_APPS for m in apps.get_app_config(a).get_models()]
+
+
+# --- shape of the schema ------------------------------------------------------------
+
+
+def test_there_are_18_models() -> None:
+    assert len(our_models()) == 18
+
+
+def test_no_float_fields_anywhere() -> None:
+    for model in our_models():
+        for field in model._meta.get_fields():
+            assert not isinstance(field, FloatField), f"{model.__name__}.{field.name}"
+
+
+def test_money_columns_are_bigint_with_a_currency() -> None:
+    money = {
+        BalanceSnapshot: ["amount", "amount_gbp"],
+        Transaction: ["amount", "amount_gbp"],
+        Subscription: ["typical_amount"],
+        ManualValuation: ["amount"],
+        DebtTerms: ["min_payment"],
+        Budget: ["limit_gbp"],
+        Rule: ["match_amount_min", "match_amount_max"],
+    }
+    for model, fields in money.items():
+        for name in fields:
+            assert isinstance(model._meta.get_field(name), BigIntegerField), name
+        if model not in (Budget, Rule):  # Budget is GBP by name; Rule matches txn currency
+            currency = model._meta.get_field("currency")
+            assert currency.max_length == 3  # type: ignore[union-attr]
+
+
+def test_fx_rates_are_decimal() -> None:
+    assert isinstance(FxRate._meta.get_field("rate_to_gbp"), DecimalField)
+    assert isinstance(Transaction._meta.get_field("fx_rate"), DecimalField)
+
+
+def test_transaction_indexes_exist_in_postgres() -> None:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = %s",
+            [Transaction._meta.db_table],
+        )
+        indexes = dict(cursor.fetchall())
+    assert "(account_id, booked_on)" in indexes["txn_account_booked_on"]
+    assert "WHERE needs_review" in indexes["txn_needs_review"]
+    assert "UNIQUE" in indexes["txn_unique_external_id"]
+    assert "WHERE (external_id IS NOT NULL)" in indexes["txn_unique_external_id"]
+    assert "UNIQUE" in indexes["txn_unique_dedupe"]
+
+
+# --- Transaction --------------------------------------------------------------------
+
+
+def test_duplicate_external_id_on_same_account_rejected(make_txn: MakeTxn) -> None:
+    make_txn(external_id="tx-1")
+    rejects(lambda: make_txn(external_id="tx-1"))
+
+
+def test_same_external_id_on_another_account_allowed(make_txn: MakeTxn, account: Account) -> None:
+    other = Account.objects.create(
+        connection=account.connection,
+        external_id="acc-2",
+        name="Synthetic card",
+        type="card",
+        currency="GBP",
+    )
+    make_txn(external_id="tx-1")
+    make_txn(external_id="tx-1", account=other)
+    assert Transaction.objects.filter(external_id="tx-1").count() == 2
+
+
+def test_many_transactions_without_external_id_allowed(make_txn: MakeTxn) -> None:
+    make_txn(external_id=None)
+    make_txn(external_id=None)
+    assert Transaction.objects.filter(external_id__isnull=True).count() == 2
+
+
+def test_empty_external_id_rejected(make_txn: MakeTxn) -> None:
+    # "" would slip past the partial unique index and silently allow duplicates.
+    rejects(lambda: make_txn(external_id=""))
+
+
+def test_duplicate_dedupe_hash_on_same_account_rejected(make_txn: MakeTxn) -> None:
+    make_txn(dedupe_hash="abc")
+    rejects(lambda: make_txn(dedupe_hash="abc", external_id="different"))
+
+
+def test_same_dedupe_hash_on_another_account_allowed(make_txn: MakeTxn, account: Account) -> None:
+    other = Account.objects.create(
+        connection=account.connection, external_id="acc-2", name="x", type="card", currency="GBP"
+    )
+    make_txn(dedupe_hash="abc")
+    make_txn(dedupe_hash="abc", account=other)
+
+
+def test_empty_dedupe_hash_rejected(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(dedupe_hash=""))
+
+
+@pytest.mark.parametrize("currency", ["gbp", "GB", "GBPX", "", "12A"])
+def test_bad_currency_code_rejected(make_txn: MakeTxn, currency: str) -> None:
+    # Too-long codes fail as DataError (varchar(3)), the rest via the check constraint.
+    rejects(lambda: make_txn(currency=currency), DatabaseError)
+
+
+@pytest.mark.parametrize("rate", [Decimal(0), Decimal("-1.2")])
+def test_non_positive_txn_fx_rate_rejected(make_txn: MakeTxn, rate: Decimal) -> None:
+    rejects(lambda: make_txn(currency="EUR", fx_rate=rate))
+
+
+def test_txn_fx_rate_keeps_decimal_precision(make_txn: MakeTxn) -> None:
+    txn = make_txn(currency="EUR", amount=-1000, fx_rate=Decimal("0.8571234567"), fx_source="ecb")
+    txn.refresh_from_db()
+    assert txn.fx_rate == Decimal("0.8571234567")
+
+
+def test_large_amounts_fit(make_txn: MakeTxn) -> None:
+    # 10 billion yen-ish values must not overflow a 32-bit column.
+    txn = make_txn(amount=-(10**12), currency="JPY")
+    txn.refresh_from_db()
+    assert txn.amount == -(10**12)
+
+
+def test_account_with_transactions_cannot_be_deleted(make_txn: MakeTxn, account: Account) -> None:
+    make_txn()
+    with pytest.raises(Exception, match="protected"), transaction.atomic():
+        account.delete()
+
+
+# --- TransferPair / RefundLink ------------------------------------------------------
+
+
+def test_transfer_pair_legs_must_differ(make_txn: MakeTxn) -> None:
+    t = make_txn()
+    rejects(lambda: TransferPair.objects.create(out_txn=t, in_txn=t, confidence=1, method="auto"))
+
+
+def test_transaction_is_in_at_most_one_transfer_as_out_leg(make_txn: MakeTxn) -> None:
+    out, in1, in2 = make_txn(), make_txn(amount=1234), make_txn(amount=1234)
+    TransferPair.objects.create(out_txn=out, in_txn=in1, confidence=Decimal("0.9"), method="auto")
+    rejects(
+        lambda: TransferPair.objects.create(
+            out_txn=out, in_txn=in2, confidence=Decimal("0.9"), method="auto"
+        )
+    )
+
+
+def test_transaction_is_in_at_most_one_transfer_as_in_leg(make_txn: MakeTxn) -> None:
+    out1, out2, inn = make_txn(), make_txn(), make_txn(amount=1234)
+    TransferPair.objects.create(out_txn=out1, in_txn=inn, confidence=1, method="auto")
+    rejects(
+        lambda: TransferPair.objects.create(out_txn=out2, in_txn=inn, confidence=1, method="auto")
+    )
+
+
+@pytest.mark.parametrize("confidence", [Decimal("-0.001"), Decimal("1.001")])
+def test_transfer_confidence_bounded(make_txn: MakeTxn, confidence: Decimal) -> None:
+    a, b = make_txn(), make_txn(amount=1234)
+    rejects(
+        lambda: TransferPair.objects.create(
+            out_txn=a, in_txn=b, confidence=confidence, method="manual"
+        )
+    )
+
+
+def test_refund_cannot_link_to_itself(make_txn: MakeTxn) -> None:
+    t = make_txn()
+    rejects(lambda: RefundLink.objects.create(refund_txn=t, original_txn=t))
+
+
+def test_refund_links_to_one_original_but_original_can_have_many(make_txn: MakeTxn) -> None:
+    original, r1, r2 = make_txn(), make_txn(amount=500), make_txn(amount=300)
+    RefundLink.objects.create(refund_txn=r1, original_txn=original)
+    RefundLink.objects.create(refund_txn=r2, original_txn=original)
+    assert original.refunds.count() == 2
+    rejects(lambda: RefundLink.objects.create(refund_txn=r1, original_txn=make_txn()))
+
+
+# --- connections --------------------------------------------------------------------
+
+
+def test_duplicate_account_external_id_per_connection_rejected(account: Account) -> None:
+    rejects(
+        lambda: Account.objects.create(
+            connection=account.connection,
+            external_id=account.external_id,
+            name="dupe",
+            type="current",
+            currency="GBP",
+        )
+    )
+
+
+def test_one_balance_snapshot_per_account_per_day(account: Account) -> None:
+    day = dt.date(2026, 11, 1)
+    BalanceSnapshot.objects.create(account=account, as_of=day, amount=100, currency="GBP")
+    rejects(
+        lambda: BalanceSnapshot.objects.create(
+            account=account, as_of=day, amount=200, currency="GBP"
+        )
+    )
+
+
+def test_identical_raw_payload_stored_once(account: Account) -> None:
+    conn = account.connection
+    now = dt.datetime(2026, 11, 1, tzinfo=dt.UTC)
+    RawRecord.objects.create(
+        connection=conn, kind="transactions", payload={}, fetched_at=now, hash="h"
+    )
+    rejects(
+        lambda: RawRecord.objects.create(
+            connection=conn, kind="transactions", payload={}, fetched_at=now, hash="h"
+        )
+    )
+
+
+def test_institution_in_use_cannot_be_deleted(account: Account) -> None:
+    with pytest.raises(Exception, match="protected"), transaction.atomic():
+        Institution.objects.get(name="Lloyds").delete()
+
+
+# --- ledger reference data ----------------------------------------------------------
+
+
+def test_one_fx_rate_per_currency_per_day() -> None:
+    day = dt.date(2026, 11, 1)
+    FxRate.objects.create(date=day, currency="EUR", rate_to_gbp=Decimal("0.86"))
+    rejects(lambda: FxRate.objects.create(date=day, currency="EUR", rate_to_gbp=Decimal("0.87")))
+
+
+def test_fx_rate_must_be_positive() -> None:
+    rejects(lambda: FxRate.objects.create(date=dt.date(2026, 1, 1), currency="EUR", rate_to_gbp=0))
+
+
+def test_trip_cannot_end_before_it_starts() -> None:
+    rejects(
+        lambda: Trip.objects.create(name="x", start=dt.date(2026, 9, 5), end=dt.date(2026, 9, 4))
+    )
+
+
+def test_open_trip_allowed() -> None:
+    trip = Trip.objects.create(name="Japan, Sep 2026", start=dt.date(2026, 9, 5), countries=["JP"])
+    trip.refresh_from_db()
+    assert trip.end is None and trip.countries == ["JP"]
+
+
+def test_duplicate_top_level_category_rejected() -> None:
+    rejects(lambda: Category.objects.create(name="Groceries"))
+
+
+def test_duplicate_child_category_rejected() -> None:
+    parent = Category.objects.get(name="Groceries", parent=None)
+    rejects(lambda: Category.objects.create(name="Supermarket", parent=parent))
+
+
+def test_category_tree_is_at_most_two_levels() -> None:
+    child = Category.objects.get(name="Supermarket")
+    with pytest.raises(ValidationError):
+        Category(name="Too deep", parent=child).full_clean()
+
+
+def test_rule_amount_range_must_be_ordered() -> None:
+    cat = Category.objects.get(name="Supermarket")
+    rejects(
+        lambda: Rule.objects.create(set_category=cat, match_amount_min=100, match_amount_max=-100)
+    )
+
+
+def test_rule_must_set_something() -> None:
+    rejects(lambda: Rule.objects.create(match_merchant_regex="TESCO"))
+
+
+def test_rule_must_match_something() -> None:
+    rejects(lambda: Rule.objects.create(set_flow_kind="spend"))
+
+
+def test_rule_regex_validated() -> None:
+    rule = Rule(match_merchant_regex="(unclosed", set_flow_kind="spend")
+    with pytest.raises(ValidationError, match="Invalid regex"):
+        rule.full_clean()
+
+
+# --- insights -----------------------------------------------------------------------
+
+
+def test_one_budget_per_category_per_month() -> None:
+    cat = Category.objects.get(name="Groceries", parent=None)
+    Budget.objects.create(category=cat, month=dt.date(2026, 11, 1), limit_gbp=30000)
+    rejects(lambda: Budget.objects.create(category=cat, month=dt.date(2026, 11, 1), limit_gbp=1))
+
+
+def test_budget_month_must_be_first_of_month() -> None:
+    cat = Category.objects.get(name="Groceries", parent=None)
+    rejects(lambda: Budget.objects.create(category=cat, month=dt.date(2026, 11, 2), limit_gbp=1))
+
+
+def test_budget_limit_cannot_be_negative() -> None:
+    cat = Category.objects.get(name="Groceries", parent=None)
+    rejects(lambda: Budget.objects.create(category=cat, month=dt.date(2026, 11, 1), limit_gbp=-1))
+
+
+def test_one_manual_valuation_per_account_per_day(account: Account) -> None:
+    day = dt.date(2026, 11, 1)
+    ManualValuation.objects.create(account=account, as_of=day, amount=1, currency="GBP")
+    rejects(
+        lambda: ManualValuation.objects.create(account=account, as_of=day, amount=2, currency="GBP")
+    )
+
+
+def test_one_debt_terms_per_account(account: Account) -> None:
+    DebtTerms.objects.create(account=account, apr=Decimal("24.9"), currency="GBP")
+    rejects(lambda: DebtTerms.objects.create(account=account, currency="GBP"))
+
+
+def test_debt_apr_cannot_be_negative(account: Account) -> None:
+    rejects(lambda: DebtTerms.objects.create(account=account, apr=Decimal("-1"), currency="GBP"))
+
+
+def test_subscription_interval_must_be_positive() -> None:
+    rejects(
+        lambda: Subscription.objects.create(
+            merchant="x",
+            interval_days=0,
+            typical_amount=-999,
+            currency="GBP",
+            last_seen=dt.date(2026, 11, 1),
+        )
+    )
+
+
+# --- notify -------------------------------------------------------------------------
+
+
+def test_notification_dedupe_key_is_unique() -> None:
+    Notification.objects.create(type="budget_threshold", dedupe_key="budget:12:2026-11:80")
+    rejects(
+        lambda: Notification.objects.create(
+            type="budget_threshold", dedupe_key="budget:12:2026-11:80"
+        )
+    )
+
+
+# --- seed data ----------------------------------------------------------------------
+
+
+def test_19_institutions_seeded() -> None:
+    assert Institution.objects.count() == 19
+    assert set(Institution.objects.values_list("country", flat=True)) == {
+        "GB",
+        "FR",
+        "RO",
+        "US",
+        "CH",
+    }
+    assert Institution.objects.filter(connector_type="enable_banking").count() == 10
+    assert Institution.objects.get(name="Smart Pension").connector_type == "manual"
+
+
+def test_category_tree_seeded_two_levels() -> None:
+    tops = Category.objects.filter(parent=None)
+    assert 10 <= tops.count() <= 16
+    for top in tops:
+        assert top.children.exists(), top.name
+        assert not Category.objects.filter(parent__parent=top).exists()
+        # Children inherit is_spend, so totals can't disagree between levels.
+        assert set(top.children.values_list("is_spend", flat=True)) == {top.is_spend}
+
+
+@pytest.mark.parametrize("name", ["Saving & investing", "Transfers", "Income"])
+def test_non_spend_categories(name: str) -> None:
+    assert Category.objects.get(name=name, parent=None).is_spend is False
+
+
+def test_spend_categories_are_spend() -> None:
+    assert Category.objects.get(name="Groceries", parent=None).is_spend is True
+
+
+# --- admin --------------------------------------------------------------------------
+
+
+def test_every_model_is_registered_in_admin() -> None:
+    missing = [m.__name__ for m in our_models() if not admin.site.is_registered(m)]
+    assert missing == []
+
+
+def test_every_admin_changelist_renders(client: Client, make_txn: MakeTxn) -> None:
+    make_txn(external_id="tx-1", needs_review=True)
+    user = User.objects.create_superuser("admin", "admin@example.invalid", "pw")
+    client.force_login(user)
+    for model in our_models():
+        url = f"/admin/{model._meta.app_label}/{model._meta.model_name}/"
+        assert client.get(url).status_code == 200, url
