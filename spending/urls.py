@@ -1,9 +1,9 @@
 from django.contrib import admin
 from django.urls import path
 
-from spending.health import healthz
+from spending.health import health
 
 urlpatterns = [
-    path("healthz", healthz),
+    path("health", health),
     path("admin/", admin.site.urls),
 ]
