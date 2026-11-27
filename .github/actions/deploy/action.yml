@@ -43,8 +43,8 @@ runs:
       run: |
         url=$(gcloud run services describe api --project "$PROJECT" --region europe-west2 --format 'value(status.url)')
         for i in $(seq 1 20); do
-          body=$(curl -sf "$url/healthz" || true)
+          body=$(curl -sf "$url/health" || true)
           if echo "$body" | grep -q "$VERSION"; then echo "healthy: $body"; exit 0; fi
           sleep 3
         done
-        echo "::error::$url/healthz did not report $VERSION (last: $body)"; exit 1
+        echo "::error::$url/health did not report $VERSION (last: $body)"; exit 1
