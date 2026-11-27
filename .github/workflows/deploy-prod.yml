@@ -1,0 +1,67 @@
+name: Deploy prod
+
+# Human-only. GCP enforces this: the prod deployer can only be impersonated by
+# a workflow_dispatch on main whose actor is the repo owner (infra/bootstrap).
+# Agents and the orchestrator can trigger this, but auth will fail.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit to promote (blank = last successful staging deploy)
+        required: false
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+  actions: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Only the owner can deploy prod
+        if: github.actor_id != vars.OWNER_USER_ID
+        run: echo "::error::Prod deploys must be started by the repo owner." && exit 1
+      - name: Resolve commit
+        id: sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_SHA: ${{ inputs.sha }}
+        run: |
+          sha="$INPUT_SHA"
+          if [ -z "$sha" ]; then
+            sha=$(gh run list -R "$GITHUB_REPOSITORY" --workflow deploy-staging.yml --branch main \
+              --status success --limit 1 --json headSha --jq '.[0].headSha')
+          fi
+          [ -n "$sha" ] || { echo "::error::No successful staging deploy to promote"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Promoting $sha" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.sha.outputs.sha }}
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_PROD_WIF }}
+          service_account: ${{ vars.GCP_PROD_DEPLOYER }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Promote the image staging tested
+        id: image
+        env:
+          FROM: europe-west2-docker.pkg.dev/${{ vars.GCP_STAGING_PROJECT }}/app/spending:${{ steps.sha.outputs.sha }}
+          TO: europe-west2-docker.pkg.dev/${{ vars.GCP_PROD_PROJECT }}/app/spending:${{ steps.sha.outputs.sha }}
+        run: |
+          gcloud auth configure-docker europe-west2-docker.pkg.dev --quiet
+          docker pull "$FROM" && docker tag "$FROM" "$TO" && docker push "$TO"
+          echo "ref=$TO" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/deploy
+        with:
+          env: prod
+          project: ${{ vars.GCP_PROD_PROJECT }}
+          state_bucket: ${{ vars.GCP_PROD_STATE_BUCKET }}
+          image: ${{ steps.image.outputs.ref }}
+          version: ${{ steps.sha.outputs.sha }}

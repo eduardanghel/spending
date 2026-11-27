@@ -1,0 +1,50 @@
+name: Deploy to an environment
+description: terraform apply, run migrations, roll the API to an image, smoke test.
+inputs:
+  env: { description: "staging | prod", required: true }
+  project: { description: GCP project id, required: true }
+  state_bucket: { description: Terraform state bucket, required: true }
+  image: { description: Fully qualified image ref, required: true }
+  version: { description: Commit sha the image was built from, required: true }
+runs:
+  using: composite
+  steps:
+    - uses: hashicorp/setup-terraform@v4
+      with:
+        terraform_wrapper: false
+    - name: terraform apply
+      shell: bash
+      working-directory: infra/app
+      env:
+        BUCKET: ${{ inputs.state_bucket }}
+        ENV: ${{ inputs.env }}
+      run: |
+        terraform init -input=false -backend-config="bucket=$BUCKET" -backend-config="prefix=app"
+        terraform apply -input=false -auto-approve -var-file="../envs/$ENV.tfvars"
+    - name: Run migrations
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        PROJECT: ${{ inputs.project }}
+      run: |
+        gcloud run jobs update migrate --project "$PROJECT" --region europe-west2 --image "$IMAGE" --quiet
+        gcloud run jobs execute migrate --project "$PROJECT" --region europe-west2 --wait --quiet
+    - name: Roll API
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        PROJECT: ${{ inputs.project }}
+      run: gcloud run services update api --project "$PROJECT" --region europe-west2 --image "$IMAGE" --quiet
+    - name: Smoke test
+      shell: bash
+      env:
+        PROJECT: ${{ inputs.project }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        url=$(gcloud run services describe api --project "$PROJECT" --region europe-west2 --format 'value(status.url)')
+        for i in $(seq 1 20); do
+          body=$(curl -sf "$url/healthz" || true)
+          if echo "$body" | grep -q "$VERSION"; then echo "healthy: $body"; exit 0; fi
+          sleep 3
+        done
+        echo "::error::$url/healthz did not report $VERSION (last: $body)"; exit 1

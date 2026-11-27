@@ -1,0 +1,251 @@
+# Personal Finance Aggregator — Spec
+
+Nov 27, 2026 · @Eddie
+
+## Goals and scope
+
+One GBP view of what Eddie spends, saves, owes and owns across 19 providers in five countries, synced automatically every 6 hours and read on iPhone.
+
+**In scope (v1 = everything below)**
+
+- Spending by category, merchant, country and trip, in GBP with originals on tap
+- Monthly budgets (calendar month) with push alerts
+- Net worth over time: cash, cards, Trading 212, Robinhood, Schwab, US Treasury fund, Smart Pension
+- Debt payoff: card and loan balances, 0% promo end dates, payoff progress
+- Subscription detection, refund netting, automatic trip tagging
+- 12 months of history at launch
+
+**Out of scope**
+
+- Deretiq Business SRL and any joint or shared accounts
+- Splits and reimbursements
+- Making payments or moving money (read-only everywhere)
+- A web dashboard (Django admin only), Apple Watch, lock-screen widget, Siri
+
+## Decisions
+
+All 20 decisions from the 27 Nov 2026 interview; each is a default to revisit, not a lock.
+
+| Area | Decision |
+| --- | --- |
+| Jobs | Spending, budgets, net worth, debt payoff |
+| Reporting currency | GBP; original currency and amount on each transaction |
+| History | 12 months; statement imports fill API gaps |
+| Scope | Personal accounts only |
+| Categorisation | Merchant rules, then LLM; low-confidence items go to a review inbox |
+| Budget period | Calendar month |
+| Investing and savings | Counted as saved/invested, never as spend |
+| Extras | Trip tagging, subscriptions, refund netting |
+| Pension | Smart Pension balance entered manually each month, with a reminder |
+| Alerts | Budget 80%/100%, large transactions, sync and consent issues, weekly and month-end digest |
+| iOS editing | Review inbox, recategorise, tag trips, set budgets, enter pension; rules and admin stay on web |
+| iOS surfaces | App + home-screen widget |
+| Cloud | GCP, europe-west2 (London) |
+| Sync cadence | Every 6 hours + on app open |
+| LLM | Claude via Vertex AI in the same GCP project |
+| Web UI | Django admin only |
+| Admin protection | Google Identity-Aware Proxy, Eddie's Google account only |
+| CI/CD | GitHub Actions with Workload Identity Federation |
+| Monitoring | Push alerts for sync failures + Cloud Logging and Error Reporting |
+| v1 scope | All connectors, all file imports and the iOS app |
+
+## Data sources
+
+Five connectors cover all 19 providers: one aggregator handles 10, two native APIs and SimpleFIN handle 5, and file imports plus manual entry handle the last 5.
+
+| Provider | Country | Type | Connector | Notes |
+| --- | --- | --- | --- | --- |
+| Lloyds | UK | Current | Enable Banking | PSD2/UK Open Banking |
+| HSBC UK | UK | Current | Enable Banking |  |
+| Virgin Money | UK | Current | Enable Banking |  |
+| Barclaycard | UK | Card | Enable Banking |  |
+| M&S Bank | UK | Card | Enable Banking |  |
+| Amex UK | UK | Card | Enable Banking |  |
+| CCF | FR | Current | Enable Banking |  |
+| BNP Paribas | FR | Current | Enable Banking |  |
+| BCR | RO | Current | Enable Banking |  |
+| CEC Bank | RO | Current | Enable Banking | Confirm in Enable Banking's bank list |
+| Trading 212 | UK | Broker + card | T212 API + CSV | API covers Invest/ISA; card spend via CSV export |
+| Schwab | US | Broker | Schwab Trader API | OAuth; weekly re-login |
+| Amex US | US | Card | SimpleFIN Bridge | Confirm coverage before paying |
+| HSBC US | US | Current | SimpleFIN Bridge | Confirm coverage before paying |
+| UBS | CH | Current | File: camt.053 | No individual access to bLink |
+| Swisscard | CH | Card | File: CSV/PDF |  |
+| Alpian | CH | Current | File: CSV/PDF |  |
+| Robinhood | UK | Broker | File: statement | No public API |
+| Smart Pension | UK | Pension | Manual entry | Monthly balance, push reminder |
+
+**Connector contract.** Every connector implements `list_accounts()`, `fetch_balances()` and `fetch_transactions(since)`, and returns raw payloads that are stored before they're normalised. File importers implement `parse(file) -> RawTransaction[]` and are picked by detecting the file type.
+
+**Consent lifecycle.** Store each link's expiry. Push a renewal reminder 7 days before it expires; the renewal deep-links to the bank's redirect flow. Schwab's refresh token gets a reminder every 6 days.
+
+**Accounts to open:** an Enable Banking production app in restricted mode (free, own accounts only), a Schwab developer app, a Trading 212 API key (read scopes only), SimpleFIN Bridge ($15/year).
+
+Sources: [Enable Banking linked accounts](https://enablebanking.com/docs/api/linked-accounts/) · [Trading 212 API](https://docs.trading212.com/api.md) · [Schwab Trader API](https://developer.schwab.com/products/trader-api--individual) · [SimpleFIN Bridge](https://bridge.simplefin.org) · [bLink](https://blink.six-group.com/en/get-started/guide-for-fintechs)
+
+## Domain logic
+
+Transfer matching decides whether the totals are right: every pound that moves between Eddie's own accounts must cancel out, or every card repayment counts twice.
+
+Each sync runs the same pipeline, in order, and each stage can be re-run on its own:
+
+1. **Ingest:** store the raw payload, then upsert by `(account, provider_txn_id)`, or by a hash of date, amount and description when no ID exists. Pending transactions are replaced once they post.
+2. **Normalise:** signed amount in minor units, ISO currency, booking and value dates, cleaned merchant name, country (from the merchant data or the currency).
+3. **FX:** store `amount_gbp` using the ECB reference rate for the booking date (Frankfurter API, cached daily). If the bank reports a card FX rate, use it instead and keep the source.
+4. **Transfer matching:** pair an outflow with an inflow on another own account where the amounts match within 2% after FX, within 5 days. Card repayments pair the current-account debit with the card credit. Matched pairs get `kind=transfer` and are excluded from spend. Unmatched candidates go to the review inbox.
+5. **Classify flow kind:** `spend`, `income`, `transfer`, `saving_investing` (into Trading 212, Schwab, the Treasury fund or savings), `refund`, `fee`, `interest`, `debt_repayment`.
+6. **Categorise:** apply merchant rules first, highest priority wins. Anything left goes to Claude on Vertex AI with merchant, amount, currency, country and MCC (no account identifiers). Results with confidence ≥ 0.8 are applied; lower ones go to the review inbox. Each confirmation creates or strengthens a rule.
+7. **Refund netting:** link a credit to its original purchase (same merchant, amount ≤ original, within 120 days). The category nets to the post-refund amount.
+8. **Subscriptions:** a recurring series is the same merchant, an interval within ±3 days of 7, 30, 91 or 365, and the amount within 10%. Flag new series and price rises over 5%.
+9. **Trips:** spend outside the UK on ≥ 2 consecutive days opens a trip, and it closes after 2 UK-only days. Auto-name it from country and month (e.g. Japan, Sep 2026); editable in the app.
+10. **Budgets and alerts:** recompute month-to-date per category. Fire 80% and 100% pushes once per category per month, and a push for any transaction over the threshold (default £250).
+
+**Net worth** = cash balances + investment values + the pension entry − card balances − loans, snapshotted daily in GBP.
+
+**Debt view:** each card and loan has its balance, APR, a promo APR end date (entered in admin) and a minimum payment. It shows the payoff date at the current repayment rate and a warning 60 days before a 0% promo ends.
+
+## Architecture and infrastructure
+
+One Django codebase deploys as two Cloud Run workloads: a sync job that writes, and an API service that reads and takes edits. Both share one private Postgres.
+
+&#91;embedded content: system architecture · 5 sources, 5 GCP components, iPhone\]
+
+File uploads go to the API, which parses them inline. Bank OAuth callbacks also land on the API, then hand off to the sync job. Infrastructure is all Terraform: one GCP project, Artifact Registry, Cloud Run service + 2 jobs, Cloud Scheduler, Cloud SQL (Postgres 16), Secret Manager, KMS, IAP and a serverless NEG behind an HTTPS load balancer for `/admin`.
+
+## Data model
+
+There are 18 Django models in four apps (`connections`, `ledger`, `insights`, `notify`). Money is stored as integer minor units plus an ISO currency, and is never a float.
+
+| Model | Key fields | Purpose |
+| --- | --- | --- |
+| Institution | name, country, connector\_type | One per provider (19 rows) |
+| Connection | institution, status, consent\_expires\_at, secret\_ref, last\_synced\_at, last\_error | One bank link; secret\_ref points to Secret Manager |
+| Account | connection, external\_id, name, type (current/savings/card/loan/broker/pension), currency, is\_active | Normalised account |
+| BalanceSnapshot | account, as\_of, amount, currency, amount\_gbp | Daily balances; net-worth history |
+| RawRecord | connection, kind, payload (JSONB), fetched\_at, hash | Untouched source data; lets every stage re-run |
+| Transaction | account, external\_id, dedupe\_hash, booked\_on, amount, currency, amount\_gbp, fx\_rate, fx\_source, merchant, description, country, mcc, status, flow\_kind, category, trip, needs\_review | Core table |
+| TransferPair | out\_txn, in\_txn, confidence, method (auto/manual) | Links both legs of a transfer or card repayment |
+| RefundLink | refund\_txn, original\_txn | Refund netting |
+| Category | name, parent, is\_spend | Two-level tree |
+| Rule | match (merchant regex, account, amount range), set (category, flow\_kind), priority, source (manual/learned) | Deterministic categorisation |
+| Budget | category, month, limit\_gbp | Calendar-month budgets |
+| Subscription | merchant, interval\_days, typical\_amount, last\_seen, status | Detected recurring series |
+| Trip | name, start, end, countries | Auto-created, editable |
+| FxRate | date, currency, rate\_to\_gbp | Daily ECB rates |
+| ManualValuation | account, as\_of, amount | Smart Pension entries |
+| DebtTerms | account, apr, promo\_apr, promo\_ends\_on, min\_payment | Debt payoff view |
+| Device / Notification | apns\_token; type, payload, sent\_at, dedupe\_key | Push delivery, at most once per key |
+
+Indexes: `Transaction(account, booked_on)`, `Transaction(needs_review) WHERE true`, unique `(account, external_id)` and unique `(account, dedupe_hash)`.
+
+## API for iOS
+
+The REST API (DRF, `/api/v1`) is shaped for screens: the server computes every total, and the app only renders.
+
+| Method + path | Returns / does |
+| --- | --- |
+| POST /auth/apple | Verify Sign in with Apple token, check allowlisted user ID, issue 15-min access + 30-day refresh JWT |
+| GET /summary?month=YYYY-MM | Spend, income, saved/invested, budget progress, top categories, vs last month |
+| GET /transactions?cursor&category&account&trip&q | Paged list, GBP + original amount |
+| PATCH /transactions/{id} | Recategorise, set trip, mark transfer/not transfer; optional "apply to similar" creates a rule |
+| GET /review | Inbox: low-confidence categories, unmatched transfers, new subscriptions |
+| POST /review/{id}/resolve | Confirm or correct |
+| GET/PUT /budgets?month | Read and set category limits |
+| GET /net-worth?range=1y | Daily series + breakdown by account type and country |
+| GET /debts | Balances, promo end dates, projected payoff |
+| GET /subscriptions, /trips | Lists with totals; PATCH to rename trips or dismiss subscriptions |
+| POST /valuations | Smart Pension monthly balance |
+| POST /imports | Multipart upload of a statement file from the share extension; returns parse result |
+| POST /sync | Trigger sync on app open (rate-limited per connection to the 4/day background allowance) |
+| GET /connections | Health, last sync, consent expiry, re-link URL |
+| POST /devices | Register APNs token |
+| GET /widget | Tiny payload: month-to-date spend, budget %, top 3 categories |
+
+Publish an OpenAPI schema (drf-spectacular) and generate the Swift client from it with swift-openapi-generator, so the iOS models never drift from the backend.
+
+## iOS app
+
+The app is SwiftUI with Swift Charts, targets iOS 17+, and has five tabs, a widget and a share extension. It's distributed through TestFlight, which needs the $99/year Apple Developer Program.
+
+| Screen | What it shows | Edits allowed |
+| --- | --- | --- |
+| Home | Month-to-date spend vs budget, saved/invested, vs last month, category bars | — |
+| Transactions | Search and filter; detail shows original currency, FX rate, account, trip | Recategorise, set trip, mark transfer |
+| Inbox | Review queue with a badge count | Confirm, correct, "apply to similar" |
+| Wealth | Net-worth line, breakdown by type and country, debts with promo end dates, Smart Pension entry | Enter pension balance |
+| Budgets & more | Budgets, subscriptions, trips, connection health with re-link | Set budgets, rename trips, dismiss subscriptions |
+
+- **Widget (WidgetKit):** small and medium sizes showing month-to-date spend, budget % and the top 3 categories. It refreshes from `/widget` through a timeline every 30 minutes, plus a silent push after each sync.
+- **Share extension:** shows up for CSV, XML (camt.053) and PDF files, then uploads to `/imports` and shows rows parsed and duplicates skipped.
+- **Push (APNs, token-based .p8 key):** five types, each with a deep link: budget threshold, large transaction, sync/consent issue, weekly digest (Sunday 18:00), month-end recap (1st, 09:00).
+- **Security:** Face ID on launch and after 5 minutes in the background. Tokens live in the Keychain (this-device-only). No transaction data is cached outside the app's protected container.
+
+## Security, ops and CI/CD
+
+The system is read-only at every provider, nothing is reachable without Eddie's identity, and no long-lived cloud keys exist anywhere.
+
+**Security**
+
+- Every provider scope is read-only: Trading 212 key with history/account scopes only, and no payment or order endpoints wired.
+- Provider tokens and the Enable Banking RSA key sit in Secret Manager, encrypted with a Cloud KMS key. The database stores only `secret_ref`.
+- Cloud SQL has a private IP only, with the Cloud SQL Auth Proxy connector, IAM database auth and SSL enforced.
+- `/admin` sits behind IAP (Eddie's Google account). `/api` uses Apple-verified JWT; `/callbacks/*` are the only unauthenticated paths, each validating `state` and nonce.
+- The LLM call sends only merchant, amount, currency, country and MCC, and runs on Vertex AI in the same project.
+- Separate service accounts for API, sync job and CI, each with least privilege. Cloud Audit Logs are on.
+
+**Operations**
+
+- Cloud SQL automated backups, 7-day point-in-time recovery, plus a weekly `pg_dump` to a locked GCS bucket kept for 90 days.
+- Structured JSON logs to Cloud Logging and exceptions to Error Reporting. A failed sync for any connection pushes an alert to the phone.
+- A daily health check: each active connection synced in the last 24 hours, else alert.
+- Two Cloud Run Jobs on Cloud Scheduler: `sync` (every 6 hours) and `daily` (FX rates, balance snapshots, subscriptions, digests, consent reminders).
+
+**CI/CD (GitHub Actions)**
+
+- On every PR: ruff, mypy, pytest (with recorded fixtures per connector) and `terraform plan` posted as a comment.
+- On merge to main: build the image, push to Artifact Registry, run migrations as a Cloud Run Job, deploy, then `terraform apply` after approval.
+- Auth uses Workload Identity Federation, so no service-account keys are stored in GitHub.
+- iOS: Xcode Cloud or fastlane in Actions to TestFlight, on tag.
+
+## Delivery plan, costs and risks
+
+v1 includes everything, so it ships in six milestones. Each one ends with something usable, so the first correct GBP spend figure arrives at milestone 2, not at the end.
+
+1. **Foundations:** repo, Django apps, models, Terraform for GCP, CI/CD, IAP-protected admin.
+2. **Enable Banking + core ledger:** 10 UK/EU providers, ingest, normalise, FX, transfer matching, 12-month backfill. *Exit: the month's spend total reconciles with statements to within £5.*
+3. **Remaining connectors:** SimpleFIN (Amex US, HSBC US), Schwab, Trading 212 API + card CSV, file importers for UBS camt.053, Swisscard, Alpian and Robinhood.
+4. **Insights:** categorisation with rules + Vertex AI + review inbox, refunds, subscriptions, trips, budgets, net worth, debt terms.
+5. **iOS app:** auth, five tabs, widget, share extension, push notifications; TestFlight.
+6. **Hardening:** consent-renewal flows, alert tuning, backup restore drill, cost check.
+
+**Running costs (approximate, monthly)**
+
+| Item | Cost |
+| --- | --- |
+| Cloud SQL Postgres, smallest shared-core instance | £8–12 |
+| Cloud Run service + jobs, Scheduler, Secret Manager, KMS, logging | £1–3 |
+| Claude on Vertex AI (only uncategorised merchants after rules) | £1–3 |
+| SimpleFIN Bridge ($15/year) | £1 |
+| Apple Developer Program ($99/year) | £6.50 |
+| Enable Banking, Trading 212 and Schwab APIs | £0 |
+| **Total** | **£17–26** |
+
+**Risks**
+
+| Risk | Mitigation |
+| --- | --- |
+| A bank isn't on Enable Banking, or its restricted mode changes | GoCardless Bank Account Data as a second aggregator behind the same connector interface; file import as last resort |
+| SimpleFIN lacks Amex US or HSBC US | Check before paying; fall back to CSV import |
+| Background-sync limits or re-auth friction | Push reminders before expiry; sync on app open counts as a user-present session |
+| Wrong transfer matching inflates spend | Matching tests on real fixtures; unmatched candidates go to the inbox, never silently counted |
+| Schwab weekly re-login lapses | Day-6 push reminder; Schwab is net worth only, so missed days don't affect spend |
+| Single-user app holding high-value data | IAP, private DB, KMS, no stored keys, read-only scopes |
+
+**Open questions**
+
+- [ ] Confirm CEC Bank, Amex UK and M&S in Enable Banking's live bank list
+- [ ] Confirm Amex US and HSBC US on SimpleFIN Bridge
+- [ ] Check which export formats Swisscard and Alpian offer (CSV or PDF only)
+- [ ] Set the large-transaction threshold (default £250) and per-category budgets
+- [ ] Enter APR and promo end dates for each card and loan
+- [ ] Decide the category tree (start from a 12-category default?)

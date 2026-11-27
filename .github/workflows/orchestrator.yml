@@ -1,0 +1,37 @@
+name: Orchestrator
+
+on:
+  workflow_run:
+    workflows: [CI, Agent, Deploy staging]
+    types: [completed]
+  issues:
+    types: [opened, labeled, unlabeled, closed, reopened]
+  pull_request:
+    types: [labeled, unlabeled, closed]
+  schedule:
+    - cron: "17 */3 * * *" # safety net; events drive it normally
+  workflow_dispatch:
+
+concurrency:
+  group: orchestrator
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          sparse-checkout: .github/scripts
+      - run: .github/scripts/orchestrate.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}

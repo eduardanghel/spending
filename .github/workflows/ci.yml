@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    # Agent branches are covered by their push run; skip the duplicate PR run.
+    if: github.event_name == 'push' || !startsWith(github.head_ref, 'claude/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: spending
+          POSTGRES_PASSWORD: spending
+          POSTGRES_DB: spending
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    env:
+      ENVIRONMENT: ci
+      DATABASE_URL: postgres://spending:spending@localhost:5432/spending
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: make check
+      - name: Migrations are up to date
+        run: uv run python manage.py makemigrations --check --dry-run
+
+  docker:
+    if: github.event_name == 'push' || !startsWith(github.head_ref, 'claude/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  terraform:
+    if: >-
+      vars.GCP_STAGING_PROJECT != '' &&
+      github.ref != 'refs/heads/main' &&
+      (github.event_name == 'push' || !startsWith(github.head_ref, 'claude/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { env: staging, key: STAGING }
+          - { env: prod, key: PROD }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive infra
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars[format('GCP_{0}_WIF', matrix.key)] }}
+          service_account: ${{ vars[format('GCP_{0}_READER', matrix.key)] }}
+      - name: terraform plan (${{ matrix.env }})
+        id: plan
+        working-directory: infra/app
+        env:
+          BUCKET: ${{ vars[format('GCP_{0}_STATE_BUCKET', matrix.key)] }}
+        run: |
+          terraform init -input=false -backend-config="bucket=$BUCKET" -backend-config="prefix=app"
+          set +e
+          terraform plan -input=false -lock=false -no-color -var-file="../envs/${{ matrix.env }}.tfvars" > plan.txt 2>&1
+          code=$?
+          set -e
+          cat plan.txt
+          { echo '```'; tail -c 60000 plan.txt; echo '```'; } > plan.md
+          exit $code
+      - name: Comment plan on PR
+        if: always() && steps.plan.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' -R "$GITHUB_REPOSITORY")
+          body="<!-- tf-plan-${{ matrix.env }} -->
+          ### terraform plan: ${{ matrix.env }} (${{ steps.plan.outcome }})
+          <details><summary>Show plan</summary>
+
+          $(cat infra/app/plan.md)
+          </details>"
+          echo "$body" >> "$GITHUB_STEP_SUMMARY"
+          [ -z "$pr" ] && exit 0
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" --paginate \
+            --jq '.[] | select(.body | startswith("<!-- tf-plan-${{ matrix.env }} -->")) | .id' | tail -1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$body" >/dev/null
+          else
+            gh pr comment "$pr" -R "$GITHUB_REPOSITORY" --body "$body"
+          fi

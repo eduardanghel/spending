@@ -1,0 +1,217 @@
+name: Agent
+run-name: "Agent ${{ inputs.mode || 'mention' }} #${{ inputs.number || github.event.issue.number || github.event.pull_request.number }}"
+
+# mode=issue: implement an issue on branch claude/issue-<n>, then open a PR.
+# mode=fix:   repair a failing agent PR (CI or staging deploy) on its branch.
+# Dispatched by orchestrator.yml. You can also dispatch it by hand, or
+# mention @claude in an issue/PR comment for an interactive run.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [issue, fix]
+        required: true
+      number:
+        description: Issue number (mode=issue) or PR number (mode=fix)
+        required: true
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: read
+  id-token: write
+
+concurrency:
+  group: agent-${{ inputs.number || github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+env:
+  MODEL: claude-opus-5-5
+
+jobs:
+  work:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: spending
+          POSTGRES_PASSWORD: spending
+          POSTGRES_DB: spending
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MODE: ${{ inputs.mode }}
+      NUMBER: ${{ inputs.number }}
+      ENVIRONMENT: ci
+      DATABASE_URL: postgres://spending:spending@localhost:5432/spending
+    steps:
+      - name: Resolve branch
+        id: ctx
+        run: |
+          if [ "$MODE" = issue ]; then
+            echo "branch=claude/issue-$NUMBER" >> "$GITHUB_OUTPUT"
+            echo "base=main" >> "$GITHUB_OUTPUT"
+          else
+            echo "branch=$(gh pr view "$NUMBER" -R "$GITHUB_REPOSITORY" --json headRefName --jq .headRefName)" >> "$GITHUB_OUTPUT"
+            echo "base=$(gh pr view "$NUMBER" -R "$GITHUB_REPOSITORY" --json headRefName --jq .headRefName)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.ctx.outputs.base }}
+          fetch-depth: 0
+
+      - name: Prepare branch and task brief
+        env:
+          BRANCH: ${{ steps.ctx.outputs.branch }}
+        run: |
+          mkdir -p .agent
+          if [ "$MODE" = issue ]; then
+            if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+              git checkout -B "$BRANCH" "origin/$BRANCH"   # resume a previous attempt
+            else
+              git checkout -b "$BRANCH"
+            fi
+            gh issue view "$NUMBER" -R "$GITHUB_REPOSITORY" --json number,title,body,labels,milestone,comments > .agent/task.json
+          else
+            gh pr view "$NUMBER" -R "$GITHUB_REPOSITORY" --json number,title,body,headRefOid,comments,reviews > .agent/task.json
+            sha=$(jq -r .headRefOid .agent/task.json)
+            { echo "# Failing checks for $sha"; echo; } > .agent/failures.md
+            for id in $(gh run list -R "$GITHUB_REPOSITORY" --commit "$sha" --status failure --json databaseId --jq '.[].databaseId'); do
+              { echo "## run $id"; gh run view "$id" -R "$GITHUB_REPOSITORY" --log-failed | tail -n 400; echo; } >> .agent/failures.md
+            done
+            # Staging deploy failures after merge are filed as issues, so mode=fix only covers PR CI.
+          fi
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+
+      # Read-only staging access so the agent can terraform plan and read
+      # Cloud Logging / Error Reporting while debugging. Never prod.
+      - uses: google-github-actions/auth@v3
+        if: vars.GCP_STAGING_PROJECT != ''
+        continue-on-error: true
+        with:
+          workload_identity_provider: ${{ vars.GCP_STAGING_WIF }}
+          service_account: ${{ vars.GCP_STAGING_READER }}
+      - uses: google-github-actions/setup-gcloud@v3
+        if: vars.GCP_STAGING_PROJECT != ''
+
+      - uses: anthropics/claude-code-action@v1
+        id: claude
+        env:
+          CLAUDE_BRANCH: ${{ steps.ctx.outputs.branch }}
+          GCP_STAGING_PROJECT: ${{ vars.GCP_STAGING_PROJECT }}
+          GCP_STAGING_STATE_BUCKET: ${{ vars.GCP_STAGING_STATE_BUCKET }}
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          additional_permissions: |
+            actions: read
+          prompt: |
+            You are an autonomous engineer working unattended on this repository. No human
+            is watching this run. Read CLAUDE.md first and follow it exactly.
+
+            Mode: ${{ inputs.mode }}. Your branch: ${{ steps.ctx.outputs.branch }} (already checked out).
+            Your brief is in .agent/task.json${{ inputs.mode == 'fix' && ' and the failing logs are in .agent/failures.md' || '' }}.
+
+            ${{ inputs.mode == 'issue' && 'Implement the issue completely, meeting every acceptance criterion. If the branch already has commits from an earlier attempt, continue from them.' || 'This PR failed CI. Find the root cause and fix it. Do not weaken, skip or delete tests to make them pass.' }}
+
+            Before you finish: `make check` must pass locally, commit with clear messages, and
+            `git push origin ${{ steps.ctx.outputs.branch }}`. Never push to main.
+            If you are blocked on something only the human can do (an account, a credential,
+            a product decision the spec does not answer, or a change under .github/workflows),
+            commit whatever useful progress you have, push it, and return status "blocked".
+          claude_args: >-
+            --model ${{ env.MODEL }}
+            --max-turns 400
+            --allowedTools "Bash,Read,Edit,Write,MultiEdit,Glob,Grep,WebFetch,WebSearch,TodoWrite,Task"
+            --json-schema '{"type":"object","required":["status","title","summary"],"properties":{"status":{"enum":["done","blocked"]},"title":{"type":"string","description":"PR title, imperative, under 70 chars"},"summary":{"type":"string","description":"Markdown PR body: what changed, how it was tested, anything risky"},"blocked_reason":{"type":"string","description":"If blocked: exactly what the human must do"}}}'
+
+      - name: Open PR or report
+        if: always()
+        env:
+          BRANCH: ${{ steps.ctx.outputs.branch }}
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+          CONCLUSION: ${{ steps.claude.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          R="$GITHUB_REPOSITORY"
+          json="${RESULT:-}"; [ -n "$json" ] || json='{}'
+          status=$(jq -r '.status // "error"' <<<"$json")
+          title=$(jq -r '.title // empty' <<<"$json")
+          summary=$(jq -r '.summary // empty' <<<"$json")
+          reason=$(jq -r '.blocked_reason // empty' <<<"$json")
+          pushed=$(git ls-remote --heads origin "$BRANCH" | wc -l)
+
+          if [ "$MODE" = fix ]; then
+            gh pr comment "$NUMBER" -R "$R" --body "**Agent fix attempt** ($status) · [run]($RUN_URL)
+
+          $summary $reason"
+            [ "$status" = blocked ] && gh pr edit "$NUMBER" -R "$R" --add-label needs-human
+            exit 0
+          fi
+
+          gh issue edit "$NUMBER" -R "$R" --remove-label in-progress || true
+          if [ "$status" = "done" ] && [ "$pushed" -gt 0 ]; then
+            existing=$(gh pr list -R "$R" --head "$BRANCH" --state open --json number --jq '.[0].number')
+            body="$summary
+
+          Closes #$NUMBER
+
+          _Opened by the agent · [run]($RUN_URL)_"
+            if [ -n "$existing" ]; then
+              gh pr edit "$existing" -R "$R" --title "$title" --body "$body" --add-label agent-pr
+            else
+              gh pr create -R "$R" --base main --head "$BRANCH" --title "$title" --body "$body" --label agent-pr
+            fi
+          elif [ "$status" = blocked ]; then
+            gh issue edit "$NUMBER" -R "$R" --add-label needs-human
+            gh issue comment "$NUMBER" -R "$R" --body "**Agent is blocked** · [run]($RUN_URL)
+
+          $reason
+
+          Partial work (if any) is on \`$BRANCH\`. Remove the \`needs-human\` label to retry."
+          else
+            gh issue comment "$NUMBER" -R "$R" --body "Agent run ended without a result ($CONCLUSION) · [run]($RUN_URL). The orchestrator will retry."
+            exit 1
+          fi
+
+  # Interactive: the owner mentions @claude in an issue or PR comment.
+  mention:
+    if: >-
+      github.event_name != 'workflow_dispatch' &&
+      contains(github.event.comment.body, '@claude') &&
+      github.event.comment.author_association == 'OWNER'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          additional_permissions: |
+            actions: read
+          claude_args: >-
+            --model ${{ env.MODEL }}
+            --allowedTools "Bash,Read,Edit,Write,MultiEdit,Glob,Grep,WebFetch,WebSearch,TodoWrite"
