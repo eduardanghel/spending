@@ -4,6 +4,7 @@
 infra
 docs
 tests/*
+!tests/__init__.py
 !tests/acceptance
 **/__pycache__
 .env*
