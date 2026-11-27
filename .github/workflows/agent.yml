@@ -112,6 +112,11 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v3
         if: vars.GCP_STAGING_PROJECT != ''
 
+      # actions/checkout persists GITHUB_TOKEN as an http extraheader, which would
+      # override the Claude App token. Pushes made with GITHUB_TOKEN don't trigger CI.
+      - name: Drop checkout credentials so pushes use the Claude App token
+        run: git config --local --unset-all http.https://github.com/.extraheader || true
+
       - uses: anthropics/claude-code-action@v1
         id: claude
         env:
@@ -158,7 +163,7 @@ jobs:
           title=$(jq -r '.title // empty' <<<"$json")
           summary=$(jq -r '.summary // empty' <<<"$json")
           reason=$(jq -r '.blocked_reason // empty' <<<"$json")
-          pushed=$(git ls-remote --heads origin "$BRANCH" | wc -l)
+          pushed=0; gh api "repos/$R/branches/$BRANCH" --silent 2>/dev/null && pushed=1
 
           if [ "$MODE" = fix ]; then
             gh pr comment "$NUMBER" -R "$R" --body "**Agent fix attempt** ($status) · [run]($RUN_URL)
