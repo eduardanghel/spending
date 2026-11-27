@@ -6,6 +6,8 @@ on:
     types: [completed]
   issues:
     types: [opened, labeled, unlabeled, closed, reopened]
+  issue_comment:
+    types: [created]
   pull_request:
     types: [labeled, unlabeled, closed]
   schedule:
@@ -21,17 +23,42 @@ permissions:
   pull-requests: write
   issues: write
   actions: write
+  statuses: read
+
+env:
+  OWNER: eduardanghel
 
 jobs:
   reconcile:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: main
-          sparse-checkout: .github/scripts
-      - run: .github/scripts/orchestrate.sh
+          sparse-checkout: .github/workflows/scripts
+
+      # Eddie replied on something waiting for him: clear the block and re-queue it.
+      - name: Owner reply
+        if: >-
+          github.event_name == 'issue_comment' &&
+          github.event.comment.author_association == 'OWNER' &&
+          contains(github.event.issue.labels.*.name, 'needs-human') &&
+          !contains(github.event.issue.labels.*.name, 'human-task')
         env:
-          GH_TOKEN: ${{ github.token }}
+          N: ${{ github.event.issue.number }}
+          IS_PR: ${{ github.event.issue.pull_request != null }}
+          LABELS: ${{ toJSON(github.event.issue.labels.*.name) }}
+        run: |
+          remove=(--remove-label needs-human)
+          for l in $(jq -r '.[] | select(startswith("fix-") or startswith("attempt-"))' <<<"$LABELS"); do
+            remove+=(--remove-label "$l")
+          done
+          gh issue edit "$N" -R "$GITHUB_REPOSITORY" "${remove[@]}"
+          if [ "$IS_PR" != true ]; then gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label ready; fi
+
+      - run: .github/workflows/scripts/orchestrate.sh
+        env:
           AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}

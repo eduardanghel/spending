@@ -165,3 +165,51 @@ resource "google_cloud_run_v2_job" "migrate" {
   }
   depends_on = [google_secret_manager_secret_iam_member.django_secret_key]
 }
+
+# Acceptance tests (tests/acceptance) against the deployed API. Staging only:
+# the deploy workflow executes it after the smoke test, and the verifier agent
+# reads its logs. Never run against prod (real data).
+resource "google_cloud_run_v2_job" "acceptance" {
+  count               = var.env == "staging" ? 1 : 0
+  name                = "acceptance"
+  location            = var.region
+  deletion_protection = false
+
+  template {
+    task_count = 1
+    template {
+      service_account = google_service_account.jobs.email
+      max_retries     = 0
+      timeout         = "900s"
+      containers {
+        image   = var.image
+        command = ["pytest"]
+        args    = ["-c", "tests/acceptance/pytest.ini", "tests/acceptance"]
+        env {
+          name  = "API_URL"
+          value = google_cloud_run_v2_service.api.uri
+        }
+        dynamic "env" {
+          for_each = local.common_env
+          content {
+            name  = env.key
+            value = env.value
+          }
+        }
+        env {
+          name = "DJANGO_SECRET_KEY"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.django_secret_key.secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
+    }
+  }
+  lifecycle {
+    ignore_changes = [client, client_version]
+  }
+  depends_on = [google_secret_manager_secret_iam_member.django_secret_key]
+}

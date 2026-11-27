@@ -16,14 +16,16 @@ permissions:
   id-token: write
 
 jobs:
-  deploy:
+  build:
     if: vars.GCP_STAGING_PROJECT != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      IMAGE: europe-west2-docker.pkg.dev/${{ vars.GCP_STAGING_PROJECT }}/app/spending:${{ github.sha }}
+    timeout-minutes: 20
+    outputs:
+      image: ${{ steps.img.outputs.image }}
     steps:
       - uses: actions/checkout@v7
+      - id: img
+        run: echo "image=europe-west2-docker.pkg.dev/${{ vars.GCP_STAGING_PROJECT }}/app/spending:${{ github.sha }}" >> "$GITHUB_OUTPUT"
       - uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ vars.GCP_STAGING_WIF }}
@@ -35,14 +37,17 @@ jobs:
         with:
           context: .
           push: true
-          tags: ${{ env.IMAGE }}
+          tags: ${{ steps.img.outputs.image }}
           build-args: APP_VERSION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - uses: ./.github/actions/deploy
-        with:
-          env: staging
-          project: ${{ vars.GCP_STAGING_PROJECT }}
-          state_bucket: ${{ vars.GCP_STAGING_STATE_BUCKET }}
-          image: ${{ env.IMAGE }}
-          version: ${{ github.sha }}
+
+  deploy:
+    needs: build
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      env: staging
+      key: STAGING
+      ref: ${{ github.sha }}
+      image: ${{ needs.build.outputs.image }}
+      acceptance: true

@@ -3,6 +3,7 @@
 .github
 infra
 docs
-tests
+tests/*
+!tests/acceptance
 **/__pycache__
 .env*

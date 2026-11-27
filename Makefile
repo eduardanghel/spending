@@ -1,4 +1,4 @@
-.PHONY: check lint type test db fmt
+.PHONY: check lint type test db fmt hooks
 
 check: lint type test   ## everything CI runs for Python
 
@@ -18,3 +18,6 @@ test:
 
 db:   ## local Postgres 16 on :5432
 	docker compose up -d --wait db
+
+hooks:   ## enable the repo's commit-msg hook
+	git config core.hooksPath .githooks

@@ -492,6 +492,9 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+acceptance = [
+    { name = "pytest" },
+]
 dev = [
     { name = "django-stubs" },
     { name = "djangorestframework-stubs" },
@@ -512,6 +515,7 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
+acceptance = [{ name = "pytest", specifier = ">=9" }]
 dev = [
     { name = "django-stubs", specifier = ">=6.1.2" },
     { name = "djangorestframework-stubs", specifier = ">=3.18.2" },
