@@ -54,6 +54,11 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
       case "$(jq -r .mergeable <<<"$info")" in
         MERGEABLE)
           act gh pr merge "$pr" -R "$R" --squash --delete-branch --match-head-commit "$sha"
+          # "Closes #n" doesn't fire for merges made with GITHUB_TOKEN; close explicitly.
+          branch=$(jq -r .headRefName <<<"$info")
+          if [[ "$branch" =~ ^claude/issue-([0-9]+)$ ]]; then
+            act gh issue close "${BASH_REMATCH[1]}" -R "$R" --reason completed --comment "Done in #$pr."
+          fi
           act gh workflow run deploy-staging.yml -R "$R" --ref main
           exit 0 ;;
         CONFLICTING)
