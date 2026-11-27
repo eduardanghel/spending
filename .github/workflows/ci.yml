@@ -81,16 +81,22 @@ jobs:
         with:
           workload_identity_provider: ${{ vars[format('GCP_{0}_WIF', matrix.key)] }}
           service_account: ${{ vars[format('GCP_{0}_READER', matrix.key)] }}
+      - uses: google-github-actions/setup-gcloud@v3
       - name: terraform plan (${{ matrix.env }})
         id: plan
         working-directory: infra/app
         env:
           BUCKET: ${{ vars[format('GCP_{0}_STATE_BUCKET', matrix.key)] }}
+          PROJECT: ${{ vars[format('GCP_{0}_PROJECT', matrix.key)] }}
         run: |
+          # Plan against the live image so the diff shows only config changes.
+          live=$(gcloud run services describe api --project "$PROJECT" --region europe-west2 \
+            --format 'value(spec.template.spec.containers[0].image)' 2>/dev/null || true)
+          img_arg=(); [ -n "$live" ] && img_arg=(-var "image=$live")
           set +e
           {
             terraform init -input=false -no-color -backend-config="bucket=$BUCKET" -backend-config="prefix=app" &&
-            terraform plan -input=false -lock=false -no-color -var-file="../envs/${{ matrix.env }}.tfvars"
+            terraform plan -input=false -lock=false -no-color -var-file="../envs/${{ matrix.env }}.tfvars" "${img_arg[@]}"
           } > plan.txt 2>&1
           code=$?
           set -e

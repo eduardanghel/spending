@@ -73,10 +73,14 @@ In agent runs, Postgres is already on `localhost:5432` (`DATABASE_URL` is set).
 - `infra/bootstrap/`: WIF, CI service accounts, Artifact Registry, APIs. **Human-only.**
   Don't edit it. If you need a new API enabled or role granted, ask via `blocked`.
 - `infra/envs/{staging,prod}.tfvars`: per-environment values.
-- Image tags aren't managed by Terraform (`ignore_changes`). The deploy workflow
-  builds, runs the `migrate` job, then rolls `api`.
-- **Migrations run before new code is live**, and prod lags staging. Write
-  backwards-compatible migrations: expand first, contract in a later PR.
+- The image is the Terraform variable `image`, so code and config roll out together
+  in one revision. Deploy order: build → `terraform apply -var image=…` → run the
+  `migrate` job → smoke test `/health`. When planning by hand, pass the live image
+  (see `.github/workflows/ci.yml`), or the plan will show it reverting to a placeholder.
+- **New code is live about a minute before its migrations finish**, and prod lags
+  staging. `/health` must never touch the DB. Write backwards-compatible migrations:
+  expand first, contract in a later PR.
+- Cloud Run reserves URL paths ending in `z` (`/healthz`), so don't use them.
 - `terraform fmt -recursive infra` before pushing. To plan against staging in an
   agent run (read-only credentials are active):
   `cd infra/app && terraform init -backend-config=bucket=$GCP_STAGING_STATE_BUCKET -backend-config=prefix=app && terraform plan -lock=false -var-file=../envs/staging.tfvars`
