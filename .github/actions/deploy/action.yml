@@ -1,5 +1,5 @@
 name: Deploy to an environment
-description: terraform apply, run migrations, roll the API to an image, smoke test.
+description: terraform apply (new image + config together), run migrations, smoke test.
 inputs:
   env: { description: "staging | prod", required: true }
   project: { description: GCP project id, required: true }
@@ -18,23 +18,16 @@ runs:
       env:
         BUCKET: ${{ inputs.state_bucket }}
         ENV: ${{ inputs.env }}
+        IMAGE: ${{ inputs.image }}
+      # Rolls the API and updates the jobs to the new image in one apply.
       run: |
         terraform init -input=false -backend-config="bucket=$BUCKET" -backend-config="prefix=app"
-        terraform apply -input=false -auto-approve -var-file="../envs/$ENV.tfvars"
+        terraform apply -input=false -auto-approve -var-file="../envs/$ENV.tfvars" -var "image=$IMAGE"
     - name: Run migrations
       shell: bash
       env:
-        IMAGE: ${{ inputs.image }}
         PROJECT: ${{ inputs.project }}
-      run: |
-        gcloud run jobs update migrate --project "$PROJECT" --region europe-west2 --image "$IMAGE" --quiet
-        gcloud run jobs execute migrate --project "$PROJECT" --region europe-west2 --wait --quiet
-    - name: Roll API
-      shell: bash
-      env:
-        IMAGE: ${{ inputs.image }}
-        PROJECT: ${{ inputs.project }}
-      run: gcloud run services update api --project "$PROJECT" --region europe-west2 --image "$IMAGE" --quiet
+      run: gcloud run jobs execute migrate --project "$PROJECT" --region europe-west2 --wait --quiet
     - name: Smoke test
       shell: bash
       env:

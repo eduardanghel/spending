@@ -1,8 +1,8 @@
 # App layer: applied by CI (ci-deployer). Staging applies on every merge to
 # main; prod applies only via a human-started "Deploy prod" run.
 #
-# Image tags are NOT managed here (ignore_changes): the deploy workflow sets
-# them with gcloud after running migrations. Terraform owns everything else.
+# The image is a variable so code and config always roll out together in one
+# revision. Deploys pass the new image; CI plans pass the currently live one.
 
 terraform {
   required_version = ">= 1.9"
@@ -18,7 +18,6 @@ provider "google" {
 }
 
 locals {
-  placeholder_image = "us-docker.pkg.dev/cloudrun/container/hello"
   common_env = {
     ENVIRONMENT = var.env
   }
@@ -75,7 +74,7 @@ resource "google_cloud_run_v2_service" "api" {
       max_instance_count = 2
     }
     containers {
-      image = local.placeholder_image
+      image = var.image
       resources {
         limits   = { cpu = "1", memory = "512Mi" }
         cpu_idle = true
@@ -104,7 +103,6 @@ resource "google_cloud_run_v2_service" "api" {
 
   lifecycle {
     ignore_changes = [
-      template[0].containers[0].image,
       client,
       client_version,
     ]
@@ -135,7 +133,7 @@ resource "google_cloud_run_v2_job" "migrate" {
       max_retries     = 0
       timeout         = "600s"
       containers {
-        image = local.placeholder_image
+        image = var.image
         # Skips cleanly until Cloud SQL + DATABASE_URL exist (milestone 1).
         command = ["sh", "-c"]
         args    = ["if [ -n \"$DATABASE_URL\" ]; then python manage.py migrate --noinput; else echo 'DATABASE_URL unset; skipping migrations'; fi"]
@@ -161,7 +159,6 @@ resource "google_cloud_run_v2_job" "migrate" {
 
   lifecycle {
     ignore_changes = [
-      template[0].template[0].containers[0].image,
       client,
       client_version,
     ]
