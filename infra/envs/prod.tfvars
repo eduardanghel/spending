@@ -1,2 +1,2 @@
-project_id = "__PROD_PROJECT__"
+project_id = "spending-prd-b7e4"
 env        = "prod"

@@ -38,6 +38,12 @@ resource "google_service_account" "jobs" {
 
 # --- Secrets (containers only; values are added out-of-band, never in state) -
 
+# Created (with its first value) by scripts/bootstrap-gcp.sh; adopted here.
+import {
+  to = google_secret_manager_secret.django_secret_key
+  id = "projects/${var.project_id}/secrets/django-secret-key"
+}
+
 resource "google_secret_manager_secret" "django_secret_key" {
   secret_id = "django-secret-key"
   replication {
