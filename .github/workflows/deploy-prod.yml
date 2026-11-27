@@ -20,9 +20,12 @@ permissions:
   actions: read
 
 jobs:
-  deploy:
+  promote:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+      image: ${{ steps.image.outputs.ref }}
     steps:
       - name: Only the owner can deploy prod
         if: github.actor_id != vars.OWNER_USER_ID
@@ -41,9 +44,6 @@ jobs:
           [ -n "$sha" ] || { echo "::error::No successful staging deploy to promote"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Promoting $sha" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ steps.sha.outputs.sha }}
       - uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ vars.GCP_PROD_WIF }}
@@ -58,10 +58,12 @@ jobs:
           gcloud auth configure-docker europe-west2-docker.pkg.dev --quiet
           docker pull "$FROM" && docker tag "$FROM" "$TO" && docker push "$TO"
           echo "ref=$TO" >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/deploy
-        with:
-          env: prod
-          project: ${{ vars.GCP_PROD_PROJECT }}
-          state_bucket: ${{ vars.GCP_PROD_STATE_BUCKET }}
-          image: ${{ steps.image.outputs.ref }}
-          version: ${{ steps.sha.outputs.sha }}
+
+  deploy:
+    needs: promote
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      env: prod
+      key: PROD
+      ref: ${{ needs.promote.outputs.sha }}
+      image: ${{ needs.promote.outputs.image }}

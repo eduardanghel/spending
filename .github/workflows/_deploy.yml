@@ -1,0 +1,64 @@
+name: _deploy (reusable)
+
+# terraform apply (new image + config in one revision) -> migrate -> smoke ->
+# acceptance (staging). Called by deploy-staging.yml and deploy-prod.yml.
+on:
+  workflow_call:
+    inputs:
+      env: { type: string, required: true }        # staging | prod
+      key: { type: string, required: true }        # STAGING | PROD (repo variable prefix)
+      ref: { type: string, required: true }        # commit to deploy
+      image: { type: string, required: true }
+      acceptance: { type: boolean, default: false }
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PROJECT: ${{ vars[format('GCP_{0}_PROJECT', inputs.key)] }}
+      IMAGE: ${{ inputs.image }}
+      VERSION: ${{ inputs.ref }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars[format('GCP_{0}_WIF', inputs.key)] }}
+          service_account: ${{ vars[format('GCP_{0}_DEPLOYER', inputs.key)] }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+      - name: terraform apply
+        working-directory: infra/app
+        env:
+          BUCKET: ${{ vars[format('GCP_{0}_STATE_BUCKET', inputs.key)] }}
+          ENV: ${{ inputs.env }}
+        run: |
+          terraform init -input=false -backend-config="bucket=$BUCKET" -backend-config="prefix=app"
+          terraform apply -input=false -auto-approve -var-file="../envs/$ENV.tfvars" -var "image=$IMAGE"
+      - name: Run migrations
+        run: gcloud run jobs execute migrate --project "$PROJECT" --region europe-west2 --wait --quiet
+      - name: Smoke test
+        run: |
+          url=$(gcloud run services describe api --project "$PROJECT" --region europe-west2 --format 'value(status.url)')
+          body=""
+          for _ in $(seq 1 20); do
+            body=$(curl -sf "$url/health" || true)
+            if echo "$body" | grep -q "$VERSION"; then echo "healthy: $body"; exit 0; fi
+            sleep 3
+          done
+          echo "::error::$url/health did not report $VERSION (last: $body)"; exit 1
+      - name: Acceptance tests
+        if: inputs.acceptance
+        run: |
+          gcloud run jobs execute acceptance --project "$PROJECT" --region europe-west2 --wait --quiet || {
+            echo "::error::Acceptance tests failed on staging. Logs: gcloud logging read 'resource.labels.job_name=\"acceptance\"' --project $PROJECT --freshness 1h"
+            exit 1
+          }
