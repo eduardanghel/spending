@@ -3,12 +3,16 @@ name: Deploy prod
 # Human-only. GCP enforces this: the prod deployer can only be impersonated by
 # a workflow_dispatch on main whose actor is the repo owner (infra/bootstrap).
 # Agents and the orchestrator can trigger this, but auth will fail.
+# Eddie starts this through `make promote`, which fast-forwards main first.
+# Started by hand, it redeploys main's head. To roll back, give `sha`: an older
+# commit on main that deployed successfully to staging.
 on:
   workflow_dispatch:
     inputs:
       sha:
-        description: Commit to promote (blank = last successful staging deploy)
+        description: "Roll back to this commit on main (blank deploys main's head)"
         required: false
+        default: ""
 
 concurrency:
   group: deploy-prod
@@ -27,21 +31,38 @@ jobs:
       sha: ${{ steps.sha.outputs.sha }}
       image: ${{ steps.image.outputs.ref }}
     steps:
+      - name: Only main deploys prod
+        if: github.ref != 'refs/heads/main'
+        run: echo "::error::Run Deploy prod from main (make promote does this)." && exit 1
       - name: Only the owner can deploy prod
         if: github.actor_id != vars.OWNER_USER_ID
         run: echo "::error::Prod deploys must be started by the repo owner." && exit 1
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Resolve commit
         id: sha
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_SHA: ${{ inputs.sha }}
+          ROLLBACK_SHA: ${{ inputs.sha }}
         run: |
-          sha="$INPUT_SHA"
-          if [ -z "$sha" ]; then
-            sha=$(gh run list -R "$GITHUB_REPOSITORY" --workflow deploy-staging.yml --branch main \
-              --status success --limit 1 --json headSha --jq '.[0].headSha')
+          sha="$GITHUB_SHA"
+          if [ -n "$ROLLBACK_SHA" ]; then
+            sha=$(git rev-parse --verify --quiet "$ROLLBACK_SHA^{commit}") || {
+              echo "::error::$ROLLBACK_SHA isn't a commit in this repo."
+              exit 1
+            }
+            git merge-base --is-ancestor "$sha" "$GITHUB_SHA" || {
+              echo "::error::$sha isn't on main, so it was never promoted. Roll back only to a commit on main."
+              exit 1
+            }
           fi
-          [ -n "$sha" ] || { echo "::error::No successful staging deploy to promote"; exit 1; }
+          found=$(gh run list -R "$GITHUB_REPOSITORY" --workflow deploy-staging.yml --branch staging \
+            --status success --commit "$sha" --limit 1 --json headSha --jq '.[0].headSha // empty')
+          [ -n "$found" ] || {
+            echo "::error::$sha never deployed successfully to staging, so there's no tested image. Run make promote."
+            exit 1
+          }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Promoting $sha" >> "$GITHUB_STEP_SUMMARY"
       - uses: google-github-actions/auth@v3
