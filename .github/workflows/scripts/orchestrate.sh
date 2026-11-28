@@ -86,7 +86,7 @@ apply_plan() {  # $1 = plan issue number, $2 = merged PR number
   fi
   local tmp; tmp=$(mktemp)
   gh api "repos/$R/contents/$f?ref=main" -H "Accept: application/vnd.github.raw" > "$tmp"
-  if [ "$DRY_RUN" = true ]; then log "→ apply $f"; else python3 -I "$HERE/apply-plan.py" "$tmp"; fi
+  if [ "$DRY_RUN" = true ]; then log "→ apply $f"; else PLAN_ISSUE="$1" python3 -I "$HERE/apply-plan.py" "$tmp"; fi
   act gh issue close "$1" -R "$R" --reason completed --comment "Plan merged in #$2 and applied: issues created or rewritten from \`$f\`."
 }
 
