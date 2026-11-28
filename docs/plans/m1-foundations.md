@@ -759,7 +759,9 @@ Values, from spec section 4.6:
 
 ### Task 6.2: Confirm the Terraform IAP schema
 
-- [ ] **Step 1: Check the schema.** Run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"] | (.resource_schemas | has("google_iap_web_cloud_run_service_iam_member")), (.resource_schemas["google_cloud_run_v2_service"].block.attributes | has("iap_enabled"))'`. Expected: `true` and `true`. If either is false, check `google-beta` the same way and use it for that resource. If neither has it, return `blocked`, with the console steps to enable IAP on the service as the fallback.
+- [x] **Step 1: Check the schema.** Run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"] | (.resource_schemas | has("google_iap_web_cloud_run_service_iam_member")), (.resource_schemas["google_cloud_run_v2_service"].block.attributes | has("iap_enabled"))'`. Expected: `true` and `true`. If either is false, check `google-beta` the same way and use it for that resource. If neither has it, return `blocked`, with the console steps to enable IAP on the service as the fallback.
+
+Result (2026-11-28): with google provider 7.46.2 both are `true`. `google_project_service_identity` exists only in google-beta, so the IAP service agent uses that provider.
 
 ### Task 6.3: The `admin` service in Terraform
 
@@ -775,9 +777,9 @@ Values, from spec section 4.7:
 - `google_iap_web_cloud_run_service_iam_member` for each entry of `admin_members`, with role `roles/iap.httpsResourceAccessor`.
 - No `allUsers` binding on `admin`.
 
-- [ ] **Step 1: Write it, then run `fmt`, `validate`, and the staging plan.** Expected: the admin service, the IAP identity and the invoker are added, and the existing services get env updates only.
+- [x] **Step 1: Write it, then run `fmt`, `validate`, and the staging plan.** Expected: the admin service, the IAP identity and the invoker are added, and the existing services get env updates only.
 - [ ] **Step 2: Handle an IAP failure.** Expect this one. Google's IAP-on-Cloud-Run page says a project with no organisation must enable IAP the first time in the console, because OAuth clients can't be created programmatically (research notes, risk K2). If the staging apply fails on IAP OAuth or brand configuration, return `blocked` with the error and the exact console path (Security → Identity-Aware Proxy → enable for Cloud Run service `admin`). Keep the Terraform as written, so the next deploy adopts the console setting.
-- [ ] **Step 3: Commit** ("Serve the admin from its own IAP-protected Cloud Run service").
+- [x] **Step 3: Commit** ("Serve the admin from its own IAP-protected Cloud Run service").
 
 ### Task 6.4: Acceptance tests for the admin
 
