@@ -93,6 +93,19 @@ Issue: #$NUMBER · $run
     fi
     gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
 
+  plan:incomplete|build:incomplete)
+    # Progress is pushed; the orchestrator re-dispatches it (attempt cap still applies).
+    gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
+    gh issue comment "$NUMBER" -R "$R" --body "Partial progress pushed to \`$BRANCH\`; the next run resumes it · $run
+
+$summary" >/dev/null ;;
+
+  fix:incomplete)
+    gh pr comment "$NUMBER" -R "$R" --body "Fix round incomplete; progress pushed, it will continue · $run
+
+$summary" >/dev/null
+    gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
+
   plan:needs_approval|build:needs_approval|fix:needs_approval)
     [ "$MODE" = fix ] || gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
     ask_owner "$NUMBER" "Needs your approval" "$question" ;;

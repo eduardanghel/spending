@@ -123,6 +123,9 @@ jobs:
       - uses: anthropics/claude-code-action@v1
         id: claude
         env:
+          # Headless runs end when the main agent's turn ends. Background subagents
+          # would be cut off mid-task, so every subagent runs in the foreground.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
           CLAUDE_BRANCH: ${{ steps.ctx.outputs.branch }}
           GCP_STAGING_PROJECT: ${{ vars.GCP_STAGING_PROJECT }}
           GCP_STAGING_STATE_BUCKET: ${{ vars.GCP_STAGING_STATE_BUCKET }}
@@ -139,7 +142,16 @@ jobs:
             --model ${{ steps.ctx.outputs.model }}
             --max-turns ${{ steps.ctx.outputs.max_turns }}
             --allowedTools "Bash,Read,Edit,Write,MultiEdit,Glob,Grep,WebFetch,WebSearch,TodoWrite,Task,Agent,Skill"
-            --json-schema '{"type":"object","required":["status","summary"],"properties":{"status":{"enum":["done","blocked","needs_approval","approve","changes","pass","fail","merge","fix"]},"title":{"type":"string","description":"PR title (plan/build): imperative, under 70 chars, human-sounding"},"summary":{"type":"string","description":"Markdown for a human reader: PR description, review, fix report or verification report, as the mode asks"},"why":{"type":"string","description":"plan/build: 2-3 sentences on why this PR exists, used as the merge commit body"},"question":{"type":"string","description":"needs_approval/blocked: a self-contained question or request for Eddie, with options and your recommendation"},"followups":{"type":"array","description":"arbitrate: issues to file for parked findings","items":{"type":"object","required":["title","body"],"properties":{"title":{"type":"string"},"body":{"type":"string"}}}}}}'
+            --json-schema '{"type":"object","required":["status","summary"],"properties":{"status":{"enum":["done","incomplete","blocked","needs_approval","approve","changes","pass","fail","merge","fix"]},"title":{"type":"string","description":"PR title (plan/build): imperative, under 70 chars, human-sounding"},"summary":{"type":"string","description":"Markdown for a human reader: PR description, review, fix report or verification report, as the mode asks"},"why":{"type":"string","description":"plan/build: 2-3 sentences on why this PR exists, used as the merge commit body"},"question":{"type":"string","description":"needs_approval/blocked: a self-contained question or request for Eddie, with options and your recommendation"},"followups":{"type":"array","description":"arbitrate: issues to file for parked findings","items":{"type":"object","required":["title","body"],"properties":{"title":{"type":"string"},"body":{"type":"string"}}}}}}'
+
+      # The transcript, for diagnosing odd runs. Private to the repo, kept 7 days.
+      - uses: actions/upload-artifact@v5
+        if: always() && steps.claude.outputs.execution_file != ''
+        with:
+          name: transcript-${{ inputs.mode }}-${{ inputs.number }}-${{ github.run_attempt }}
+          path: ${{ steps.claude.outputs.execution_file }}
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Report
         if: always() && steps.ctx.outcome == 'success'
