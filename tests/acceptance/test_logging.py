@@ -1,8 +1,10 @@
+import io
 import json
 import logging
 import os
 import secrets
 import sys
+from typing import TextIO
 
 import pytest
 
@@ -33,39 +35,59 @@ def test_traced_request_is_served(fetch: Fetch) -> None:
     print(f"ACCEPTANCE_TRACE_ID={trace_id}")
 
 
+class _Recorder(io.TextIOBase):
+    """Writes through to a stream and keeps a copy of exactly what was written."""
+
+    def __init__(self, stream: TextIO) -> None:
+        self.stream = stream
+        self.written = io.StringIO()
+
+    def write(self, text: str) -> int:
+        self.written.write(text)
+        return self.stream.write(text)
+
+    def flush(self) -> None:
+        self.stream.flush()
+
+
 def test_error_event_is_logged(django_settings: None, capsys: pytest.CaptureFixture[str]) -> None:
     message = f"acceptance-error-{os.environ['APP_VERSION']}"
     formatter = _root_json_formatter()
     # Pytest captures stdout, and the deployed root handler holds the capture buffer.
     # Log with capture suspended, to the real stdout, so the line reaches Cloud Logging
-    # once at log time and not again in the -rA reprint.
-    handler = logging.StreamHandler(sys.__stdout__)
+    # once at log time and not again in the -rA reprint. Pytest's -q progress dots
+    # share that stdout and leave the line open, and Cloud Logging only parses a line
+    # that is pure JSON, so end the open line first.
+    assert sys.__stdout__ is not None
+    out = _Recorder(sys.__stdout__)
+    handler = logging.StreamHandler(out)
     handler.setFormatter(formatter)
-    seen: list[logging.LogRecord] = []
-
-    def _remember(rec: logging.LogRecord) -> bool:
-        seen.append(rec)
-        return True
-
-    handler.addFilter(_remember)
     logger = logging.getLogger("acceptance")
     old_propagate = logger.propagate
     logger.propagate = False
     logger.addHandler(handler)
     try:
         with capsys.disabled():
+            out.write("\n")
             try:
                 raise RuntimeError("acceptance test error")
             except RuntimeError:
                 logger.exception(message)
-            handler.flush()
+            out.flush()
     finally:
         logger.removeHandler(handler)
         logger.propagate = old_propagate
 
-    assert len(seen) == 1
-    line = formatter.format(seen[0])
-    assert message in line
-    assert "stack_trace" in line
-    assert ERROR_EVENT_TYPE in line
+    # Check the bytes that went to stdout: a fresh line holding one JSON object.
+    written = out.written.getvalue()
+    assert written.startswith("\n{"), written
+    assert written.endswith("}\n"), written
+    lines = written.splitlines()
+    assert len(lines) == 2, lines
+    payload = json.loads(lines[1])
+    assert payload["severity"] == "ERROR"
+    assert payload["message"] == message
+    assert "RuntimeError: acceptance test error" in payload["stack_trace"]
+    assert payload["@type"] == ERROR_EVENT_TYPE
+    assert payload["serviceContext"]["version"] == os.environ["APP_VERSION"]
     print(f"ACCEPTANCE_ERROR_MARKER={message}")
