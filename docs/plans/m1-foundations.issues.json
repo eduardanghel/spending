@@ -1,0 +1,76 @@
+{
+  "milestone": "M1 Foundations",
+  "issues": [
+    {
+      "key": "M1-1",
+      "title": "Harden the data model: Money type, upsert key, GBP constraints, module boundaries",
+      "body": "**Goal.** Fix what the M1 review of the models merged in #46 found, before anything builds on them: a Python `Money` type with the single `to_gbp()` conversion, one upsert key for transactions, database checks that refuse inconsistent GBP amounts, cross-row validators, and import-linter enforcing the architecture's app order.\n\n**Plan:** [docs/plans/m1-foundations.md](https://github.com/eduardanghel/spending/blob/main/docs/plans/m1-foundations.md), chunk 1, tasks 1.1–1.7. **Spec:** [docs/specs/m1-foundations.md](https://github.com/eduardanghel/spending/blob/main/docs/specs/m1-foundations.md). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: `to_gbp()` rounds once with ROUND_HALF_EVEN, including negative ties (`Money(-3,'EUR')` at 0.5 gives -2) and the 0- and 3-decimal currencies (JPY, KWD). `Money` rejects float, bool and Decimal amounts.\n- [ ] CI: `spending/money.py` imports only the standard library. `currency_check()` lives in `spending/constraints.py`, and moving it adds no migration (`makemigrations --check`).\n- [ ] CI: an AST test finds no `float` in `spending/money.py` or any `domain/` package, and a self-test proves the scanner catches floats.\n- [ ] CI: `dedupe_hash()` id and content forms never collide, two identical rows with different `occurrence` values get different hashes, and `bulk_create(update_conflicts=True, unique_fields=['account','dedupe_hash'])` upserts on Postgres.\n- [ ] CI: the DB rejects a GBP row whose `amount_gbp` differs from `amount`, a converted row without a rate or source, `fx_source='none'` on a non-GBP row, `amount_gbp` with the opposite sign, and bad country codes.\n- [ ] CI: `clean()` rejects a transfer pair on one account or with wrong signs, a refund with wrong signs, a child category whose `is_spend` differs from its parent, and a change to a parent's `is_spend` while its children still have the old value.\n- [ ] CI: `lint-imports` keeps all contracts (including `ledger.domain` and `spending.money` never importing `django`) and is part of `make check`.\n- [ ] AT: `test_schema.py` finds every new constraint name in `pg_constraint` on staging. It skips with a stated reason until M1-3 gives the acceptance job a database, and then runs on every deploy.",
+      "depends_on": [],
+      "human": false
+    },
+    {
+      "key": "M1-2",
+      "title": "Structured JSON logging, trace correlation and Error Reporting",
+      "existing": 12,
+      "body": "**Goal.** Every workload logs one JSON line per record that Cloud Logging and Error Reporting understand, correlated to the request trace, without transaction contents at INFO or above.\n\n**Plan:** [docs/plans/m1-foundations.md](https://github.com/eduardanghel/spending/blob/main/docs/plans/m1-foundations.md), chunk 2, tasks 2.1–2.4. **Spec:** [docs/specs/m1-foundations.md](https://github.com/eduardanghel/spending/blob/main/docs/specs/m1-foundations.md). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: severity mapping, `serviceContext`, `logging.googleapis.com/trace` from both `traceparent` and `X-Cloud-Trace-Context`, and `stack_trace` + `@type` on exceptions, all as single lines.\n- [ ] CI: the request log line carries the route pattern, never the raw path or query (`/health?q=Tesco` logs no 'Tesco'). Only opt-in `fields` extras are emitted.\n- [ ] CI: gunicorn uses the same config. An unhandled view error is logged at ERROR with the stack trace.\n- [ ] AT: in the deployed image the root formatter is `JsonFormatter`, and its output carries `serviceContext.version == APP_VERSION`.\n- [ ] AT + V: the acceptance job sends a traced `/health` request and logs a marked error. The verifier finds the request entry by trace id and the error entry with `stack_trace` in `gcloud logging read`, and the error in Error Reporting. (The acceptance identity has no `logging.viewer`, Ruling R11.)\n\nNot checked on staging in M1: \"no merchant in INFO+ logs\". No M1 code path carries a merchant, so a log search would prove nothing. The CI criteria above pin it, and M2 adds the staging check (spec section 7).",
+      "depends_on": [
+        "M1-1"
+      ],
+      "human": false
+    },
+    {
+      "key": "M1-3",
+      "title": "Cloud SQL Postgres 16 with private IP, IAM auth and the proxy sidecar",
+      "existing": 11,
+      "body": "**Goal.** Staging runs against a private Cloud SQL Postgres 16 with IAM database auth and no passwords. Migrations run in every deploy, `/ready` proves the API reaches the DB, and the public API stops serving `/admin`.\n\n**Plan:** [docs/plans/m1-foundations.md](https://github.com/eduardanghel/spending/blob/main/docs/plans/m1-foundations.md), chunk 3, tasks 3.0–3.6. **Spec:** [docs/specs/m1-foundations.md](https://github.com/eduardanghel/spending/blob/main/docs/specs/m1-foundations.md). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: `/ready` returns 200, or 503 when the DB is down. `/health` makes zero queries.\n- [ ] CI: routes follow `SERVICE_ROLE`, and the `api` role returns 404 for `/admin/`.\n- [ ] CI: `spending.jobrun` waits for the proxy, passes exit codes through, and always calls `/quitquitquit`, including when the command fails or the proxy never comes up (exit 2).\n- [ ] CI: `grant_db_access` gives the app role DML and no DDL, is idempotent, and quotes IAM role names.\n- [ ] AT: `GET /ready` returns 200 `{\"status\":\"ok\",\"db\":\"ok\"}`, and `GET /admin/` on `api` returns 404.\n- [ ] AT: the acceptance job is connected as the `jobs-runtime` IAM user on Postgres 16, has no unapplied migrations, and sees 19 institutions. The API role has INSERT on `ledger_transaction` but no CREATE on `public`.\n- [ ] V: `gcloud sql instances describe spending-pg16` shows a private IP only, `ENCRYPTED_ONLY`, IAM auth on, and backups + PITR enabled. The last `migrate` execution succeeded, so the sidecar exited.\n- [ ] No password or key in Terraform state or env (checked in review of the plan output).\n\nRisks to watch (spec section 8): K1, a slow first apply; K3, sidecar shutdown; K5, PITR on `db-f1-micro`. If `google_sql_user.database_roles` is missing, return `blocked` with the exact `gcloud` command.",
+      "depends_on": [
+        "M1-2"
+      ],
+      "human": false
+    },
+    {
+      "key": "M1-4",
+      "title": "KMS key, CMEK secret containers and the SecretStore helper",
+      "existing": 14,
+      "body": "**Goal.** Provider credentials have a home: Secret Manager containers encrypted with a KMS key, and a typed `SecretStore` (`read`/`write`) with an in-memory fake, so connectors never touch Secret Manager directly.\n\n**Plan:** [docs/plans/m1-foundations.md](https://github.com/eduardanghel/spending/blob/main/docs/plans/m1-foundations.md), chunk 4, tasks 4.1–4.4. **Spec:** [docs/specs/m1-foundations.md](https://github.com/eduardanghel/spending/blob/main/docs/specs/m1-foundations.md). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: refs outside `projects/<this project>/secrets/<id>` are rejected before any API call. `write()` keeps at most two `ENABLED` versions and leaves already-disabled ones alone. No secret value appears in an exception, `repr` or log.\n- [ ] AT: a write and read round-trip on the staging-only `acceptance-probe` secret, with at most two `ENABLED` versions after three writes.\n- [ ] AT: the probe secret's replica uses `.../keyRings/spending/cryptoKeys/secrets`.\n- [ ] V: `gcloud secrets list` shows `enable-banking-key`, `simplefin-access-url`, `schwab-tokens`, `trading212-api-key` and `apns-key` with the same KMS key and no versions, and each has `versionDestroyTtl: 86400s`, so a destroyed version can be restored for a day.",
+      "depends_on": [
+        "M1-3"
+      ],
+      "human": false
+    },
+    {
+      "key": "M1-5",
+      "title": "Pipeline runner, JobRun, and the scheduled sync and daily jobs",
+      "existing": 15,
+      "body": "**Goal.** The `sync` (every 6 hours) and `daily` jobs exist on Cloud Scheduler and run through a pipeline runner with an empty stage list, recording a `JobRun` each time, so M2 only has to add stages.\n\n**Plan:** [docs/plans/m1-foundations.md](https://github.com/eduardanghel/spending/blob/main/docs/plans/m1-foundations.md), chunk 5, tasks 5.1–5.5. **Spec:** [docs/specs/m1-foundations.md](https://github.com/eduardanghel/spending/blob/main/docs/specs/m1-foundations.md). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: `run_stages` runs in order and stops at the first failure with the results so far. `sync`/`daily` exit 0 with an ok `JobRun`, 1 on a failed stage, and 2 on an unknown `--stage`. `JobRun.stages` holds only name, ok and counts.\n- [ ] CI: 19 models (spec amendment of 2026-11-28).\n- [ ] AT: `sync` and `daily` run in the deployed image and record ok runs (cleaned up afterwards). Once scheduled runs exist, the newest is under 7 hours old.\n- [ ] V: `gcloud scheduler jobs describe sync|daily` show `0 */6 * * *` / `30 6 * * *`, `Europe/London` and the `scheduler` service account. A scheduled `sync` execution has succeeded. (The acceptance identity can't read Scheduler, Ruling R11.)",
+      "depends_on": [
+        "M1-3"
+      ],
+      "human": false
+    },
+    {
+      "key": "M1-6",
+      "title": "IAP-protected Django admin on its own Cloud Run service",
+      "existing": 13,
+      "body": "**Goal.** The Django admin is reachable only through Google IAP, by the account Eddie chooses in #9. Django trusts only a verified IAP JWT and maps an allowlisted email to a superuser, with no password login.\n\n**Plan:** [docs/plans/m1-foundations.md](https://github.com/eduardanghel/spending/blob/main/docs/plans/m1-foundations.md), chunk 6, tasks 6.1–6.4. **Spec:** [docs/specs/m1-foundations.md](https://github.com/eduardanghel/spending/blob/main/docs/specs/m1-foundations.md). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: valid, expired, wrong-audience, wrong-issuer and wrong-key tokens are tested with a locally generated ES256 key. A forged email header without a JWT gets 403, and so does an unlisted email. A listed email becomes a superuser with an unusable password and sees the admin index.\n- [ ] AT: `GET <admin>/admin/` without credentials (redirects not followed) gets a redirect to Google sign-in, or 401/403, and never the Django admin.\n- [ ] V: `gcloud run services describe admin` shows IAP enabled, and its IAM policy has no `allUsers`.\n- [ ] Human (#9): Eddie signs in at the admin URL and sees the admin as a superuser.\n\nIf `admin_members` is still empty because #9 is unanswered, deploy anyway. IAP then admits nobody, and the AT still holds. If IAP needs a console-only OAuth step on this org-less project, return `blocked` with the exact steps (risk K2). Expect this: Google's docs say a project without an organisation must enable IAP the first time in the console.",
+      "depends_on": [
+        "M1-3"
+      ],
+      "human": false
+    },
+    {
+      "key": "M1-H1",
+      "title": "[Human] Choose the Google account for the admin, then check you can sign in",
+      "existing": 9,
+      "body": "**Unblocks:** the final acceptance criterion of M1-6 (#13). Nothing waits on step 1: the admin deploys with nobody allowed in until you answer.\n\n1. - [ ] Reply here with the Google account that should reach `/admin` (e.g. `you@gmail.com`). The next agent run puts it in `infra/envs/staging.tfvars` and `prod.tfvars` as `admin_members = [\"user:<email>\"]`. Or commit that line yourself.\n2. - [ ] After M1-6 is deployed to staging, open the admin URL the agent posts here, sign in with that account, and check that you see \"Site administration\". Reply \"admin works\" or paste what you saw.\n\nThis can't be automated without giving a robot identity admin access, which would weaken the security model.",
+      "depends_on": [],
+      "human": true
+    }
+  ],
+  "retire": [
+    {
+      "issue": 50,
+      "reason": "This is the M1 planning issue. It's completed by the plan PR that adds the milestone spec, the plan and this issue set."
+    }
+  ]
+}
