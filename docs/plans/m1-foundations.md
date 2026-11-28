@@ -778,7 +778,7 @@ Values, from spec section 4.7:
 - No `allUsers` binding on `admin`.
 
 - [x] **Step 1: Write it, then run `fmt`, `validate`, and the staging plan.** Expected: the admin service, the IAP identity and the invoker are added, and the existing services get env updates only.
-- [ ] **Step 2: Handle an IAP failure.** Expect this one. Google's IAP-on-Cloud-Run page says a project with no organisation must enable IAP the first time in the console, because OAuth clients can't be created programmatically (research notes, risk K2). If the staging apply fails on IAP OAuth or brand configuration, return `blocked` with the error and the exact console path (Security → Identity-Aware Proxy → enable for Cloud Run service `admin`). Keep the Terraform as written, so the next deploy adopts the console setting.
+- [x] **Step 2: Handle an IAP failure.** Expect this one. Google's IAP-on-Cloud-Run page says a project with no organisation must enable IAP the first time in the console, because OAuth clients can't be created programmatically (research notes, risk K2). If the staging apply fails on IAP OAuth or brand configuration, return `blocked` with the error and the exact console path (Security → Identity-Aware Proxy → enable for Cloud Run service `admin`). Keep the Terraform as written, so the next deploy adopts the console setting.
 - [x] **Step 3: Commit** ("Serve the admin from its own IAP-protected Cloud Run service").
 
 ### Task 6.4: Acceptance tests for the admin
