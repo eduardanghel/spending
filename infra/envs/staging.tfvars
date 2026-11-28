@@ -1,2 +1,3 @@
-project_id = "spending-stg-b7e4"
-env        = "staging"
+project_id    = "spending-stg-b7e4"
+env           = "staging"
+admin_members = ["user:gcloud@eduardanghel.io"]
