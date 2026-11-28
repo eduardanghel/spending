@@ -69,9 +69,9 @@ Five connectors cover all 19 providers: one aggregator handles 10, two native AP
 | Schwab | US | Broker | Schwab Trader API | OAuth; weekly re-login |
 | Amex US | US | Card | SimpleFIN Bridge | Confirm coverage before paying |
 | HSBC US | US | Current | SimpleFIN Bridge | Confirm coverage before paying |
-| UBS | CH | Current | File: camt.053 | No individual access to bLink |
-| Swisscard | CH | Card | File: CSV/PDF |  |
-| Alpian | CH | Current | File: CSV/PDF |  |
+| UBS | CH | Current | File: CSV | No individual access to bLink; CSV export confirmed by Eddie |
+| Swisscard | CH | Card | File: CSV | CSV export confirmed by Eddie |
+| Alpian | CH | Current | File: PDF | PDF statements only, no CSV export |
 | Robinhood | UK | Broker | File: statement | No public API |
 | Smart Pension | UK | Pension | Manual entry | Monthly balance, push reminder |
 
@@ -214,7 +214,7 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 
 1. **Foundations:** repo, Django apps, models, Terraform for GCP, CI/CD, IAP-protected admin.
 2. **Enable Banking + core ledger:** 10 UK/EU providers, ingest, normalise, FX, transfer matching, 12-month backfill. *Exit: the month's spend total reconciles with statements to within £5.*
-3. **Remaining connectors:** SimpleFIN (Amex US, HSBC US), Schwab, Trading 212 API + card CSV, file importers for UBS camt.053, Swisscard, Alpian and Robinhood.
+3. **Remaining connectors:** SimpleFIN (Amex US, HSBC US), Schwab, Trading 212 API + card CSV, file importers for UBS CSV, Swisscard CSV, Alpian PDF statements and Robinhood.
 4. **Insights:** categorisation with rules + Vertex AI + review inbox, refunds, subscriptions, trips, budgets, net worth, debt terms.
 5. **iOS app:** auth, five tabs, widget, share extension, push notifications; TestFlight.
 6. **Hardening:** consent-renewal flows, alert tuning, weekly `pg_dump` to a locked bucket, backup restore drill, cost check.
@@ -245,9 +245,9 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 
 **Open questions**
 
-- [ ] Confirm CEC Bank, Amex UK and M&S in Enable Banking's live bank list
-- [ ] Confirm Amex US and HSBC US on SimpleFIN Bridge
-- [ ] Check which export formats Swisscard and Alpian offer (CSV or PDF only)
+- [x] Confirm CEC Bank, Amex UK and M&S in the aggregator's bank list: BankSync covers them (issue #2; aggregator switch in #1)
+- [x] Confirm Amex US and HSBC US coverage: BankSync covers them too, per Eddie (issue #2)
+- [x] Check which export formats Swisscard and Alpian offer: Swisscard and UBS export CSV, Alpian gives PDF only (issue #2)
 - [ ] Set the large-transaction threshold (default £250) and per-category budgets
 - [ ] Enter APR and promo end dates for each card and loan
 - [ ] Decide the category tree (start from a 12-category default?)
@@ -264,3 +264,4 @@ category need Eddie's sign-off first.
 | 2026-11-28 | Adds model `JobRun` in a new `ops` app: 19 models in five apps. | The pipeline mixes stages from `ledger` and `insights`, so its orchestration must live above both. A run record makes "last successful sync" a query for the daily health check. | `docs/architecture.md` sections 2 and 5 |
 | 2026-11-28 | Clarified that the weekly `pg_dump` to a locked bucket is built in M6, as the milestone list says, not in M1. | Locking a bucket retention policy is irreversible and needs Eddie's sign-off. The restore drill that proves the dumps work is in M6, and no real data exists before M2. | <https://cloud.google.com/storage/docs/bucket-lock> |
 | 2026-11-28 | Running costs list the staging Cloud SQL instance. The total goes from £17–26 to £25–38. Also states one project per environment. | Staging is a separate project (decisions log, setup) and needs a real database for acceptance tests. Issue #11 asks for it. | `docs/decisions.md` (setup); issue #11; <https://cloud.google.com/sql/pricing> |
+| 2026-11-28 | UBS imports CSV instead of camt.053, Swisscard imports CSV, and Alpian imports PDF statements. Closes the three coverage open questions. | Eddie checked each bank's exports: UBS and Swisscard offer CSV, Alpian only PDF. He also confirmed BankSync covers every non-Swiss bank, including Amex US and HSBC US; the connector table moves to BankSync in the #1 change. | Issue #2 |
