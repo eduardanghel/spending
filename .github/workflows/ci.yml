@@ -163,7 +163,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
+      contents: read
     steps:
-      - run: gh workflow run orchestrator.yml -R "$GITHUB_REPOSITORY" -f finished_run="$GITHUB_RUN_ID"
+      - run: gh workflow run orchestrator.yml -R "$GITHUB_REPOSITORY" --ref main -f finished_run="$GITHUB_RUN_ID"
         env:
           GH_TOKEN: ${{ github.token }}
