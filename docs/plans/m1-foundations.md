@@ -488,9 +488,9 @@ Values to use, from spec section 4.2:
 - `google_sql_user` per SA: `type = "CLOUD_IAM_SERVICE_ACCOUNT"`, `name = trimsuffix(email, ".gserviceaccount.com")`. Jobs get `database_roles = ["cloudsqlsuperuser"]`.
 - Project IAM `roles/cloudsql.client` and `roles/cloudsql.instanceUser` for both SAs.
 
-- [ ] **Step 1: Write the Terraform, then run `terraform fmt -recursive infra && terraform -chdir=infra/app validate`.** Expected: "Success!".
-- [ ] **Step 2: Run the staging plan command from CLAUDE.md.** Expected: only adds (network, PSA, instance, database, 2 users, IAM), with no destroys. Paste the plan summary line in the PR.
-- [ ] **Step 3: Commit** ("Add a private Cloud SQL Postgres 16 with IAM database users").
+- [x] **Step 1: Write the Terraform, then run `terraform fmt -recursive infra && terraform -chdir=infra/app validate`.** Expected: "Success!".
+- [x] **Step 2: Run the staging plan command from CLAUDE.md.** Expected: only adds (network, PSA, instance, database, 2 users, IAM), with no destroys. Paste the plan summary line in the PR.
+- [x] **Step 3: Commit** ("Add a private Cloud SQL Postgres 16 with IAM database users").
 
 ### Task 3.5: Wire every workload through the proxy
 

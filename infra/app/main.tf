@@ -24,18 +24,6 @@ locals {
   }
 }
 
-# --- Runtime identities (least privilege; see docs/spec.md Security) --------
-
-resource "google_service_account" "api" {
-  account_id   = "api-runtime"
-  display_name = "Cloud Run API service"
-}
-
-resource "google_service_account" "jobs" {
-  account_id   = "jobs-runtime"
-  display_name = "Cloud Run jobs (migrate, sync, daily)"
-}
-
 # --- Secrets (containers only; values are added out-of-band, never in state) -
 
 # Created (with its first value) by scripts/bootstrap-gcp.sh; adopted here.
