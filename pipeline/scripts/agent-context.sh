@@ -6,6 +6,13 @@
 set -euo pipefail
 R="$GITHUB_REPOSITORY"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# Protected scripts (they guard the security model) stay in .github/workflows/scripts. Agent
+# runs copy them next to this script; everywhere else they're at the repo root. The protected
+# copy is looked for first, so a pipeline/ script of the same name can never stand in for it.
+protected() {
+  local p="$HERE/../../.github/workflows/scripts/$1"
+  if [ -x "$p" ]; then echo "$p"; else echo "$HERE/$1"; fi
+}
 mkdir -p .agent
 out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
 
@@ -97,7 +104,7 @@ case "$MODE" in
       # A review stamps this time on its comment, so the orchestrator can tell, just before
       # merging, whether anything from Eddie landed after this run read his feedback.
       echo "$gathered_at" > .agent/eddie-gathered
-      "$HERE/owner-feedback.sh" "$NUMBER" "$issue" > .agent/eddie.json
+      "$(protected owner-feedback.sh)" "$NUMBER" "$issue" > .agent/eddie.json
       # The marker carries the time its brief was gathered. A bare marker (older runs) falls
       # back to when the comment was posted.
       done_at=$(jq -r '[.[] | select(.body | test("<!-- eddie-done(: [^ ]+)? -->")) |

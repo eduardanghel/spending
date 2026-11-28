@@ -44,6 +44,13 @@ asked=false
 R="${GITHUB_REPOSITORY:?}"
 OWNER="${OWNER:-eduardanghel}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# Protected scripts (they guard the security model) stay in .github/workflows/scripts. Agent
+# runs copy them next to this script; everywhere else they're at the repo root. The protected
+# copy is looked for first, so a pipeline/ script of the same name can never stand in for it.
+protected() {
+  local p="$HERE/../../.github/workflows/scripts/$1"
+  if [ -x "$p" ]; then echo "$p"; else echo "$HERE/$1"; fi
+}
 MAX_FIX=3
 MAX_ATTEMPTS=3
 DRY_RUN="${DRY_RUN:-false}"
@@ -284,7 +291,7 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
       seen=$(gh api "repos/$R/issues/$pr/comments" --paginate --jq '.[].body | select(startswith("<!-- agent-review -->"))' |
         sed -n 's/^<!-- eddie-gathered: \([^ ]*\) -->$/\1/p' | sort | tail -1)
       linked=""; [[ "$(jq -r .headRefName <<<"$info")" =~ ^claude/issue-([0-9]+)$ ]] && linked="${BASH_REMATCH[1]}"
-      unread=$("$HERE/owner-feedback.sh" "$pr" "$linked" | jq --arg t "$seen" '[.[] | select(.at >= $t)] | length')
+      unread=$("$(protected owner-feedback.sh)" "$pr" "$linked" | jq --arg t "$seen" '[.[] | select(.at >= $t)] | length')
       if [ "$unread" -gt 0 ]; then
         log "PR #$pr: Eddie commented since the last review; not merging"
         act gh pr edit "$pr" -R "$R" --add-label eddie --add-label eddie-new
@@ -419,7 +426,7 @@ while IFS= read -r ms; do
       staging_sha=$(gh run list -R "$R" --workflow deploy-staging.yml --branch staging --status success --limit 1 --json headSha --jq '.[0].headSha // empty') || staging_sha=""
       everything="(couldn't list what a promotion would take)"
       if [ -n "$staging_sha" ]; then
-        if listed=$(GITHUB_REPOSITORY="$R" "$HERE/release-contents.sh" "$staging_sha"); then
+        if listed=$(GITHUB_REPOSITORY="$R" "$(protected release-contents.sh)" "$staging_sha"); then
           everything="${listed:-(nothing new since main)}"
         fi
       fi

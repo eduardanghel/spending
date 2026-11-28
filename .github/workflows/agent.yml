@@ -9,7 +9,8 @@ run-name: "Agent ${{ inputs.mode }} #${{ inputs.number }}"
 #   arbitrate (PR): after 3 fix rounds, rule on open findings: park them, or one final fix
 #   rebase (PR):    the PR conflicts with staging; rebase it, keeping every commit's intent
 #   verify (issue): check acceptance criteria on staging after deploy
-# Prompts live in .github/workflows/prompts/ (agents can't edit them).
+# Scripts and prompts live in pipeline/ (agents fix them through PRs). Only the workflow YAML
+# and the scripts that guard the security model, in .github/workflows/scripts/, are human-only.
 # Interactive @claude mentions are in claude-mention.yml.
 on:
   workflow_dispatch:
@@ -65,7 +66,17 @@ jobs:
       - name: Control files from staging
         run: |
           # Scripts and prompts always come from staging, never from the agent's branch.
-          mkdir -p "$RUNNER_TEMP/ctl" && cp -r .github/workflows/scripts .github/workflows/prompts "$RUNNER_TEMP/ctl/"
+          # The protected scripts go into the same scripts/ dir, so scripts find each other by "$HERE".
+          # They're copied last, so a pipeline/ script with the same name can't replace one.
+          mkdir -p "$RUNNER_TEMP/ctl/scripts" "$RUNNER_TEMP/ctl/prompts"
+          cp -R pipeline/scripts/. "$RUNNER_TEMP/ctl/scripts/"
+          for f in .github/workflows/scripts/*; do
+            if [ -e "pipeline/scripts/${f##*/}" ]; then
+              echo "::warning::pipeline/scripts/${f##*/} has the name of a protected script; the protected one is used"
+            fi
+          done
+          cp -R .github/workflows/scripts/. "$RUNNER_TEMP/ctl/scripts/"
+          cp -R pipeline/prompts/. "$RUNNER_TEMP/ctl/prompts/"
       - name: Brief
         id: ctx
         run: |

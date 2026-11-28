@@ -59,7 +59,7 @@ workflow tags `@eduardanghel` in the issue, which emails him, and he replies the
 4. Anything touching prod or real financial data.
 5. Irreversible operations: deleting data, rotating credentials, destroying infrastructure.
 6. Edits to this file's "Rules", "Domain invariants" or "Writing" sections, to
-   `infra/bootstrap/`, or anything under `.github/workflows/`. You can't push workflow
+   `infra/bootstrap/`, or anything under `.github/workflows/` (workflow YAML and the scripts that guard the security model). You can't push workflow
    files, so put the exact diff in the question.
 
 Return `blocked` (also tagged) only for things only Eddie can physically do, such as
@@ -184,5 +184,6 @@ infra/               Terraform (see above)
 docs/spec.md         what to build (with Amendments)    docs/architecture.md  how it's built
 docs/specs/          milestone design specs             docs/plans/           implementation plans + issue sets
 docs/research/       research notes with sources        docs/decisions.md     decision records
-.github/workflows/   CI, deploy, agent prompts, orchestrator (human-only)
+pipeline/            orchestrator scripts and agent prompts (agents change these through PRs; pipeline bugs go first)
+.github/workflows/   workflow YAML and security-guarding scripts (human-only)
 ```

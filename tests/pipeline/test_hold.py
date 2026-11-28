@@ -8,7 +8,7 @@ from types import ModuleType
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "scripts" / "hold.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "pipeline" / "scripts" / "hold.py"
 
 
 def _load() -> ModuleType:
