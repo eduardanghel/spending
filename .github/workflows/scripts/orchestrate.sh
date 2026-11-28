@@ -18,7 +18,7 @@
 #         deploy-failure, needs-human, human-task, hold, draft, release, cooldown,
 #         fix-N (rounds on a PR), attempt-N (runs on an issue),
 #         try-N (review/verify runs that ended without a result),
-#         arbitrated, final-fix, follow-up.
+#         arbitrated, final-fix, follow-up, tracker (per-milestone follow-up list).
 set -euo pipefail
 
 R="${GITHUB_REPOSITORY:?}"
@@ -166,6 +166,7 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
       why=$(jq -r .body <<<"$info" | sed -n 's/^<!-- why: \(.*\) -->$/\1/p' | head -1)
       act gh pr merge "$pr" -R "$R" --merge --delete-branch --match-head-commit "$sha" \
         --subject "$title (#$pr)" --body "${why:-Merged after CI and an independent agent review.}"
+      if [ "$DRY_RUN" != true ]; then python3 -I "$HERE/collect-followups.py" "$pr" || log "couldn't collect follow-ups from #$pr"; fi
       branch=$(jq -r .headRefName <<<"$info")
       if [[ "$branch" =~ ^claude/issue-([0-9]+)$ ]]; then
         issue="${BASH_REMATCH[1]}"
@@ -222,7 +223,7 @@ milestones=$(gh api "repos/$R/milestones?state=all&per_page=100" --jq 'sort_by(.
 while IFS= read -r ms; do
   [ -n "$ms" ] || continue
   open_work=$(gh issue list -R "$R" --milestone "$ms" --state open --limit 200 --json labels \
-    --jq '[.[] | select([.labels[].name] | (index("human-task") or index("release")) | not)] | length')
+    --jq '[.[] | select([.labels[].name] | (index("human-task") or index("release") or index("tracker")) | not)] | length')
   done_chunks=$(gh issue list -R "$R" --milestone "$ms" --state closed --label kind:chunk --limit 200 --json number --jq 'length')
   if [ "$open_work" = 0 ] && [ "$done_chunks" -gt 0 ]; then
     if [ "$(gh issue list -R "$R" --label release --state all --limit 100 --json title | jq --arg t "Release ${ms%% *} to prod" '[.[] | select(.title == $t)] | length')" = 0 ]; then
@@ -259,7 +260,7 @@ prev_milestone_open() {  # open non-human issues in the milestone before $1
   prev=$(awk -v m="$1" 'BEGIN{p=""} $0==m{print p; exit} {p=$0}' <<<"$milestones")
   [ -n "$prev" ] || { echo 0; return; }
   gh issue list -R "$R" --milestone "$prev" --state open --limit 200 --json labels \
-    --jq '[.[] | select([.labels[].name] | (index("human-task") or index("release")) | not)] | length'
+    --jq '[.[] | select([.labels[].name] | (index("human-task") or index("release") or index("tracker")) | not)] | length'
 }
 
 for n in $candidates; do
