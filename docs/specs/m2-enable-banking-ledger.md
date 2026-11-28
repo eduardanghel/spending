@@ -149,7 +149,8 @@ rows. `run_job` takes a Postgres advisory lock named after the job, waiting up t
 
 | Change | Why |
 | --- | --- |
-| `ConnectorType.ENABLE_BANKING` becomes `BANKSYNC = "banksync"`; a data migration moves the 10 UK/EU institutions, plus Amex US and HSBC US, to `banksync` and fixes their notes | Eddie's switch (#1, #2). Choices aren't a DB constraint, so the previous release keeps working. |
+| `ConnectorType.ENABLE_BANKING` becomes `BANKSYNC = "banksync"`; a data migration moves every institution whose `connector_type` is `enable_banking` or `simplefin` to `banksync`, selecting by type and never by name | Eddie's switch (#1, #2). Choices aren't a DB constraint, so the previous release keeps working. Providers are data (#91), so the migration names no provider; on a fresh database it touches nothing. |
+| `Institution.external_id` (CharField, blank, `db_default=""`), unique on (`connector_type`, `external_id`) when non-blank; `Institution.country` may be blank (check becomes `^([A-Z]{2})?$`); `Institution.is_investing` (Boolean, `db_default=False`), edited in the admin. Added in M2-2. | Discovery creates institutions from BankSync's data (4.3). BankSync's `institutionId` tells HSBC UK from HSBC US where the names may match, and BankSync reports no country, so it stays blank until Eddie sets it in the admin. `is_investing` lets Eddie mark a broker or fund as an investing destination before its accounts are synced (4.7). All three changes only loosen or add, so the previous release keeps working. |
 | `Connection.external_id` (CharField, blank), unique on (`institution`, `external_id`) when non-blank | The BankSync bank id (`bid`). |
 | `Account.history_start` (DateField, null) | The earliest date ingest has fully fetched. Drives the automatic backfill. |
 | `RawRecord.normalised_at` (DateTimeField, null), indexed with `kind` | Marks which raw records a derived stage has processed. |
@@ -209,12 +210,24 @@ WARNING "BankSync not configured", returns `ok=True` with `skipped_unconfigured=
 touches nothing. That keeps local runs, CI and a fresh environment green.
 
 **Discovery** (start of ingest, one call). `GET /v1/banks` lists the workspace's banks.
-For each, find the `Connection` with that `external_id`. If there is none, match the
-bank's `name` against an alias table in `connections/domain/banksync.py` (for example
-"Lloyds Bank" and "Lloyds" map to `Lloyds`) and create an `active` Connection with
-`secret_ref` set to the key's ref. A bank no alias matches is logged at WARNING with its
-id and BankSync name (bank names aren't transaction data) and counted `unmatched_banks`;
-Eddie can create its Connection in the admin by pasting the id. `connectionStatus`
+Providers are data (architecture section 6, #91): there is no table of bank names in
+code, and every bank BankSync lists is synced, whatever it's called. For each bank, find
+the `Connection` with that `external_id`. If there is none, find its institution, in
+order:
+1. the `banksync` institution whose `external_id` is the bank's `institutionId`;
+2. else a `banksync` institution with a blank `external_id` whose name equals the bank's
+   `name`, ignoring case (the lowest id, if several do). It's adopted: its `external_id` becomes the `institutionId`.
+   That lets rows Eddie created by hand, or ones an older database already holds, be
+   reused;
+3. else a new `Institution(connector_type="banksync", name=<bank name>,
+   external_id=<institutionId or "">, country="")`. If the name is taken, the
+   `institutionId` (or the bank's `id` when there's none) is appended in brackets, with
+   the name cut so the whole fits `max_length`. It's logged at WARNING with its id and name
+   (bank names aren't transaction data), counted `institutions_created`, and Eddie sets
+   its country in the admin. Until then its transactions get no fallback country.
+
+When `institutionId` is missing, steps 2 and 3 run by name alone. Then discovery creates
+an `active` Connection with `secret_ref` set to the key's ref. `connectionStatus`
 updates the Connection: `connected=false` gives `error` (or `expired` when its
 `errorCode` says reauth) with `last_error="banksync:<errorCode>"`, cut to 64 safe
 characters. A Connection whose bank is no longer listed becomes `revoked`. Nothing is
@@ -314,7 +327,8 @@ least 30 synthetic descriptors pins it.
 
 **Country** (`ledger/domain/country.py`, pure). In order: a trailing ISO 3166 alpha-2 or
 alpha-3 token in the descriptor (`... PARIS FR`, `... ROU`) that is a real country code;
-else the account's institution country. That replaces the spec's "from the currency",
+else the account's institution country, or blank when the institution has none yet
+(4.3). A normalise re-run fills it in once Eddie sets the country. That replaces the spec's "from the currency",
 which can't tell France from Romania for EUR and would mark every foreign purchase on a
 GBP card as British. It matters for M4's trip detection, and the risk is in section 9.
 
@@ -449,9 +463,20 @@ The stage applies it to booked rows in the window, skipping `flow_kind_locked`. 
    Otherwise `transfer` on both.
 2. **Keyword hints** (`ledger/domain/flow_hints.py`, whole-word, case-folded, with EN, FR
    and RO terms): interest (`INTEREST`, `INTERETS`, `DOBANDA`) gives `interest`; fees
-   (`FEE`, `CHARGE`, `COMMISSION`, `FRAIS`, `COMISION`) give `fee`; an outflow to a known
-   investing destination (`TRADING 212`, `SCHWAB`, `VANGUARD`, `TREASURY`) gives
-   `saving_investing`. Whole words only, so `COFFEE` is never a fee.
+   (`FEE`, `CHARGE`, `COMMISSION`, `FRAIS`, `COMISION`) give `fee`; an outflow whose
+   descriptor contains the name of one of Eddie's own investing institutions gives
+   `saving_investing`. An investing institution is one Eddie has marked `is_investing`
+   in the admin, or one with at least one active account where every active account is
+   `broker` or `pension`. An unmarked institution with no active accounts never counts,
+   so the account-less rows that staging and prod kept from the old seed can't hide spend.
+   An unmarked bank that also holds a current, card, savings or loan account never
+   counts, because its name turns up in card repayments and ordinary payments; a broker
+   that also issues a card counts once Eddie marks it. The row's own institution never
+   counts. The names are read from the database when the stage starts and passed in as
+   `investing_names`. Savings moves
+   are caught by pairing (rule 1), not by name. No broker or
+   fund is named in code (#91), and M4's rules can mark any other destination. Whole
+   words only, so `COFFEE` is never a fee.
 3. **Unpaired credit on a card or loan.** With a repayment hint (`PAYMENT RECEIVED`,
    `THANK YOU`, `DIRECT DEBIT`): `debt_repayment` plus `review_reason=transfer_unmatched`,
    because the money came from an account we don't see. Otherwise `refund`.
@@ -554,7 +579,8 @@ rendering it. It's behind IAP and the `ADMIN_EMAILS` allowlist like the rest of 
     assert on shapes and counts only, never on merchants or amounts.
   - *Synthetic scenario*: `tests/acceptance/fixtures/banksync_month/` describes five
     accounts and a month of transactions with hand-computed expected results. A test
-    takes the sync lock, creates throwaway Connection and Account rows, runs the real
+    takes the sync lock, creates throwaway synthetic Institution, Connection and Account
+    rows (it never relies on any provider being in the database), runs the real
     stages with the BankSync connector on a mock transport serving that scenario (and
     seeded FX rates for a 2010 month no real data can touch), checks every expected
     number exactly, and deletes everything it created. This proves the deployed code on
@@ -576,8 +602,8 @@ is the milestone view.
   `sync_issue` notification per day, and the job exits 1.
 - [ ] AT: `SYNC_STAGES` on staging is `ingest, normalise, balances, fx, transfers,
   flow_kind` (some may be placeholders in this chunk) and a sync runs `ok`.
-- [ ] AT: the 12 BankSync institutions have `connector_type="banksync"`, and none is
-  `enable_banking`.
+- [ ] AT: no institution has `connector_type` `enable_banking` or `simplefin`. The check
+  names no provider (#91).
 - [ ] AT + V: the acceptance job logs an exception containing a canary. The verifier finds
   the entry with its `stack_trace` and no canary in any log entry.
 - [ ] CI: `spending.jobrun pytest ...` returns pytest's non-zero code when a test fails
@@ -590,6 +616,10 @@ is the milestone view.
   `SecretNotFound` skip, backfill resume and the short-history stop.
 - [ ] AT: `whoami` with the staging key reports only read scopes (each scope ends in
   `:read`) and an API-capable plan.
+- [ ] CI: discovery syncs a bank whose name the code has never seen, creating its
+  institution with a blank country. Two banks with the same name and different
+  `institutionId`s get two institutions. A blank-id institution with the same name is
+  adopted, and a second run creates nothing.
 - [ ] AT: a sync creates or finds at least one active BankSync Connection with accounts,
   stores transaction and balance raw records, and leaves each active account with
   `history_start` set.
@@ -647,7 +677,7 @@ ground truth.
 | K4 | No country from BankSync; foreign spend on GBP cards looks British | Descriptor country token first. If that proves weak on real data, M4 can read the provider category or a descriptor city list. Recorded for the M4 planner. |
 | K5 | No original amount for foreign card spend | The statement shows the GBP figure we store, so totals are right. The spec's "original currency on tap" is only partly met for BankSync cards; raw payloads are kept, so if BankSync adds the fields, a normalise re-run fills them in. |
 | K6 | Staging and prod keys share a workspace rate budget | Staging rate set to 8 a minute. If they share a workspace, prod gets 12 at worst, which still syncs in under 4 minutes. |
-| K7 | An unmatched bank name at discovery | WARNING plus count; the human issue tells Eddie how to attach it in the admin |
+| K7 | A newly discovered bank has no country yet, or BankSync renames a bank | It's synced at once and logged with `institutions_created`. Its rows get no fallback country until Eddie sets one in the admin, then a normalise re-run fills it in. A rename keeps the same `institutionId`, so nothing is duplicated. On a database that already holds old rows, a row whose name differs from BankSync's (say "Amex UK" against "American Express") isn't adopted; a new institution is made and the old one sits unused until Eddie deletes it in the admin. |
 | K8 | The scheduled sync and a deploy overlap | Existing M1 note: one run may fail; the next tick works. The run lock prevents double runs. |
 
 ## 10. Rulings
@@ -670,6 +700,7 @@ Each is `decision - why - cost if wrong`.
 14. **JSON logs redact exception messages unless the type is a `SafeError`** - Postgres errors quote whole rows - debugging needs the database row id, which our own errors carry.
 15. **Staging rate 8 a minute, prod 18** - leaves headroom in a shared or Standard workspace - a slower staging sync.
 16. **The empty `enable-banking-key` secret container stays** - deleting a secret is irreversible (CLAUDE.md category 5), and it costs nothing - none; Eddie can approve its removal on the plan PR.
+17. **Providers are data (#91)** - Eddie's providers change over time, so discovery creates institutions from BankSync's own data instead of an alias table, the data migration selects by type, investing hints come from institutions Eddie marks `is_investing` in the admin plus his own institutions whose active accounts are all broker or pension, and the scenario brings its own institutions - a new bank's transactions have no fallback country until Eddie sets it. In M2 no broker is synced, so the spec's "never as spend" for investing holds only for destinations Eddie has marked: he marks his brokers and funds (Trading 212, Schwab and the fund today) when he links the staging and prod banks (M2-H1, M2-H2). That needs no deploy. An unmarked destination counts as spend until it's marked or an M4 rule says otherwise, and an unmarked institution with no active accounts never counts, so the rule errs towards too much spend, never hidden spend.
 
 ## 11. Deferred follow-ups
 

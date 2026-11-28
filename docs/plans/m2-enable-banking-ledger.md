@@ -55,6 +55,9 @@ M2-H2 (the prod statement check, after M2-6 ships to prod).
 - Dependency order `spending ← connections ← ledger ← insights ← ops`; `notify` is
   importable from `ledger` and `ops` only. Stage wrappers live in `ledger/stages.py`.
 - Every stage is idempotent: running it twice over the same data leaves the same rows.
+- Providers are data (architecture section 6, #91). No code, migration or acceptance test
+  names a provider or looks an `Institution` up by a name written in code. Tests and the
+  scenario create their own synthetic institutions; a fresh database has none.
 - `make check` passes before every push. `terraform fmt -recursive infra` before pushing infra.
 - No edits under `.github/workflows/` or `infra/bootstrap/`. If a chunk needs one, return
   `needs_approval` with the exact diff.
@@ -157,10 +160,13 @@ Add to §10: "JSON logs redact exception messages. Our own exceptions subclass
     `TRANSFER_UNMATCHED = "transfer_unmatched"`; `Transaction.review_reason = CharField(max_length=30, choices=..., blank=True)`;
     `Transaction.flow_kind_locked = BooleanField(default=False)`.
   - `JobRun.Status.SKIPPED = "skipped", "Skipped"`.
-- The data migration sets `connector_type="banksync"` for the 10 UK/EU institutions plus
-  Amex US and HSBC US, and rewrites their notes (CEC Bank: "Current"; Amex US, HSBC US:
-  "Covered by BankSync (Eddie, #2)"). Reverse restores the old values from a literal
-  table. It's idempotent (`update_or_create`).
+- The data migration selects by type, never by name (#91): every institution whose
+  `connector_type` is `enable_banking` or `simplefin` becomes `banksync`. Reverse sets
+  `banksync` back to `enable_banking` (the simplefin split isn't kept; the previous
+  release only displays the value). Notes are left alone. It's idempotent, and on a
+  fresh database, which has no institutions, it changes nothing.
+- *Correction (#91):* PR #92 built this task before the correction, with a name list.
+  It must follow this version when it's brought in line.
 - The `Connection` admin shows and edits `external_id`, so Eddie can attach a bank that
   discovery couldn't match (S§4.3). The `Account` admin can edit `type` and `is_active`.
 
@@ -168,33 +174,19 @@ Add to §10: "JSON logs redact exception messages. Our own exceptions subclass
 
 ```python
 @pytest.mark.django_db
-def test_banksync_institutions():
-    names = set(
-        Institution.objects.filter(connector_type="banksync").values_list("name", flat=True)
-    )
-    assert names == {
-        "Lloyds",
-        "HSBC UK",
-        "Virgin Money",
-        "Barclaycard",
-        "M&S Bank",
-        "Amex UK",
-        "CCF",
-        "BNP Paribas",
-        "BCR",
-        "CEC Bank",
-        "Amex US",
-        "HSBC US",
-    }
-    assert not Institution.objects.filter(connector_type="enable_banking").exists()
+def test_banksync_migration_moves_by_type():
+    # Synthetic rows made before 0005: two old-type rows and one manual row.
+    ...  # after 0005: both old-type rows are banksync, the manual row is untouched,
+    ...  # and no row is enable_banking or simplefin. Names are invented.
 
 
 def test_connection_external_id_unique_per_institution(): ...  # two blanks allowed, two "b-1" refused
 def test_review_reason_defaults_blank_and_flow_kind_unlocked(): ...
 ```
 
-Also a migration round-trip test with `MigrationExecutor`: migrate to `0004`, then
-`0005`, then back, and check `Lloyds.connector_type` each way.
+Also a migration round-trip test with `MigrationExecutor`: migrate to `0004`, create a
+synthetic `enable_banking` institution, migrate to `0005`, then back, and check its
+`connector_type` each way.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -203,7 +195,7 @@ Expected: FAIL
 
 - [ ] **Step 3: Edit the models, run `uv run python manage.py makemigrations`, write the data migration, update the admin**
 
-The old seed migration `0002_seed_institutions.py` stays as it is: it's history.
+The old seed migration `0002_seed_institutions.py` is a no-op since #91 and stays so.
 Replace every remaining `ENABLE_BANKING` / `enable_banking` reference in code (not in
 old migrations). The Terraform `enable-banking-key` container stays (S Ruling 16).
 
@@ -437,7 +429,8 @@ first is `error`, one notification, `StageResult.ok is False`),
 
 - [ ] **Step 1: Write the tests**
   - `test_sync_stage_order`: `[s.name for s in ops.stages.SYNC_STAGES] == ["ingest", "normalise", "balances", "fx", "transfers", "flow_kind"]`.
-  - `test_banksync_institutions` (same assertion as task 1.2, on staging data).
+  - `test_no_old_connector_types`: no institution has `connector_type` `enable_banking`
+    or `simplefin`. It names no provider.
   - `test_lock_skips_a_second_run`: hold `job_lock("sync")` on a separate connection, run `sync --trigger acceptance`, assert one `skipped` JobRun, then delete it.
   - `test_redacted_exception_reaches_the_log`: generate `token = "ZZCANARY" + uuid4().hex`, raise and `logger.exception` a `ValueError(token)`, and print `canary(reversed)=` + `token[::-1]` so the verifier can search for the token without the test itself writing it.
 - [ ] **Step 2: Run locally against the dev DB** — `uv run pytest -c tests/acceptance/pytest.ini tests/acceptance/test_pipeline.py` with `API_URL` and `DATABASE_URL` set. Expected: PASS.
@@ -533,15 +526,17 @@ def make_http_client() -> httpx.Client   # base_url, timeout Timeout(30, connect
 
 **Files:**
 - Create: `connections/services/banksync_discovery.py`
-- Modify: `connections/domain/banksync.py` (alias table, status mapping), `connections/connectors/registry.py` (register `banksync`), `ledger/stages.py` (`IngestStage` runs discovery first when `ctx.connection_ids` is empty)
+- Modify: `connections/models.py` and a new `connections/migrations/00NN_*.py` (`Institution.external_id`, blank `country`, `is_investing`), `connections/admin.py` (edit all three), `connections/domain/banksync.py` (status mapping), `connections/connectors/registry.py` (register `banksync`), `ledger/stages.py` (`IngestStage` runs discovery first when `ctx.connection_ids` is empty)
 - Test: `tests/connections/test_banksync_discovery.py`, `tests/ledger/test_ingest_stage.py`
 
 **Interfaces:**
-- `connections/domain/banksync.py`: `INSTITUTION_ALIASES: dict[str, str]` (case-folded
-  BankSync name → `Institution.name`, covering at least "lloyds", "lloyds bank", "hsbc uk",
-  "hsbc", "virgin money", "barclaycard", "m&s bank", "marks & spencer bank", "american express"
-  (UK workspace bank names), "amex", "ccf", "bnp paribas", "bcr", "banca comerciala romana",
-  "cec bank"); `match_institution(bank_name: str) -> str | None`;
+- Schema (S§4.2, expand-only): `Institution.external_id = CharField(max_length=255,
+  blank=True, db_default="")` with `UniqueConstraint(fields=["connector_type",
+  "external_id"], condition=~Q(external_id=""), name="institution_unique_external_id")`;
+  `Institution.country` gets `blank=True`, and `institution_country_iso3166` becomes
+  `Q(country="") | Q(country__regex=r"^[A-Z]{2}$")`; `Institution.is_investing =
+  BooleanField(default=False, db_default=False)`, shown and edited in the admin (S§4.7).
+- `connections/domain/banksync.py`: no table of bank names (#91);
   `connection_status(connection_status: Mapping[str, Any] | None) -> tuple[str, str]` → `(Connection.Status value, last_error)`.
 - `connections/services/banksync_discovery.py`:
 
@@ -549,15 +544,19 @@ def make_http_client() -> httpx.Client   # base_url, timeout Timeout(30, connect
 @dataclass(frozen=True, slots=True)
 class DiscoveryResult:
     connection_ids: list[int]
-    created: int
-    unmatched: int
+    created: int  # connections
+    institutions_created: int
     revoked: int
 
 
 def discover(client: BankSyncClient, *, secret_ref: str) -> DiscoveryResult: ...
 ```
 
-  Applies S§4.3 "Discovery": create on alias match, WARNING + count on no match,
+  Applies S§4.3 "Discovery": find the institution by `institutionId`, else adopt a
+  blank-id one of the same name (lowest id), else create it with a blank country (WARNING +
+  count; a taken name gets the `institutionId`, else the bank `id`, appended and is cut to
+  fit),
+  then create the connection,
   status from `connectionStatus`, `revoked` for missing banks (never deletes).
 - `IngestStage.run`, for BankSync: read the key once with `get_secret_store().read(settings.BANKSYNC_SECRET_REF)`;
   on `SecretNotFound` log WARNING "BankSync not configured" and return `ok=True,
@@ -568,7 +567,7 @@ def discover(client: BankSyncClient, *, secret_ref: str) -> DiscoveryResult: ...
   connection. When `IngestStage` was built with an explicit `factory_for` (the
   acceptance scenario and tests), it reads no key and runs no discovery.
 
-- [ ] **Step 1: Write the failing tests** — `test_discovery_creates_matched_connection`, `test_unmatched_bank_is_counted_not_created`, `test_disconnected_bank_marks_error_with_code`, `test_missing_bank_is_revoked_then_restored`, `test_missing_key_skips_cleanly`, `test_explicit_connection_ids_skip_discovery`.
+- [ ] **Step 1: Write the failing tests** — `test_unknown_bank_gets_an_institution_and_is_synced` (a name the code has never seen; blank country), `test_same_name_different_institution_ids_get_two_institutions` (with the second name suffixed), `test_blank_id_institution_with_same_name_is_adopted`, `test_rediscovery_creates_nothing`, `test_missing_institution_id_falls_back_to_name`, `test_taken_name_without_institution_id_gets_bank_id_suffix`, `test_disconnected_bank_marks_error_with_code`, `test_missing_bank_is_revoked_then_restored`, `test_missing_key_skips_cleanly`, `test_explicit_connection_ids_skip_discovery`.
 - [ ] **Step 2: Run them to verify they fail**
 - [ ] **Step 3: Implement**
 - [ ] **Step 4: Run** `make check` — expect PASS.
@@ -732,21 +731,24 @@ def scenario(path: Path) -> Iterator[Scenario]: ...
 ```
 
   `scenario()` takes `job_lock("sync", wait_seconds=600)`, creates five `Connection`s
-  (`status="pending"`, `external_id=f"acceptance-{uuid}-{key}"`) on the institutions
-  named in `scenario.json`, their accounts with `history_start=2010-03-01`, and seeds
+  (`status="pending"`, `external_id=f"acceptance-{uuid}-{key}"`) on five throwaway
+  synthetic institutions it creates itself (`name=f"Acceptance {key} {uuid}"`,
+  `connector_type="banksync"`, and the country `scenario.json` gives each), their accounts with `history_start=2010-03-01`, and seeds
   the scenario's `FxRate` rows; it serves the scenario through `BankSyncConnector` on an
   `httpx.MockTransport`, calls stages with `StageContext(connection_ids=..., since=date(2010, 3, 1), until=date(2010, 3, 12))`,
   and in `finally` deletes, in order: transfer pairs, transactions, snapshots, raw
   records, notifications whose `dedupe_key` names those connections, accounts,
-  connections, and the seeded `FxRate` rows. Stages that don't exist yet are skipped
+  connections, the scenario's institutions, and the seeded `FxRate` rows. It never
+  relies on any provider already being in the database (#91). Stages that don't exist yet are skipped
   by name, so the harness works from chunk 3 on. Every stage after ingest must touch
   only rows of `ctx.connection_ids` when it's set (FX and transfers included), so live
   staging rows never reach the harness's failing FX transport or pair with scenario legs.
 - **The scenario** (`scenario.json`, two ingest rounds; all dates March 2010; FX seeded
   for every weekday from 2010-02-22 to 2010-03-05 at EUR 0.88000 / RON 0.21500, and
   2010-03-08..12 at EUR 0.90000 / RON 0.21500, so the FX stage never needs to fetch;
-  the harness gives `FxStage` a transport that fails the test if it's called). Accounts: A Lloyds current GBP, B Barclaycard card GBP,
-  C BNP Paribas current EUR, D BCR current RON, E Virgin Money savings GBP.
+  the harness gives `FxStage` a transport that fails the test if it's called). Accounts, each on its own synthetic institution: A current GBP (country GB), B card
+  GBP (GB), C current EUR (FR), D current RON (RO), E savings GBP (GB). The descriptors
+  below are invented text; nothing in the code knows them.
 
 | # | Acct | Date | Amount | Descriptor | Expected kind / pair |
 | --- | --- | --- | --- | --- | --- |
@@ -757,8 +759,8 @@ def scenario(path: Path) -> Iterator[Scenario]: ...
 | 5 | B | 03-02 | −12.34 | SQ *BLUE BOTTLE PARIS FR | spend, country FR |
 | 6 | B | 03-04 | −100.00 | AMAZON.CO.UK | spend |
 | 7 | B | 03-08 | +20.00 | AMAZON.CO.UK | refund |
-| 8 | A→B | 03-05 / 03-08 | −300.00 / +300.00 | BARCLAYCARD PAYMENT / PAYMENT RECEIVED THANK YOU | pair, debt_repayment |
-| 9 | A→C | 03-03 / 03-04 | −500.00 GBP / +562.50 EUR | TRANSFER TO BNP / VIREMENT RECU | pair (GBP 500.00 vs 495.00 = 1%), transfer |
+| 8 | A→B | 03-05 / 03-08 | −300.00 / +300.00 | CARD ACCOUNT PAYMENT / PAYMENT RECEIVED THANK YOU | pair, debt_repayment |
+| 9 | A→C | 03-03 / 03-04 | −500.00 GBP / +562.50 EUR | TRANSFER TO EUR ACCOUNT / VIREMENT RECU | pair (GBP 500.00 vs 495.00 = 1%), transfer |
 | 10 | C | 03-05 | −30.00 EUR | PAIEMENT CB 0503 CARREFOUR CITY {canary} | spend, `amount_gbp` −2640 |
 | 11 | D | 03-06 (Sat) | −15.00 RON | PLATA LA MEGA IMAGE 0123 | spend, Friday's rate, `amount_gbp` −322 (−322.5 half-even) |
 | 12 | A→E ×2 | 03-09 | −50.00 / +50.00, twice | TRANSFER TO SAVINGS / TRANSFER FROM CURRENT | two pairs (interchangeable), saving_investing |
@@ -960,16 +962,20 @@ class FlowInput:
 
 def classify(
     row: FlowInput,
+    investing_names: frozenset[str],  # case-folded names of Eddie's investing institutions
+    # (marked is_investing, or with active accounts all broker or pension), minus the row's own;
+    # loaded by the stage (S§4.7, #91)
 ) -> tuple[str, str]: ...  # (FlowKind value, review_reason owned by this stage or "")
 def has_hint(
     descriptor: str, hint: str
 ) -> bool: ...  # whole-word, case-folded; hint names: interest, fee, investing, repayment, transfer
 ```
 
-Rules and word lists in S§4.7. A row whose `current_reason` is `transfer_ambiguous`
+Rules and word lists in S§4.7. `flow_hints.py` holds only generic words (interest, fee,
+repayment, transfer); it names no broker or fund. A row whose `current_reason` is `transfer_ambiguous`
 gets its kind but `""` as this stage's reason, so the stage leaves the reason alone.
 
-- [ ] **Step 1: Failing tests** — table-driven, one case per rule in S§4.7 plus `COSTA COFFEE` (spend), `COFFEE FEE` (fee), `INTEREST CHARGED` negative (interest), card credit without hint (refund), card credit `PAYMENT RECEIVED` unpaired (`debt_repayment`, `transfer_unmatched`), current `TRANSFER` unpaired outflow (spend, `transfer_unmatched`), pair into savings (`saving_investing`), pair into card (`debt_repayment`), pair current→current (`transfer`), zero amount (spend), `TRADING 212` outflow (`saving_investing`), ambiguous row keeps no reason of its own.
+- [ ] **Step 1: Failing tests** — table-driven, one case per rule in S§4.7 plus `COSTA COFFEE` (spend), `COFFEE FEE` (fee), `INTEREST CHARGED` negative (interest), card credit without hint (refund), card credit `PAYMENT RECEIVED` unpaired (`debt_repayment`, `transfer_unmatched`), current `TRANSFER` unpaired outflow (spend, `transfer_unmatched`), pair into savings (`saving_investing`), pair into card (`debt_repayment`), pair current→current (`transfer`), zero amount (spend), an outflow naming a synthetic institution in `investing_names` (`saving_investing`), the same outflow with an empty `investing_names` (spend), ambiguous row keeps no reason of its own.
 - [ ] **Step 2–4:** fail, implement, pass.
 - [ ] **Step 5: Commit** — `Classify each transaction's flow kind`
 
@@ -980,7 +986,17 @@ gets its kind but `""` as this stage's reason, so the stage leaves the reason al
 **Interfaces:** `classify_window(ctx: StageContext) -> StageResult`: booked rows in the
 window (or rows with blank `flow_kind`), skipping `flow_kind_locked`; writes
 `flow_kind`, and sets or clears `transfer_unmatched` and `needs_review` per S§4.6 "Who
-owns `review_reason`". Counts by kind and `unmatched`. Pending rows keep a blank kind.
+owns `review_reason`". Loads the investing institutions once per run: those marked
+`is_investing`, plus those with at least one active account where every active account is
+`broker` or `pension` (an `exclude()` alone would also match account-less institutions, so
+it must require an active account). Each row gets that set minus its own institution's name. Tests:
+`test_bank_with_savings_and_current_is_not_investing` (an unpaired outflow naming it
+stays spend), `test_own_institution_name_is_not_investing`, `test_broker_only_institution_is_investing`,
+`test_institution_without_active_accounts_is_not_investing` (one with no accounts and one
+with only an inactive broker account; an outflow naming either stays spend),
+`test_marked_institution_is_investing` (marked `is_investing` with no accounts, and marked
+while holding a card account; both count). Counts by kind and `unmatched`.
+Pending rows keep a blank kind.
 
 - [ ] **Step 1: Failing tests** — `test_locked_row_kept`, `test_both_legs_of_a_pair_share_kind`, `test_rerun_is_idempotent`, `test_unmatched_reason_cleared_once_paired`, `test_never_overwrites_ambiguous_reason`, `test_pending_rows_unclassified`.
 - [ ] **Step 2–4:** fail, implement, pass.
