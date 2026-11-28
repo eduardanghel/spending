@@ -137,3 +137,10 @@ LOGGING = logging_config(LOG_LEVEL, LOG_FORMAT)
 # Provider secrets: a dotted path to a SecretStore. In-memory locally and in CI.
 SECRET_STORE = os.environ.get("SECRET_STORE", "connections.secrets.InMemorySecretStore")
 GCP_PROJECT = os.environ.get("GOOGLE_CLOUD_PROJECT", "")
+
+# BankSync: one workspace key shared by every BankSync Connection. The request rate
+# is per workspace, so staging runs slower than prod.
+BANKSYNC_SECRET_REF = os.environ.get(
+    "BANKSYNC_SECRET_REF", f"projects/{GCP_PROJECT or 'local'}/secrets/banksync-api-key"
+)
+BANKSYNC_REQUESTS_PER_MINUTE = int(os.environ.get("BANKSYNC_REQUESTS_PER_MINUTE", "8"))

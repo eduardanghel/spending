@@ -42,6 +42,8 @@ locals {
     CLOUD_SQL_PROXY = "1"
     SERVICE_ROLE    = "job"
     DB_APP_ROLE     = google_sql_user.api.name
+
+    BANKSYNC_REQUESTS_PER_MINUTE = tostring(var.banksync_requests_per_minute)
   })
 
   # One definition of the proxy sidecar, used by every service and job.

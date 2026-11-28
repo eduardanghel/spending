@@ -482,7 +482,7 @@ def make_http_client() -> httpx.Client   # base_url, timeout Timeout(30, connect
   `success: true` gives `bad_response`. Error text never includes the body.
 - `_jsonable(value)`: recursively converts `Decimal` to `str`.
 
-- [ ] **Step 1: Write the failing tests** with `httpx.MockTransport` and a fake clock:
+- [x] **Step 1: Write the failing tests** with `httpx.MockTransport` and a fake clock:
   `test_only_allowed_get_paths` (every write path from R§1 raises before any request;
   the transport records zero requests), `test_requests_are_spaced`,
   `test_429_waits_retry_after_then_succeeds`, `test_429_three_times_is_rate_limited`,
@@ -490,10 +490,10 @@ def make_http_client() -> httpx.Client   # base_url, timeout Timeout(30, connect
   `test_amounts_parsed_as_decimal_then_stored_as_exact_strings`
   (`{"amount": 19.99}` becomes `"19.99"`, and `0.1` stays `"0.1"`),
   `test_error_message_has_no_body` (a 500 whose body contains `"CANARY"`: `str(err)` has no CANARY).
-- [ ] **Step 2: Run them to verify they fail** — `uv run pytest tests/connections/test_banksync_client.py -v`
-- [ ] **Step 3: Implement**, plus the settings, Terraform variable (with a `validation` of 1..30) and tfvars.
-- [ ] **Step 4: Run** the tests and `terraform fmt -recursive infra` — expect PASS.
-- [ ] **Step 5: Commit** — `Add a rate-limited, read-only BankSync client`
+- [x] **Step 2: Run them to verify they fail** — `uv run pytest tests/connections/test_banksync_client.py -v`
+- [x] **Step 3: Implement**, plus the settings, Terraform variable (with a `validation` of 1..30) and tfvars.
+- [x] **Step 4: Run** the tests and `terraform fmt -recursive infra` — expect PASS.
+- [x] **Step 5: Commit** — `Add a rate-limited, read-only BankSync client`
 
 ### Task 2.2: The BankSync connector
 

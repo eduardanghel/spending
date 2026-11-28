@@ -1,0 +1,313 @@
+import json
+from collections.abc import Callable
+from decimal import Decimal
+from typing import Any
+
+import httpx
+import pytest
+
+from connections.connectors.banksync import (
+    BankSyncClient,
+    NoBalance,
+    RestartPagination,
+    _jsonable,
+    make_http_client,
+)
+from connections.connectors.base import ConnectorError, SkipAccount
+
+OK = {"success": True, "data": []}
+KEY = "test-key-not-real"
+
+
+class Fake:
+    """A fake clock whose sleep advances it, so tests never wait."""
+
+    def __init__(self) -> None:
+        self.now: float = 1000
+        self.sleeps: list[float] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def make(
+    handler: Callable[[httpx.Request], httpx.Response], rpm: int = 10, **kw: Any
+) -> tuple[BankSyncClient, Fake, list[httpx.Request]]:
+    seen: list[httpx.Request] = []
+
+    def record(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return handler(request)
+
+    fake = Fake()
+    http = httpx.Client(base_url=BankSyncClient.BASE_URL, transport=httpx.MockTransport(record))
+    client = BankSyncClient(
+        http, KEY, requests_per_minute=rpm, clock=fake.clock, sleep=fake.sleep, **kw
+    )
+    return client, fake, seen
+
+
+def reply(status: int, body: Any = None, headers: dict[str, str] | None = None) -> httpx.Response:
+    return httpx.Response(status, json=OK if body is None else body, headers=headers)
+
+
+WRITE_PATHS = [
+    "/v1/banks/connections/start",
+    "/v1/banks/connections/complete",
+    "/v1/banks/b1/reauth",
+    "/v1/banks/b1",
+    "/v1/feeds",
+    "/v1/tables",
+    "/v1/automations",
+    "/v1/api-keys",
+    "/v1/banks/b1/accounts/a1",
+    "/v1/banks/b1/accounts/a1/transactions/extra",
+    "/v1/banks/../accounts",
+    "/v1/banks/b1/../accounts/a1/balances",
+    "/v1/banks/b1/accounts/a1/balances?x=1",
+    "/v1/banks/b1/accounts/a1/balances#frag",
+    "/v1/banks/b%2F1/accounts",
+    "/v1/banks//accounts",
+    "https://evil.example/v1/whoami",
+    "v1/whoami",
+]
+
+
+@pytest.mark.parametrize("path", WRITE_PATHS)
+def test_only_allowed_get_paths(path: str) -> None:
+    client, _, seen = make(lambda r: reply(200))
+    with pytest.raises(ValueError):
+        client.get(path)
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/whoami",
+        "/v1/banks",
+        "/v1/banks/b-1/accounts",
+        "/v1/banks/b_1/accounts/a_1/transactions",
+        "/v1/banks/b1/accounts/a1/balances",
+    ],
+)
+def test_allowed_paths_send_get_with_key_only(path: str) -> None:
+    client, _, seen = make(lambda r: reply(200))
+    client.get(path, {"from": "2026-01-01"})
+    assert [r.method for r in seen] == ["GET"]
+    assert seen[0].headers["X-API-Key"] == KEY
+    assert seen[0].url.params["from"] == "2026-01-01"
+
+
+def test_requests_are_spaced() -> None:
+    client, fake, seen = make(lambda r: reply(200), rpm=10)
+    client.get("/v1/whoami")
+    assert fake.sleeps == []
+    client.get("/v1/whoami")
+    assert fake.sleeps == [pytest.approx(6.6)]
+    fake.now += 100
+    client.get("/v1/whoami")
+    assert len(fake.sleeps) == 1
+    assert len(seen) == 3
+
+
+def test_429_waits_retry_after_then_succeeds() -> None:
+    answers = iter([reply(429, {}, {"Retry-After": "7"}), reply(200)])
+    client, fake, seen = make(lambda r: next(answers))
+    assert client.get("/v1/banks").body == OK
+    assert 7 in fake.sleeps
+    assert len(seen) == 2
+
+
+def test_429_retry_after_is_capped_and_defaults() -> None:
+    answers = iter([reply(429, {}, {"Retry-After": "9999"}), reply(429, {}, {}), reply(200)])
+    client, fake, _ = make(lambda r: next(answers))
+    client.get("/v1/banks")
+    assert 120 in fake.sleeps
+    assert 60 in fake.sleeps
+
+
+def test_429_three_times_is_rate_limited() -> None:
+    client, _, seen = make(lambda r: reply(429, {}, {"Retry-After": "1"}))
+    with pytest.raises(ConnectorError) as err:
+        client.get("/v1/banks")
+    assert err.value.code == "rate_limited"
+    assert err.value.status == 429
+    assert len(seen) == 4  # first try plus three retries
+
+
+def err_body(**kw: Any) -> dict[str, Any]:
+    return {"success": False, "error": "x", "referenceId": "ref_123", **kw}
+
+
+def code_of(exc: BaseException) -> str:
+    assert isinstance(exc, ConnectorError)
+    return exc.code
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (401, err_body(), ("code", "auth_failed")),
+        (403, err_body(), ("code", "auth_failed")),
+        (409, err_body(recovery={"action": "reconnect"}), ("code", "reauth_required")),
+        (409, err_body(code="reauth_required"), ("code", "reauth_required")),
+        (409, err_body(), ("code", "bad_response")),
+        (423, err_body(), ("code", "provider_restricted")),
+        (425, err_body(), ("type", SkipAccount)),
+        (501, err_body(), ("type", NoBalance)),
+        (400, err_body(), ("code", "bad_response")),
+        (404, err_body(), ("code", "bad_response")),
+        (500, err_body(), ("code", "provider_unavailable")),
+        (502, err_body(), ("code", "provider_unavailable")),
+        (503, err_body(), ("code", "provider_unavailable")),
+        (200, {"success": False}, ("code", "bad_response")),
+        (200, [1, 2], ("code", "bad_response")),
+        (200, {"data": []}, ("code", "bad_response")),
+    ],
+)
+def test_status_mapping(status: int, body: Any, expected: tuple[str, Any]) -> None:
+    client, _, _ = make(lambda r: reply(status, body))
+    with pytest.raises(Exception) as err:
+        client.get("/v1/banks/b1/accounts/a1/balances")
+    kind, want = expected
+    if kind == "code":
+        assert code_of(err.value) == want
+        assert err.value.status == status  # type: ignore[attr-defined]
+    else:
+        assert type(err.value) is want
+    if status in (401, 403, 423, 500) and kind == "code":
+        assert err.value.reference == "ref_123"  # type: ignore[attr-defined]
+
+
+TRANSACTIONS = "/v1/banks/b1/accounts/a1/transactions"
+
+
+def test_restart_pagination_only_means_something_on_transactions() -> None:
+    body = err_body(recovery={"action": "restart_pagination"})
+    client, _, _ = make(lambda r: reply(409, body))
+    with pytest.raises(RestartPagination):
+        client.get(TRANSACTIONS)
+    for path in ("/v1/banks", "/v1/banks/b1/accounts", "/v1/banks/b1/accounts/a1/balances"):
+        with pytest.raises(ConnectorError) as err:
+            client.get(path)
+        assert (err.value.code, err.value.status) == ("bad_response", 409)
+
+
+def test_425_skips_an_account_but_is_not_ready_for_a_whole_bank() -> None:
+    client, _, _ = make(lambda r: reply(425, err_body()))
+    for path in (TRANSACTIONS, "/v1/banks/b1/accounts/a1/balances"):
+        with pytest.raises(SkipAccount):
+            client.get(path)
+    for path in ("/v1/banks", "/v1/banks/b1/accounts", "/v1/whoami"):
+        with pytest.raises(ConnectorError) as err:
+            client.get(path)
+        assert (err.value.code, err.value.status) == ("not_ready", 425)
+
+
+def test_501_means_no_balance_only_on_balances() -> None:
+    client, _, _ = make(lambda r: reply(501, err_body()))
+    with pytest.raises(NoBalance):
+        client.get("/v1/banks/b1/accounts/a1/balances")
+    for path in ("/v1/banks", "/v1/banks/b1/accounts", TRANSACTIONS):
+        with pytest.raises(ConnectorError) as err:
+            client.get(path)
+        assert (err.value.code, err.value.status) == ("bad_response", 501)
+
+
+def test_non_json_2xx_is_bad_response() -> None:
+    client, _, _ = make(lambda r: httpx.Response(200, text="<html>nope</html>"))
+    with pytest.raises(ConnectorError) as err:
+        client.get("/v1/whoami")
+    assert err.value.code == "bad_response"
+
+
+def test_non_json_error_body_still_maps() -> None:
+    client, _, _ = make(lambda r: httpx.Response(409, text="not json"))
+    with pytest.raises(ConnectorError) as err:
+        client.get("/v1/banks/b1/accounts")
+    assert err.value.code == "bad_response"
+
+
+@pytest.mark.parametrize("exc", [httpx.ConnectTimeout("t"), httpx.ConnectError("c")])
+def test_network_errors_are_provider_unavailable(exc: Exception) -> None:
+    def boom(request: httpx.Request) -> httpx.Response:
+        raise exc
+
+    client, _, _ = make(boom)
+    with pytest.raises(ConnectorError) as err:
+        client.get("/v1/banks")
+    assert err.value.code == "provider_unavailable"
+
+
+def test_amounts_parsed_as_decimal_then_stored_as_exact_strings() -> None:
+    text = '{"success": true, "data": [{"amount": 19.99, "small": 0.1, "n": 3, "s": "x"}]}'
+    client, _, _ = make(lambda r: httpx.Response(200, text=text))
+    row = client.get("/v1/banks").body["data"][0]
+    assert row == {"amount": "19.99", "small": "0.1", "n": 3, "s": "x"}
+    json.dumps(row)  # JSON-safe
+
+
+def test_jsonable_recurses() -> None:
+    assert _jsonable({"a": [Decimal("1.50"), {"b": Decimal("0.1")}], "c": 1}) == {
+        "a": ["1.50", {"b": "0.1"}],
+        "c": 1,
+    }
+
+
+def test_cache_and_age_headers() -> None:
+    client, _, _ = make(lambda r: reply(200, headers={"X-BankSync-Cache": "hit", "Age": "42"}))
+    resp = client.get("/v1/banks")
+    assert (resp.cache, resp.age) == ("hit", 42)
+    client, _, _ = make(lambda r: reply(200))
+    resp = client.get("/v1/banks")
+    assert (resp.cache, resp.age) == ("", None)
+
+
+@pytest.mark.parametrize("age", ["\u0663", "\u0661\u0662", "4\u0663", "\u00b2", "-1", "1.5", " 7"])
+def test_age_header_must_be_ascii_digits(age: str) -> None:
+    client, _, _ = make(lambda r: reply(200, headers={"Age": age.encode("utf-8")}))  # type: ignore[dict-item]
+    assert client.get("/v1/banks").age is None
+
+
+@pytest.mark.parametrize("status", [400, 401, 409, 423, 500])
+def test_error_message_has_no_body(status: int) -> None:
+    body = err_body(
+        error="CANARY",
+        code="CANARY" * 20,
+        referenceId="CANARY CANARY/..",
+        details={"x": "CANARY"},
+    )
+    client, _, _ = make(lambda r: reply(status, body))
+    with pytest.raises(Exception) as err:
+        client.get("/v1/banks")
+    assert "CANARY" not in str(err.value)
+    assert "CANARY" not in repr(err.value)
+    assert "CANARY" not in getattr(err.value, "reference", "")
+
+
+def test_error_reference_and_code_in_message() -> None:
+    client, _, _ = make(lambda r: reply(401, err_body(code="bad_key")))
+    with pytest.raises(ConnectorError) as err:
+        client.get("/v1/banks")
+    assert "401" in str(err.value)
+    assert "ref_123" in str(err.value)
+
+
+def test_make_http_client() -> None:
+    http = make_http_client()
+    assert str(http.base_url).rstrip("/") == "https://api.banksync.io"
+    assert http.timeout == httpx.Timeout(30, connect=10)
+
+
+def test_settings_defaults() -> None:
+    from django.conf import settings
+
+    from connections.secrets import validate_ref
+
+    assert settings.BANKSYNC_REQUESTS_PER_MINUTE == 8
+    validate_ref(settings.BANKSYNC_SECRET_REF, settings.GCP_PROJECT)
