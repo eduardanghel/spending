@@ -578,12 +578,12 @@ def discover(client: BankSyncClient, *, secret_ref: str) -> DiscoveryResult: ...
 **Files:**
 - Create: `tests/acceptance/test_banksync_live.py`
 
-- [ ] **Step 1: Write the tests** (shapes and counts only, never merchants or amounts)
+- [x] **Step 1: Write the tests** (shapes and counts only, never merchants or amounts)
   - `test_staging_key_is_read_only`: `GET /v1/whoami` with the staging key: `authMethod == "apiKey"`, every scope ends with `:read`, and `planTier` is one of `standard`, `professional`, `business`, `enterprise`.
   - `test_live_sync_ingests`: `call_command("sync", "--trigger", "acceptance", "--lock-wait", "600")`; then at least one `Connection` with `institution__connector_type="banksync"` and status `active`, at least one active `Account` on it, `RawRecord`s of kinds `accounts`, `transactions` and `balances` for it, and every active account has `history_start` set. Failure messages say "link one low-traffic account in the staging BankSync workspace (issue M2-H1)" when there are no banks.
   - `test_ingest_counts_have_no_rate_limit`: the newest acceptance `JobRun`'s ingest entry has no `rate_limited` count.
-- [ ] **Step 2: Run** against staging-like settings locally where possible; otherwise note in the PR that they run on staging only.
-- [ ] **Step 3: Commit** — `Check the live BankSync sync on staging`
+- [x] **Step 2: Run** against staging-like settings locally where possible; otherwise note in the PR that they run on staging only.
+- [x] **Step 3: Commit** — `Check the live BankSync sync on staging`
 
 ---
 
