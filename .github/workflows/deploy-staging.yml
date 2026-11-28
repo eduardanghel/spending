@@ -52,3 +52,17 @@ jobs:
       ref: ${{ github.sha }}
       image: ${{ needs.build.outputs.image }}
       acceptance: true
+
+  # Runs dispatched with the workflow token don't reliably fire workflow_run, so
+  # wake the orchestrator directly. It waits for this run to finish first.
+  wake:
+    needs: [build, deploy]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run orchestrator.yml -R "$GITHUB_REPOSITORY" -f finished_run="$GITHUB_RUN_ID"
+        env:
+          GH_TOKEN: ${{ github.token }}
