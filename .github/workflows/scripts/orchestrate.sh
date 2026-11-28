@@ -330,13 +330,23 @@ while IFS= read -r ms; do
   if [ "$open_work" = 0 ] && [ "$done_chunks" -gt 0 ]; then
     if [ "$(gh issue list -R "$R" --label release --state all --limit 100 --json title | jq --arg t "Release ${ms%% *} to prod" '[.[] | select(.title == $t)] | length')" = 0 ]; then
       list=$(gh issue list -R "$R" --milestone "$ms" --state closed --label kind:chunk --limit 200 --json number,title --jq '.[] | "- #\(.number) \(.title)"')
+      staging_sha=$(gh run list -R "$R" --workflow deploy-staging.yml --branch staging --status success --limit 1 --json headSha --jq '.[0].headSha // empty') || staging_sha=""
+      everything="(couldn't list what a promotion would take)"
+      if [ -n "$staging_sha" ]; then
+        if listed=$(GITHUB_REPOSITORY="$R" "$HERE/release-contents.sh" "$staging_sha"); then
+          everything="${listed:-(nothing new since main)}"
+        fi
+      fi
       ensure_label release 1D76DB
       act gh issue create -R "$R" --label release --milestone "$ms" --title "Release ${ms%% *} to prod" --body "@$OWNER **$ms** is complete and verified on staging. You can promote it to prod whenever you like.
 
-**Deploy:** Actions → *Deploy prod* → *Run workflow* (leave the commit blank to promote the last staging deploy): https://github.com/$R/actions/workflows/deploy-prod.yml
+**Deploy:** run \`make promote\` in the repo. It shows exactly what goes, asks you to confirm, fast-forwards \`main\` and starts *Deploy prod*.
 
 **What's in it**
 $list
+
+**Everything a promotion would take right now**
+$everything
 
 Close this issue once it's deployed."
       exit $AGAIN
