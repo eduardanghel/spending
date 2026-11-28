@@ -16,6 +16,7 @@
 #   3. Merged plan PR not yet applied                           -> create/rewrite issues
 #   4. Last staging deploy failed                               -> file a bug
 #   5. Issue merged + deployed, awaiting verification           -> verify
+#      (unless its verifier said "not yet" and that time hasn't come)
 #   6. Milestone finished                                       -> release email
 #   7. Otherwise                                                -> next ready issue (plan or build)
 #
@@ -23,6 +24,7 @@
 #         deploy-failure, needs-human, human-task, hold, draft, release, cooldown,
 #         fix-N (rounds on a PR), rebase-N (conflict rebases on a PR), attempt-N (runs on an issue),
 #         try-N (review/verify runs that ended without a result),
+#         wait-N (verify runs that said "not checkable yet"; the time is in a comment),
 #         arbitrated, final-fix, follow-up, tracker (per-milestone follow-up list).
 set -euo pipefail
 AGAIN=10
@@ -274,9 +276,27 @@ if [ -n "$last" ] && [ "$(jq -r .conclusion <<<"$last")" = failure ]; then
 fi
 
 # --- 5. Verify merged work on staging ------------------------------------------------
+# An issue whose verifier said "not yet" waits for the time it gave. Nothing wakes us
+# then except the cron, so it's verified on the first pass after that time.
+verify_after() {  # $1 = issue: the latest "verify again after" epoch, or nothing
+  gh api "repos/$R/issues/$1/comments" --paginate --jq '.[].body' |
+    sed -n 's/.*<!-- verify-after: \([0-9]*\) -->.*/\1/p' | tail -1
+}
 if [ "$last_ok" = true ]; then
-  v=$(gh issue list -R "$R" --label verifying --state open --json number,labels \
-        --jq '[.[] | select([.labels[].name] | (index("needs-human") or index("hold")) | not)] | sort_by(.number) | .[0].number // empty')
+  pending=$(gh issue list -R "$R" --label verifying --state open --json number,labels \
+        --jq '[.[] | select([.labels[].name] | (index("needs-human") or index("hold")) | not)] | sort_by(.number)
+              | .[] | "\(.number) \([.labels[].name | select(startswith("wait-"))] | length > 0)"')
+  v=""
+  while read -r n waiting; do
+    [ -n "$n" ] || continue
+    if [ "$waiting" = true ]; then
+      after=$(verify_after "$n")
+      if [ -n "$after" ] && [ "$(date +%s)" -lt "$after" ]; then
+        log "#$n can't be verified until $(date -u -d "@$after" +%H:%MZ)"; continue
+      fi
+    fi
+    v="$n"; break
+  done <<<"$pending"
   if [ -n "$v" ]; then dispatch_capped verify "$v" issue; [ "$asked" = true ] && exit $AGAIN; exit 0; fi
 fi
 
