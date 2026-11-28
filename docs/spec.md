@@ -4,13 +4,13 @@ Nov 27, 2026 · @Eddie
 
 ## Goals and scope
 
-One GBP view of what Eddie spends, saves, owes and owns across 19 providers in five countries, synced automatically every 6 hours and read on iPhone.
+One GBP view of what Eddie spends, saves, owes and owns across all his providers (19 today, in five countries), synced automatically every 6 hours and read on iPhone.
 
 **In scope (v1 = everything below)**
 
 - Spending by category, merchant, country and trip, in GBP with originals on tap
 - Monthly budgets (calendar month) with push alerts
-- Net worth over time: cash, cards, Trading 212, Robinhood, Schwab, US Treasury fund, Smart Pension
+- Net worth over time: cash, cards, brokers, funds and pensions (today: Trading 212, Robinhood, Schwab, a US Treasury fund and Smart Pension)
 - Debt payoff: card and loan balances, 0% promo end dates, payoff progress
 - Subscription detection, refund netting, automatic trip tagging
 - 12 months of history at launch
@@ -36,7 +36,7 @@ All 20 decisions from the 27 Nov 2026 interview; each is a default to revisit, n
 | Budget period | Calendar month |
 | Investing and savings | Counted as saved/invested, never as spend |
 | Extras | Trip tagging, subscriptions, refund netting |
-| Pension | Smart Pension balance entered manually each month, with a reminder |
+| Pension | Pension balances without an API (Smart Pension today) entered manually each month, with a reminder |
 | Alerts | Budget 80%/100%, large transactions, sync and consent issues, weekly and month-end digest |
 | iOS editing | Review inbox, recategorise, tag trips, set budgets, enter pension; rules and admin stay on web |
 | iOS surfaces | App + home-screen widget |
@@ -51,7 +51,7 @@ All 20 decisions from the 27 Nov 2026 interview; each is a default to revisit, n
 
 ## Data sources
 
-Five connectors cover all 19 providers: one aggregator (BankSync) handles 12, two native APIs handle Trading 212 and Schwab, and file imports plus manual entry handle the last 5.
+The table is Eddie's providers today. They can change at any time, so the app holds them as data, not code: each is an `Institution` row, created when an aggregator's sync discovers a newly linked bank or by Eddie in the admin. Code is written per **connector** (an aggregator, a provider's API, a file format or manual entry), never per provider. Adding a bank to BankSync, or dropping one, needs no code change. Today five connectors cover all 19 providers: one aggregator (BankSync) handles 12, two native APIs handle Trading 212 and Schwab, and file imports plus manual entry handle the last 5.
 
 | Provider | Country | Type | Connector | Notes |
 | --- | --- | --- | --- | --- |
@@ -93,7 +93,7 @@ Each sync runs the same pipeline, in order, and each stage can be re-run on its 
 2. **Normalise:** from the stored payload, upsert by `(account, provider_txn_id)`, or by a hash of date, amount and description when no ID exists, and replace pending transactions once they post. Signed amount in minor units, ISO currency, booking and value dates, cleaned merchant name, country (from the merchant data, else the institution's country).
 3. **FX:** store `amount_gbp` using the ECB reference rate for the booking date, or the last ECB day before it (Frankfurter API, cached daily). If the bank reports a card FX rate, use it instead and keep the source. BankSync reports none: a foreign purchase on a GBP card arrives in GBP at the card's rate.
 4. **Transfer matching:** pair an outflow with an inflow on another own account where the amounts match within 2% after FX, within 5 days. Card repayments pair the current-account debit with the card credit. Matched pairs get `kind=transfer` and are excluded from spend. Unmatched candidates go to the review inbox.
-5. **Classify flow kind:** `spend`, `income`, `transfer`, `saving_investing` (into Trading 212, Schwab, the Treasury fund or savings), `refund`, `fee`, `interest`, `debt_repayment`.
+5. **Classify flow kind:** `spend`, `income`, `transfer`, `saving_investing` (into one of Eddie's own savings, broker, fund or pension accounts, known from his accounts and rules, not from a list of provider names), `refund`, `fee`, `interest`, `debt_repayment`.
 6. **Categorise:** apply merchant rules first, highest priority wins. Anything left goes to Claude on Vertex AI with merchant, amount, currency, country and MCC (no account identifiers). Results with confidence ≥ 0.8 are applied; lower ones go to the review inbox. Each confirmation creates or strengthens a rule.
 7. **Refund netting:** link a credit to its original purchase (same merchant, amount ≤ original, within 120 days). The category nets to the post-refund amount.
 8. **Subscriptions:** a recurring series is the same merchant, an interval within ±3 days of 7, 30, 91 or 365, and the amount within 10%. Flag new series and price rises over 5%.
@@ -118,7 +118,7 @@ There are 19 Django models in five apps (`connections`, `ledger`, `insights`, `n
 
 | Model | Key fields | Purpose |
 | --- | --- | --- |
-| Institution | name, country, connector\_type | One per provider (19 rows) |
+| Institution | name, country, connector\_type | One per provider. Data, not code: created by aggregator discovery or in the admin, never seeded |
 | Connection | institution, status, consent\_expires\_at, secret\_ref, last\_synced\_at, last\_error | One bank link; secret\_ref points to Secret Manager |
 | Account | connection, external\_id, name, type (current/savings/card/loan/broker/pension), currency, is\_active | Normalised account |
 | BalanceSnapshot | account, as\_of, amount, currency, amount\_gbp | Daily balances; net-worth history |
@@ -132,7 +132,7 @@ There are 19 Django models in five apps (`connections`, `ledger`, `insights`, `n
 | Subscription | merchant, interval\_days, typical\_amount, last\_seen, status | Detected recurring series |
 | Trip | name, start, end, countries | Auto-created, editable |
 | FxRate | date, currency, rate\_to\_gbp | Daily ECB rates |
-| ManualValuation | account, as\_of, amount | Smart Pension entries |
+| ManualValuation | account, as\_of, amount | Manually entered balances (Smart Pension today) |
 | DebtTerms | account, apr, promo\_apr, promo\_ends\_on, min\_payment | Debt payoff view |
 | Device / Notification | apns\_token; type, payload, sent\_at, dedupe\_key | Push delivery, at most once per key |
 | JobRun | name, trigger, started\_at, finished\_at, status, stages | One row per `sync`/`daily` run, with per-stage counts (`ops` app) |
@@ -155,7 +155,7 @@ The REST API (DRF, `/api/v1`) is shaped for screens: the server computes every t
 | GET /net-worth?range=1y | Daily series + breakdown by account type and country |
 | GET /debts | Balances, promo end dates, projected payoff |
 | GET /subscriptions, /trips | Lists with totals; PATCH to rename trips or dismiss subscriptions |
-| POST /valuations | Smart Pension monthly balance |
+| POST /valuations | Monthly balance for a manually entered account (Smart Pension today) |
 | POST /imports | Multipart upload of a statement file from the share extension; returns parse result |
 | POST /sync | Trigger sync on app open (rate-limited per connection to the 4/day background allowance) |
 | GET /connections | Health, last sync, consent expiry, re-link URL |
@@ -173,7 +173,7 @@ The app is SwiftUI with Swift Charts, targets iOS 17+, and has five tabs, a widg
 | Home | Month-to-date spend vs budget, saved/invested, vs last month, category bars | — |
 | Transactions | Search and filter; detail shows original currency, FX rate, account, trip | Recategorise, set trip, mark transfer |
 | Inbox | Review queue with a badge count | Confirm, correct, "apply to similar" |
-| Wealth | Net-worth line, breakdown by type and country, debts with promo end dates, Smart Pension entry | Enter pension balance |
+| Wealth | Net-worth line, breakdown by type and country, debts with promo end dates, pension entry | Enter pension balance |
 | Budgets & more | Budgets, subscriptions, trips, connection health with re-link | Set budgets, rename trips, dismiss subscriptions |
 
 - **Widget (WidgetKit):** small and medium sizes showing month-to-date spend, budget % and the top 3 categories. It refreshes from `/widget` through a timeline every 30 minutes, plus a silent push after each sync.
@@ -214,7 +214,7 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 
 1. **Foundations:** repo, Django apps, models, Terraform for GCP, CI/CD, IAP-protected admin.
 2. **BankSync + core ledger:** 10 UK/EU providers, ingest, normalise, FX, transfer matching, 12-month backfill. *Exit: the month's spend total reconciles with statements to within £5.*
-3. **Remaining connectors:** Amex US and HSBC US through the BankSync connector, Schwab, Trading 212 API + card CSV, file importers for UBS (MT940 current account, CSV card), Swisscard CSV, Alpian PDF statements and Robinhood.
+3. **Remaining connectors** for today's providers: Amex US and HSBC US through the BankSync connector, Schwab, Trading 212 API + card CSV, file importers for UBS (MT940 current account, CSV card), Swisscard CSV, Alpian PDF statements and Robinhood.
 4. **Insights:** categorisation with rules + Vertex AI + review inbox, refunds, subscriptions, trips, budgets, net worth, debt terms.
 5. **iOS app:** auth, five tabs, widget, share extension, push notifications; TestFlight.
 6. **Hardening:** consent-renewal flows, alert tuning, weekly `pg_dump` to a locked bucket, backup restore drill, cost check.
@@ -272,3 +272,4 @@ category need Eddie's sign-off first.
 | 2026-11-28 | Pipeline stage 1 (ingest) now only fetches and stores raw payloads; the upsert and pending replacement move to stage 2 (normalise). | A parser bug can then be fixed and re-run from stored payloads without calling the bank, which is what "each stage can be re-run on its own" needs. | `docs/specs/m2-enable-banking-ledger.md` sections 3 and 4.4 |
 | 2026-11-28 | Country falls back to the institution's country, not the currency. FX names the last ECB day before a non-publication day, and notes that BankSync reports no card FX rate. | EUR can't tell France from Romania. Frankfurter returns the previous business day for weekends. BankSync's schema has no original amount or card rate. | `docs/research/m2-enable-banking-ledger.md` sections 1 and 4 |
 | 2026-11-28 | The integration branch is now `staging` (the default branch, deployed to staging). `main` is what's in prod and only moves when Eddie promotes. | Agent work and follow-ups need a lane of their own, and prod should only ever get commits that deployed and passed acceptance on staging. | This PR (`pipeline/staging-branch`); `docs/superpowers/specs/2026-11-28-follow-up-lane-design.md` |
+| 2026-11-28 | Providers are data, not code. The Data sources table is Eddie's providers today, not a list the app depends on. `Institution` rows are created by aggregator discovery or in the admin and are never seeded. Code is written per connector, never per provider. Scope lines that named providers (net worth, pension, flow kinds, valuations) now name the kind of account, with today's providers as examples. | Eddie, on #91: the providers can change at any time, and the app shouldn't rely on hardcoded provider values. No scope is dropped: the same accounts are covered, just not by name. | Issue #91; `docs/architecture.md` section 6; `docs/decisions.md` (#91) |

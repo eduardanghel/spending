@@ -63,7 +63,7 @@ Each app uses the same layout. Create a file only when something goes in it.
 | `api/` | DRF views, serializers and URL patterns for `/api/v1`. Thin: validate input, call a service or selector, serialise the result. | services, selectors |
 | `admin.py` | Django admin registrations. | models, services |
 | `management/commands/` | Thin wrappers that parse arguments and call a service. | services |
-| `connectors/` (`connections` only) | One module per provider. Each maps the provider's HTTP API or file format to raw payloads. | `connections.domain`, HTTP clients, `connections.secrets` |
+| `connectors/` (`connections` only) | One module per connector: an aggregator, a provider's API or a file format. Each maps that API or format to raw payloads, for any number of institutions. | `connections.domain`, HTTP clients, `connections.secrets` |
 
 Why this split: the numbers in the app (spend totals, transfer matches, GBP conversions)
 are decided by pure functions that can be tested exhaustively and adversarially without a
@@ -135,8 +135,24 @@ adds stages.
 
 ## 6. Connectors
 
-A connector maps one provider's API or file format to raw payloads. It knows nothing
-about transactions as the ledger sees them.
+A connector maps one API or file format to raw payloads. It knows nothing about
+transactions as the ledger sees them.
+
+**Providers are data, not code.** Eddie's providers change over time (a bank added to
+BankSync, a card closed), and none of that may need a code change.
+- An `Institution` row is created when an aggregator's sync discovers a newly linked bank
+  (using the name the aggregator reports), or by Eddie in the admin. No migration seeds
+  providers, and a fresh database starts with none.
+- Code is written per *connector type* (`ConnectorType`): BankSync, a broker's API, a
+  file format, manual entry. A connector serves every institution of its type.
+- No code outside a connector's own module, its fixtures and its `ConnectorType` label
+  names a provider, and no code looks an `Institution` up by a name written in the code.
+  Lookups go by id, by `connector_type`, by the provider's own external id, or by a name
+  the provider itself reported.
+- Anything per provider that the code needs (country, account types, how a descriptor
+  names a destination) comes from the provider's data, the institution row, the account
+  rows or Eddie's rules, never from a table of provider names in code.
+- Tests and acceptance scenarios create their own synthetic institutions.
 
 ```python
 # connections/connectors/base.py
@@ -155,7 +171,7 @@ class FileImporter(Protocol):
   `dict`), `fetched_at`. Ingest stores each one as a `RawRecord` **before** anything is
   normalised.
 - Normalisation from raw payload to a typed `NormalisedTransaction` is a pure function per
-  provider in `connections/domain/normalise_<provider>.py`. It's tested against synthetic
+  connector in `connections/domain/<connector>.py`. It's tested against synthetic
   fixtures in `tests/fixtures/<connector>/`.
 - Connectors get credentials from `connections.secrets.SecretStore` using the connection's
   `secret_ref`. They never read environment variables or Secret Manager directly.
