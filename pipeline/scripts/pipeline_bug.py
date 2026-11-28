@@ -11,6 +11,7 @@ creates the bug or comments on it. It prints the bug number and nothing else, so
 callers can capture it. Messages about what it did go to stderr.
 
 Usage: pipeline_bug.py --step S --error-file F --log-file L --run-url U [--related N]
+       pipeline_bug.py --open-steps   (the steps with an unfixed open bug, one per line)
 Env: GITHUB_REPOSITORY, GH_TOKEN, DRY_RUN.
 """
 
@@ -60,6 +61,14 @@ def decide(open_bugs: list[Bug], sig: str, now: datetime) -> Action:
                 return ("comment", str(bug.number))
             return ("silent", str(bug.number))
     return ("create", "")
+
+
+def open_steps(bugs: list[Bug]) -> list[str]:
+    """The steps whose open bug isn't fixed yet. A signature is "<step>:<first error line>".
+
+    A bug labelled verifying has its fix merged, so its step runs again to show it holds.
+    """
+    return sorted({bug.signature.split(":", 1)[0] for bug in bugs if not bug.verifying})
 
 
 def _fence(text: str) -> str:
@@ -182,13 +191,20 @@ def mark_waiting(repo: str, related: str, number: str) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--step", required=True)
-    ap.add_argument("--error-file", required=True)
-    ap.add_argument("--log-file", required=True)
-    ap.add_argument("--run-url", required=True)
+    ap.add_argument("--open-steps", action="store_true")
+    ap.add_argument("--step")
+    ap.add_argument("--error-file")
+    ap.add_argument("--log-file")
+    ap.add_argument("--run-url")
     ap.add_argument("--related")
     args = ap.parse_args()
     repo = os.environ["GITHUB_REPOSITORY"]
+    if args.open_steps:
+        for step in open_steps(open_bugs(repo)):
+            print(step)
+        return
+    if not (args.step and args.error_file and args.log_file and args.run_url):
+        ap.error("--step, --error-file, --log-file and --run-url are required")
     dry = os.environ.get("DRY_RUN", "false") == "true"
 
     with open(args.error_file, encoding="utf-8", errors="replace") as f:

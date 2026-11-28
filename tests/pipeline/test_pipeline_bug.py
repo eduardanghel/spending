@@ -1,9 +1,12 @@
 """pipeline_bug: file a pipeline failure as a bug once, and stay quiet about repeats."""
 
 import importlib.util
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
+
+import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "pipeline" / "scripts" / "pipeline_bug.py"
 
@@ -185,3 +188,26 @@ def test_body_stays_under_github_limit() -> None:
     assert "y" * 501 not in text
     assert "1999 " in text  # newest lines are kept
     assert pb.parse_signature(text) == pb.signature("build", "e" * 50000)
+
+
+def test_open_steps_lists_each_failing_step_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bugs = [
+        _bug(5, "release-email:boom", 1),
+        _bug(5, "agent-build:x:y", 2),
+        _bug(5, "release-email:other", 3),
+    ]
+    assert pb.open_steps(bugs) == ["agent-build", "release-email"]
+    # The CLI prints them one per line, with no other arguments needed.
+    monkeypatch.setattr(pb, "open_bugs", lambda repo: bugs)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setattr(sys, "argv", ["pipeline_bug.py", "--open-steps"])
+    pb.main()
+    assert capsys.readouterr().out == "agent-build\nrelease-email\n"
+
+
+def test_open_steps_skips_bugs_being_verified() -> None:
+    # A verifying bug's fix has landed, so its step runs again: that run is the evidence.
+    bugs = [_bug(5, "release-email:boom", 1, verifying=True), _bug(5, "agent-fix:x", 2)]
+    assert pb.open_steps(bugs) == ["agent-fix"]

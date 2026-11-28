@@ -45,7 +45,7 @@ class PriorityIssue:
 @dataclass(frozen=True)
 class Pr:
     number: int
-    labels: frozenset[str]  # includes deploy-failure when its issue has it
+    labels: frozenset[str]  # includes deploy-failure and pipeline when its issue has them
     issue: int | None
     held_at: str | None = None  # when `held` was last added
 
@@ -65,6 +65,8 @@ class HoldState:
 
 
 UNSTARTABLE = frozenset({"hold", "human-task", "draft"})
+# Fixes that are never held: a broken staging deploy, and a bug in the pipeline itself.
+NEVER_HELD = frozenset({"deploy-failure", "pipeline"})
 
 
 def _active(p: PriorityIssue) -> bool:
@@ -145,7 +147,7 @@ def plan_hold(state: HoldState) -> list[Action]:
     actions: list[Action] = []
     if active:
         for pr in state.prs:
-            exempt = pr.issue in active or "deploy-failure" in pr.labels
+            exempt = pr.issue in active or bool(pr.labels & NEVER_HELD)
             held = "held" in pr.labels
             if exempt and held:
                 actions.append(("remove_label", f"pr/{pr.number}", "held"))
@@ -269,8 +271,8 @@ def gather(repo: str) -> HoldState:
             continue
         n = _issue_of(p["headRefName"])
         labels = _labels(p)
-        if n is not None and "deploy-failure" in issue_labels.get(n, frozenset()):
-            labels |= {"deploy-failure"}
+        if n is not None:
+            labels |= issue_labels.get(n, frozenset()) & NEVER_HELD
         held_at = _held_at(repo, int(p["number"])) if "held" in labels else None
         open_prs.append(Pr(number=int(p["number"]), labels=labels, issue=n, held_at=held_at))
 
@@ -280,7 +282,7 @@ def gather(repo: str) -> HoldState:
         n = _issue_of(b)
         if n is None or n not in issue_labels:
             continue
-        if issue_labels[n] & {"in-progress", "deploy-failure", "priority"}:
+        if issue_labels[n] & ({"in-progress", "priority"} | NEVER_HELD):
             continue
         if any(p["state"] in ("OPEN", "MERGED") for p in by_issue.get(n, [])):
             continue
