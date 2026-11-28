@@ -56,14 +56,14 @@ Each app uses the same layout. Create a file only when something goes in it.
 
 | File / package | Holds | May import |
 | --- | --- | --- |
-| `models.py` | Schema and database-level invariants (constraints, `clean()` for single-row rules). No business workflows. | Django, `spending.money`, `spending.constraints` |
+| `models.py` | Schema and database-level invariants (constraints, `clean()` for single-row rules). No business workflows. | Django, `spending.money`, `spending.constraints`, its own app's `domain/` (for enums and constants the schema shares) |
 | `domain/` | **Pure** domain logic: plain functions and frozen dataclasses. Transfer matching, FX conversion, rule evaluation, trip detection and so on live here. | stdlib, `spending.money`, other `domain/` packages lower in the dependency order. **Never** Django, the ORM, settings or network clients. |
 | `services.py` (or `services/`) | Use cases. Load rows, call `domain/`, write rows, inside `transaction.atomic()`. The only place that writes models outside migrations, the admin, and the IAP middleware's get-or-create of an admin `User` (section 9). | models, `domain/`, adapters |
 | `selectors.py` | Read queries returned as dataclasses or querysets for the API and admin. Totals are computed here or in `domain/`, never in serializers or views. | models, `domain/` |
 | `api/` | DRF views, serializers and URL patterns for `/api/v1`. Thin: validate input, call a service or selector, serialise the result. | services, selectors |
 | `admin.py` | Django admin registrations. | models, services |
 | `management/commands/` | Thin wrappers that parse arguments and call a service. | services |
-| `connectors/` (`connections` only) | One module per connector: an aggregator, a provider's API or a file format. Each maps that API or format to raw payloads, for any number of institutions. | `connections.domain`, HTTP clients, `connections.secrets` |
+| `connectors/` (`connections` only) | One module per connector: an aggregator, a provider's API or a file format. Each maps that API or format to raw payloads, for any number of institutions. | `connections.domain`, `connections.models`, HTTP clients, `connections.secrets` |
 
 Why this split: the numbers in the app (spend totals, transfer matches, GBP conversions)
 are decided by pure functions that can be tested exhaustively and adversarially without a
@@ -157,9 +157,11 @@ BankSync, a card closed), and none of that may need a code change.
 ```python
 # connections/connectors/base.py
 class Connector(Protocol):
-    def list_accounts(self) -> list[RawPayload]: ...
-    def fetch_balances(self) -> list[RawPayload]: ...
-    def fetch_transactions(self, since: date) -> list[RawPayload]: ...
+    def list_accounts(self) -> tuple[RawPayload, list[AccountInfo]]: ...
+    def fetch_transactions(
+        self, account_external_id: str, since: date, until: date
+    ) -> RawPayload: ...
+    def fetch_balance(self, account_external_id: str) -> RawPayload | None: ...
 
 
 class FileImporter(Protocol):
@@ -167,14 +169,23 @@ class FileImporter(Protocol):
     def parse(self, data: bytes) -> list[RawPayload]: ...
 ```
 
+Transactions are fetched per account and date window, because backfill needs windows.
+Balances are fetched per account. A connector raises `ConnectorError` (a `SafeError` with a
+code, an optional HTTP status and a provider reference) when a call fails, and `SkipAccount`
+when one account should be skipped this run. Factories are registered by connector type in
+`connections/connectors/registry.py`.
+
 - `RawPayload` is a frozen dataclass: `kind` (a `RawRecord.Kind`), `payload` (JSON-safe
-  `dict`), `fetched_at`. Ingest stores each one as a `RawRecord` **before** anything is
+  `dict`), `fetched_at` and `account_external_id` (empty for
+  connection-level payloads). Ingest stores each one as a `RawRecord` **before** anything is
   normalised.
 - Normalisation from raw payload to a typed `NormalisedTransaction` is a pure function per
-  connector in `connections/domain/<connector>.py`. It's tested against synthetic
-  fixtures in `tests/fixtures/<connector>/`.
+  connector in `connections/domain/<connector>.py`, which also parses accounts and balances.
+  It's tested against synthetic fixtures in `tests/fixtures/<connector>/`.
 - Connectors get credentials from `connections.secrets.SecretStore` using the connection's
-  `secret_ref`. They never read environment variables or Secret Manager directly.
+  `secret_ref`. BankSync discovery runs before any `Connection` exists, so it reads the key
+  from `settings.BANKSYNC_SECRET_REF` instead. Connectors never read environment variables
+  or Secret Manager directly.
 - Connectors are **read-only**. They never call payment, transfer or order endpoints, and
   they never request write scopes. Reviewers reject any URL or scope that could move money.
 - Unit tests never touch the network. Each connector takes an injected HTTP client

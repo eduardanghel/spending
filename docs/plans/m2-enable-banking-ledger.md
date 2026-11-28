@@ -268,11 +268,11 @@ class Connector(Protocol):
   `ledger.domain`, with a comment that every new `*/domain` package must be added (M1
   follow-up). `tests/test_no_floats.py` scans `connections/domain` too.
 
-- [ ] **Step 1: Write the failing tests** — `test_register_and_get`, `test_unknown_type_raises_keyerror`, `test_connector_error_message_is_code_and_status_only` (`str(ConnectorError("auth_failed", status=401, reference="r-1")) == "auth_failed (status 401, ref r-1)"`).
-- [ ] **Step 2: Run them to verify they fail** — `uv run pytest tests/connections/test_registry.py -v`, expect FAIL.
-- [ ] **Step 3: Implement; `uv add "httpx>=0.28.1,<0.30"`; update import-linter and the float scanner.**
-- [ ] **Step 4: Run** `uv run pytest tests/connections tests/test_no_floats.py -v && uv run lint-imports` — expect PASS and "Contracts: N kept, 0 broken".
-- [ ] **Step 5: Commit** — `Define the connector contract and registry`
+- [x] **Step 1: Write the failing tests** — `test_register_and_get`, `test_unknown_type_raises_keyerror`, `test_connector_error_message_is_code_and_status_only` (`str(ConnectorError("auth_failed", status=401, reference="r-1")) == "auth_failed (status 401, ref r-1)"`).
+- [x] **Step 2: Run them to verify they fail** — `uv run pytest tests/connections/test_registry.py -v`, expect FAIL.
+- [x] **Step 3: Implement; `uv add "httpx>=0.28.1,<0.30"`; update import-linter and the float scanner.**
+- [x] **Step 4: Run** `uv run pytest tests/connections tests/test_no_floats.py -v && uv run lint-imports` — expect PASS and "Contracts: N kept, 0 broken".
+- [x] **Step 5: Commit** — `Define the connector contract and registry`
 
 Ruling for the PR: `httpx` is the client architecture §12 already names; it's maintained
 by Encode, and `MockTransport` removes the need for `respx`.
