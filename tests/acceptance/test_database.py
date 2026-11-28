@@ -1,3 +1,5 @@
+import uuid
+
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.migrations.executor import MigrationExecutor
 
@@ -37,9 +39,29 @@ def test_no_unapplied_migrations(db_connection: BaseDatabaseWrapper) -> None:
     assert not pending, f"unapplied migrations: {pending}"
 
 
-def test_institutions_seeded(db_connection: BaseDatabaseWrapper) -> None:
-    count = _scalar(db_connection, "SELECT count(*) FROM connections_institution")
-    assert count == 19, f"expected 19 seeded institutions, found {count}"
+def test_a_provider_the_code_never_heard_of_is_just_data(
+    db_connection: BaseDatabaseWrapper,
+) -> None:
+    """Providers are data (issue #91): any name and country can be stored and used."""
+    from connections.models import Account, Connection, Institution
+
+    name = f"Acceptance Provider {uuid.uuid4().hex[:12]}"
+    institution = Institution.objects.create(name=name, country="ZZ", connector_type="manual")
+    try:
+        connection = Connection.objects.create(institution=institution, status="active")
+        Account.objects.create(
+            connection=connection,
+            external_id="acceptance-1",
+            name="Synthetic",
+            type="current",
+            currency="GBP",
+        )
+        found = Account.objects.get(connection__institution__name=name)
+        assert found.connection.institution.country == "ZZ"
+    finally:
+        Account.objects.filter(connection__institution=institution).delete()
+        Connection.objects.filter(institution=institution).delete()
+        institution.delete()
 
 
 def test_api_role_has_dml_not_ddl(db_connection: BaseDatabaseWrapper) -> None:

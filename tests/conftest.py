@@ -10,7 +10,9 @@ from ledger.models import Transaction
 
 @pytest.fixture
 def account(db: None) -> Account:
-    institution = Institution.objects.get(name="Lloyds")
+    institution = Institution.objects.create(
+        name="Synthetic Bank", country="GB", connector_type="manual"
+    )
     connection = Connection.objects.create(institution=institution, status="active")
     return Account.objects.create(
         connection=connection,

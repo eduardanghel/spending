@@ -58,7 +58,7 @@ class Subscription(models.Model):
 
 
 class ManualValuation(models.Model):
-    """A manually entered balance (Smart Pension, monthly)."""
+    """A manually entered balance, monthly, for an account with no API (a pension, say)."""
 
     account = models.ForeignKey(
         "connections.Account", on_delete=models.CASCADE, related_name="valuations"
