@@ -371,9 +371,11 @@ Contracts:
 
 ### Task 3.0: Confirm the proxy flags and Terraform schema
 
-- [ ] **Step 1: Check the proxy flags.** Run `docker run --rm gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.28.1 --help | grep -E -- '--(auto-iam-authn|private-ip|quitquitquit|health-check|http-address|http-port|admin-port)'`. Expected: all seven flags listed. Note the default admin port (expected 9091) and HTTP port (expected 9090). Use the newest 2.28.x tag that works. If a flag is missing, record a Ruling with the replacement.
-- [ ] **Step 2: Check the Terraform schema.** In `infra/app`, after `terraform init -backend=false`, run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"].resource_schemas["google_cloud_run_v2_job"].block.block_types.template.block.block_types.template.block.block_types.containers.block.attributes | has("depends_on")'`. Expected: `true`. If it's `false`, the job relies on `jobrun`'s TCP wait alone. Write that down in the PR.
-- [ ] **Step 3: Check the database roles attribute.** Run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"].resource_schemas["google_sql_user"].block.attributes | has("database_roles")'`. Expected: `true`. If it's `false`, return `blocked`. Granting `cloudsqlsuperuser` would then need a one-off human `gcloud sql users create … --database-roles` command, and the exact command goes in the question.
+- [x] **Step 1: Check the proxy flags.** Run `docker run --rm gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.28.1 --help | grep -E -- '--(auto-iam-authn|private-ip|quitquitquit|health-check|http-address|http-port|admin-port)'`. Expected: all seven flags listed. Note the default admin port (expected 9091) and HTTP port (expected 9090). Use the newest 2.28.x tag that works. If a flag is missing, record a Ruling with the replacement.
+- [x] **Step 2: Check the Terraform schema.** In `infra/app`, after `terraform init -backend=false`, run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"].resource_schemas["google_cloud_run_v2_job"].block.block_types.template.block.block_types.template.block.block_types.containers.block.attributes | has("depends_on")'`. Expected: `true`. If it's `false`, the job relies on `jobrun`'s TCP wait alone. Write that down in the PR.
+- [x] **Step 3: Check the database roles attribute.** Run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"].resource_schemas["google_sql_user"].block.attributes | has("database_roles")'`. Expected: `true`. If it's `false`, return `blocked`. Granting `cloudsqlsuperuser` would then need a one-off human `gcloud sql users create … --database-roles` command, and the exact command goes in the question.
+
+Result (2026-11-28): 2.28.1 is the newest 2.28.x tag and lists all seven flags (admin port 9091, HTTP port 9090). With google provider 7.46.2, job containers support `depends_on`, and `google_sql_user` has `database_roles`.
 
 ### Task 3.1: `/ready` and DB settings
 
@@ -381,13 +383,13 @@ Contracts:
 - Modify: `spending/health.py` (add `ready`), `spending/urls.py` (`path("ready", ready)`), `spending/settings.py` (`CONN_HEALTH_CHECKS = True`, `OPTIONS = {"connect_timeout": 5}`)
 - Test: `tests/test_health.py`
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_ready_ok_when_db_up`: 200 `{"status": "ok", "db": "ok"}`.
   - `test_ready_503_when_db_down`: patch `spending.health.connection.cursor` to raise `OperationalError`. Expect 503 `{"status": "unavailable", "db": "error"}`, and a WARNING log naming `OperationalError` without the exception message.
   - `test_health_never_queries_db`: `django_assert_num_queries(0)`.
-- [ ] **Step 2: Implement.** Run `SET LOCAL statement_timeout = 3000` and `SELECT 1` inside `transaction.atomic()`.
-- [ ] **Step 3: Run `uv run pytest tests/test_health.py -q`.** Expected: PASS.
-- [ ] **Step 4: Commit** ("Add a /ready check that proves the database is reachable").
+- [x] **Step 2: Implement.** Run `SET LOCAL statement_timeout = 3000` and `SELECT 1` inside `transaction.atomic()`.
+- [x] **Step 3: Run `uv run pytest tests/test_health.py -q`.** Expected: PASS.
+- [x] **Step 4: Commit** ("Add a /ready check that proves the database is reachable").
 
 ### Task 3.1a: Routes by service role (the public API stops serving `/admin`)
 

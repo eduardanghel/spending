@@ -72,9 +72,12 @@ TEMPLATES = [
 
 DATABASES = {
     "default": dj_database_url.config(
-        default="postgres://spending:spending@localhost:5432/spending", conn_max_age=60
+        default="postgres://spending:spending@localhost:5432/spending",
+        conn_max_age=60,
+        conn_health_checks=True,
     )
 }
+DATABASES["default"].setdefault("OPTIONS", {})["connect_timeout"] = 5
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 LANGUAGE_CODE = "en-gb"
