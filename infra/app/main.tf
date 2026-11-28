@@ -22,6 +22,43 @@ locals {
     ENVIRONMENT          = var.env
     GOOGLE_CLOUD_PROJECT = var.project_id
   }
+
+  # The database is reached through the Cloud SQL Auth Proxy sidecar on
+  # localhost, authenticating as the workload's IAM database user.
+  api_env = merge(local.common_env, {
+    DATABASE_URL    = "postgres://${urlencode(google_sql_user.api.name)}@127.0.0.1:5432/spending"
+    CLOUD_SQL_PROXY = "1"
+    SERVICE_ROLE    = "api"
+  })
+  job_env = merge(local.common_env, {
+    DATABASE_URL    = "postgres://${urlencode(google_sql_user.jobs.name)}@127.0.0.1:5432/spending"
+    CLOUD_SQL_PROXY = "1"
+    SERVICE_ROLE    = "job"
+    DB_APP_ROLE     = google_sql_user.api.name
+  })
+
+  # One definition of the proxy sidecar, used by every service and job.
+  # Terraform can't splice a block from a local, so each resource writes its own
+  # containers block and fills every value from here.
+  proxy_container = {
+    name  = "cloud-sql-proxy"
+    image = "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.28.1"
+    args = [
+      "--private-ip",
+      "--auto-iam-authn",
+      "--health-check",
+      "--http-address=0.0.0.0",
+      "--quitquitquit",
+      google_sql_database_instance.pg.connection_name,
+    ]
+    # Below 1 vCPU, Cloud Run adds rules (concurrency 1, first-generation runtime,
+    # request billing) and doesn't say whether they apply per container. A whole
+    # vCPU keeps the unattended apply clear of that.
+    cpu          = "1"
+    memory       = "256Mi"
+    startup_path = "/startup"
+    startup_port = 9090
+  }
 }
 
 # --- Secrets (containers only; values are added out-of-band, never in state) -
@@ -46,159 +83,4 @@ resource "google_secret_manager_secret_iam_member" "django_secret_key" {
   secret_id = google_secret_manager_secret.django_secret_key.id
   role      = "roles/secretmanager.secretAccessor"
   member    = each.value
-}
-
-# --- API service -------------------------------------------------------------
-
-resource "google_cloud_run_v2_service" "api" {
-  name                = "api"
-  location            = var.region
-  ingress             = "INGRESS_TRAFFIC_ALL"
-  deletion_protection = var.env == "prod"
-
-  template {
-    service_account = google_service_account.api.email
-    scaling {
-      min_instance_count = 0
-      max_instance_count = 2
-    }
-    containers {
-      image = var.image
-      resources {
-        limits   = { cpu = "1", memory = "512Mi" }
-        cpu_idle = true
-      }
-      dynamic "env" {
-        for_each = local.common_env
-        content {
-          name  = env.key
-          value = env.value
-        }
-      }
-      env {
-        name = "DJANGO_SECRET_KEY"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.django_secret_key.secret_id
-            version = "latest"
-          }
-        }
-      }
-      startup_probe {
-        http_get { path = "/health" }
-      }
-    }
-  }
-
-  lifecycle {
-    ignore_changes = [
-      client,
-      client_version,
-    ]
-  }
-  depends_on = [google_secret_manager_secret_iam_member.django_secret_key]
-}
-
-# /api is authenticated by Apple-verified JWT in the app, /callbacks by state
-# + nonce, so the service is publicly invokable. /admin gets IAP (milestone 1).
-resource "google_cloud_run_v2_service_iam_member" "public" {
-  name     = google_cloud_run_v2_service.api.name
-  location = var.region
-  role     = "roles/run.invoker"
-  member   = "allUsers"
-}
-
-# --- Jobs ----------------------------------------------------------------------
-
-resource "google_cloud_run_v2_job" "migrate" {
-  name                = "migrate"
-  location            = var.region
-  deletion_protection = false
-
-  template {
-    task_count = 1
-    template {
-      service_account = google_service_account.jobs.email
-      max_retries     = 0
-      timeout         = "600s"
-      containers {
-        image = var.image
-        # Skips cleanly until Cloud SQL + DATABASE_URL exist (milestone 1).
-        command = ["sh", "-c"]
-        args    = ["if [ -n \"$DATABASE_URL\" ]; then python manage.py migrate --noinput; else echo 'DATABASE_URL unset; skipping migrations'; fi"]
-        dynamic "env" {
-          for_each = local.common_env
-          content {
-            name  = env.key
-            value = env.value
-          }
-        }
-        env {
-          name = "DJANGO_SECRET_KEY"
-          value_source {
-            secret_key_ref {
-              secret  = google_secret_manager_secret.django_secret_key.secret_id
-              version = "latest"
-            }
-          }
-        }
-      }
-    }
-  }
-
-  lifecycle {
-    ignore_changes = [
-      client,
-      client_version,
-    ]
-  }
-  depends_on = [google_secret_manager_secret_iam_member.django_secret_key]
-}
-
-# Acceptance tests (tests/acceptance) against the deployed API. Staging only:
-# the deploy workflow executes it after the smoke test, and the verifier agent
-# reads its logs. Never run against prod (real data).
-resource "google_cloud_run_v2_job" "acceptance" {
-  count               = var.env == "staging" ? 1 : 0
-  name                = "acceptance"
-  location            = var.region
-  deletion_protection = false
-
-  template {
-    task_count = 1
-    template {
-      service_account = google_service_account.jobs.email
-      max_retries     = 0
-      timeout         = "900s"
-      containers {
-        image   = var.image
-        command = ["pytest"]
-        args    = ["-c", "tests/acceptance/pytest.ini", "tests/acceptance"]
-        env {
-          name  = "API_URL"
-          value = google_cloud_run_v2_service.api.uri
-        }
-        dynamic "env" {
-          for_each = local.common_env
-          content {
-            name  = env.key
-            value = env.value
-          }
-        }
-        env {
-          name = "DJANGO_SECRET_KEY"
-          value_source {
-            secret_key_ref {
-              secret  = google_secret_manager_secret.django_secret_key.secret_id
-              version = "latest"
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    ignore_changes = [client, client_version]
-  }
-  depends_on = [google_secret_manager_secret_iam_member.django_secret_key]
 }

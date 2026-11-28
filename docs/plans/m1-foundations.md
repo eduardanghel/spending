@@ -499,7 +499,7 @@ Values to use, from spec section 4.2:
 - Modify: `infra/app/main.tf` (locals)
 
 Rules:
-- `local.proxy_container`: name `cloud-sql-proxy`, the pinned image, and args `["--private-ip", "--auto-iam-authn", "--health-check", "--http-address=0.0.0.0", "--quitquitquit", <connection_name>]`. Use a startup probe of `http_get /startup` on port 9090, and limits of `cpu = "0.5"` and `memory = "256Mi"`.
+- `local.proxy_container`: name `cloud-sql-proxy`, the pinned image, and args `["--private-ip", "--auto-iam-authn", "--health-check", "--http-address=0.0.0.0", "--quitquitquit", <connection_name>]`. Use a startup probe of `http_get /startup` on port 9090, and limits of `cpu = "1"` and `memory = "256Mi"` (changed from 0.5 in the build: see the PR's Rulings).
 - App container: `name = "app"`, `depends_on = ["cloud-sql-proxy"]` (on the job only if task 3.0 step 2 says it's supported), and `ports { container_port = 8080 }` (service only).
 - Env:
   - `DATABASE_URL = "postgres://${urlencode(<iam user>)}@127.0.0.1:5432/spending"`;
@@ -510,9 +510,9 @@ Rules:
 - `migrate` job: `command = ["python", "-m", "spending.jobrun"]`, `args = ["deploy_migrate"]`, env `DB_APP_ROLE = <api iam user>`. This removes the `DATABASE_URL unset` shell guard.
 - `acceptance` job: `command = ["python", "-m", "spending.jobrun"]`, `args = ["pytest", "-c", "tests/acceptance/pytest.ini", "tests/acceptance"]`, env `DB_APP_ROLE = <api iam user>`.
 
-- [ ] **Step 1: Write it, then run `terraform fmt -recursive infra`, `validate`, and the staging plan.** Expected: the service and jobs update in place, the network and SQL resources from task 3.4 are added, and nothing is destroyed or replaced (a `moved` block isn't needed, because the addresses don't change).
-- [ ] **Step 2: Run the image locally.** Run `docker build -t spending:test . && docker run --rm -e DJANGO_SECRET_KEY=x spending:test python -m spending.jobrun check`. Expected: exit 0.
-- [ ] **Step 3: Commit** ("Connect the API and jobs to Cloud SQL through the proxy sidecar").
+- [x] **Step 1: Write it, then run `terraform fmt -recursive infra`, `validate`, and the staging plan.** Expected: the service and jobs update in place, the network and SQL resources from task 3.4 are added, and nothing is destroyed or replaced (a `moved` block isn't needed, because the addresses don't change).
+- [x] **Step 2: Run the image locally.** Run `docker build -t spending:test . && docker run --rm -e DJANGO_SECRET_KEY=x spending:test python -m spending.jobrun check`. Expected: exit 0.
+- [x] **Step 3: Commit** ("Connect the API and jobs to Cloud SQL through the proxy sidecar").
 
 ### Task 3.6: Acceptance tests for the database
 
