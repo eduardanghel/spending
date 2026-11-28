@@ -48,8 +48,8 @@ deployed, migrated and acceptance-tested on staging.
 
 - Any connector, ingest or pipeline stage (M2).
 - `/api/v1`, Sign in with Apple and JWT (M5). `/api/v1` doesn't exist in M1.
-- The weekly `pg_dump` to a locked GCS bucket. It moves to M6, next to the restore drill
-  (see "Spec amendments").
+- The weekly `pg_dump` to a locked GCS bucket. It's built in M6, next to the restore
+  drill (see "Spec amendments").
 - A custom domain. Everything runs on `*.run.app` URLs.
 - Anything in prod beyond what Eddie's manual deploy applies from the same Terraform.
 
@@ -76,7 +76,7 @@ deployed, migrated and acceptance-tested on staging.
 
 | Option | Trade-off |
 | --- | --- |
-| **A. Separate `admin` Cloud Run service with native IAP** (`iap_enabled = true`) | **Chosen.** Native IAP on Cloud Run is GA, works on the `*.run.app` URL and needs no load balancer. That saves the forwarding rule (about £15 a month) and a lot of Terraform. Same image, `SERVICE_ROLE=admin`. |
+| **A. Separate `admin` Cloud Run service with native IAP** (`iap_enabled = true`) | **Chosen.** Native IAP on Cloud Run is documented by Google (the page doesn't say GA or preview, research notes), works on the `*.run.app` URL and needs no load balancer. That saves the forwarding rule (about £15 a month) and a lot of Terraform. Same image, `SERVICE_ROLE=admin`. |
 | B. HTTPS load balancer + serverless NEG + IAP (the spec's original design) | Works, but costs more than the rest of the stack combined and needs a domain for a managed certificate. Rejected, and the spec is amended. |
 | C. IAP on the single `api` service | Impossible. IAP covers the whole service, so the iOS app couldn't reach `/api`. |
 
@@ -120,9 +120,11 @@ deletes. These are the gaps, fixed in chunk 1 **before anything builds on the mo
    notes). **Fix:** `dedupe_hash` becomes the single upsert key, always derived by one pure
    function `ledger.domain.dedupe.dedupe_hash()`. That's `sha256("id:" + external_id)`
    when the provider gives an id, else `sha256("content:" + booked_on | amount | currency
-   | normalised description)`. The partial index on `external_id` stays as a second guard.
-   A Postgres test proves the upsert works. This keeps the spec's rule ("by provider id,
-   else by a hash of date, amount and description").
+   | normalised description | occurrence)`. `occurrence` is the row's position among
+   rows with identical content in one fetch or file, so two real £3.20 coffees on the
+   same day from an importer without ids stay two rows. The partial index on `external_id`
+   stays as a second guard. A Postgres test proves the upsert works. This keeps the spec's
+   rule ("by provider id, else by a hash of date, amount and description").
 2. **Nothing stops an inconsistent GBP amount.** Add check constraints on `Transaction`:
    - a GBP row has `amount_gbp` NULL or equal to `amount`, and `fx_source` blank or `none`;
    - `fx_source = none` only for GBP rows, with no `fx_rate`;
@@ -137,8 +139,10 @@ deletes. These are the gaps, fixed in chunk 1 **before anything builds on the mo
    `domain/` package for floats.
 4. **Category spend-ness can drift.** The decision log says children inherit `is_spend`,
    but nothing enforces it. A child with a different `is_spend` from its parent would
-   silently count a transfer as spend. **Fix:** `Category.clean()` rejects it, and the
-   admin uses `clean()`. A test checks the seeded tree.
+   silently count a transfer as spend. **Fix:** `Category.clean()` rejects it from both
+   sides: a child that differs from its parent, and a parent whose `is_spend` changes
+   while its children still have the old value. The admin uses `clean()`. A test checks
+   the seeded tree.
 5. **A manual transfer pair can pair nonsense.** `TransferPair.clean()` requires the legs to
    be on different accounts, the out-leg negative and the in-leg positive. That also makes
    it impossible for one transaction to be an out-leg in one pair and an in-leg in another.
@@ -251,10 +255,16 @@ probe).
   the key name.
 - `django-secret-key` stays on Google-managed encryption. Adding CMEK to an existing
   secret isn't documented, and it isn't a provider credential (Ruling R7).
+- Provider secret containers set `version_destroy_ttl = "86400s"` (delayed destruction).
+  A destroy then disables the version and schedules it for destruction a day later, and
+  an admin can restore it until then. `acceptance-probe` has no delay, because its values
+  are throwaway test data (Ruling R8).
 - Python: `SecretStore` protocol (`read(ref) -> str`, `write(ref, value) -> str` returning
-  the new version name). `SecretManagerStore.write` adds a version, then **destroys**
-  enabled versions older than the previous one, so at most two versions exist. Active
-  versions are billed, and a rotating token would otherwise pile them up. `ref` is a
+  the new version name). `SecretManagerStore.write` adds a version, then destroys
+  `ENABLED` versions older than the previous one, so at most two versions are enabled.
+  Active versions are billed, and a rotating token would otherwise pile them up. With the
+  delay, a buggy refresh that writes a bad value twice still leaves the last good token
+  recoverable for a day. `ref` is a
   full resource name `projects/<p>/secrets/<id>`. The store rejects anything else.
   `InMemorySecretStore` for tests. `settings.SECRET_STORE` selects one by dotted path:
   in-memory for local and CI, Secret Manager for staging and prod. Secret values never
@@ -318,9 +328,9 @@ probe).
 | `admin_members` empty (#9 unanswered) | IAP admits nobody. The admin service still deploys. Acceptance checks only the denial path. |
 | IAP JWT for an allowed Google account but email not in `ADMIN_EMAILS` | 403 (defence in depth, in case IAM and env drift apart). |
 | Forged `X-Goog-Authenticated-User-Email` header | Ignored. Only the verified JWT counts. |
-| Native IAP needs a manual OAuth step on an org-less project | The chunk returns `blocked` with exact console steps (risk R2). |
+| Native IAP needs a manual OAuth step on an org-less project | The chunk returns `blocked` with exact console steps (risk K2). |
 | Secret ref outside our project, or malformed | `SecretStore` raises `ValueError` before any API call. |
-| Secret write when an old version is already destroyed | Destroy only versions in state `ENABLED` or `DISABLED`. Idempotent. |
+| Secret write when an old version is already destroyed or scheduled for destruction | Destroy only versions in state `ENABLED`. A disabled version (scheduled, or disabled by hand) is left alone. Idempotent. |
 | A stage raises | Stops the run, `JobRun.status = failed`, ERROR log with the stack trace, exit 1. |
 | Scheduler fires while a run is still going | Allowed in M1 (no stages, so the runs are instant). Locking is an M2 concern, noted in the plan. |
 | Weekend or holiday FX dates | Not M1. The research notes record Frankfurter's previous-business-day behaviour for M2. |
@@ -367,8 +377,11 @@ can't see it. Every V line says why.
   `trace = projects/<p>/traces/<id>`, and finds the marker entry with `stack_trace`. Error
   Reporting lists it. (The acceptance job has no `logging.viewer`, and granting it one just
   for a test isn't worth widening its role.)
-- V: no INFO+ entry from the last hour contains the synthetic merchant string used by the
-  tests.
+- Not checked on staging in M1: "no merchant in INFO+ logs". No M1 code path carries a
+  merchant, so a staging log search would find nothing whether or not the rule holds.
+  M1 pins it in CI instead (only opt-in `fields` extras are emitted, and the request line
+  logs the route, never the query). M2 adds the staging check once ingest handles
+  synthetic sandbox merchants.
 
 **Cloud SQL (chunk 3)**
 - AT: `GET /ready` on `api` returns 200 `{"status":"ok","db":"ok"}`.
@@ -386,10 +399,10 @@ can't see it. Every V line says why.
 
 **Secrets (chunk 4)**
 - AT: `SecretManagerStore().write(<acceptance-probe>, random)` then `read()` round-trips. After
-  three writes, at most two versions are not `DESTROYED`.
+  three writes, at most two versions are `ENABLED`.
 - AT: the probe secret's replica uses the KMS key `.../keyRings/spending/cryptoKeys/secrets`.
 - V: `gcloud secrets list` shows the five provider containers with the same key and no
-  versions.
+  versions, and `gcloud secrets describe` shows `versionDestroyTtl: 86400s` on each.
 
 **Jobs (chunk 5)**
 - AT: `call_command("sync", "--trigger", "acceptance")` and `daily` exit 0 and write ok
@@ -411,15 +424,17 @@ can't see it. Every V line says why.
 
 ## 8. Risks
 
+Risks are numbered K1–K7 so they can't be confused with the Rulings (R1–R16) in section 9.
+
 | # | Risk | Mitigation |
 | --- | --- | --- |
-| R1 | `terraform apply` of Cloud SQL and service networking takes 10–20 min, near the 30-minute deploy timeout | Chunk 3 adds the network and instance first, and wires services to them in the same apply. If the first apply times out, the next deploy resumes from state. Noted in the PR. |
-| R2 | Native IAP on an org-less project needs a console-only OAuth step | Chunk 6 tries Terraform first. If apply fails on OAuth or brand, it returns `blocked` with exact console steps. |
-| R3 | Cloud Run might not stop the proxy sidecar when the job's main container exits | `jobrun` always calls `/quitquitquit`. V checks that migrate executions complete. |
-| R4 | `roles/run.invoker` might not include `run.jobs.run` | Chunk 5 task 1 checks with `gcloud iam roles describe roles/run.invoker`, and falls back to `roles/run.developer` on the two jobs only. |
-| R5 | `db-f1-micro` might not support PITR, or the price is above the spec's estimate | Chunk 3 checks the apply result and `gcloud sql instances describe`. If PITR is refused, keep daily backups, record a Ruling, and flag it in the PR. Moving to a paid tier would be a question for Eddie. |
-| R6 | Staging doubles the Cloud SQL cost | Accepted: Eddie set up two projects and asked for Cloud SQL in #11. The spec's cost table now shows it. |
-| R7 | The IAP JWT audience format for native Cloud Run differs from the documented one | Chunk 6 logs (at WARNING, without the token) the `aud` of any rejected JWT, so the verifier can see a mismatch. Eddie's manual login (#9) is the final check. |
+| K1 | `terraform apply` of Cloud SQL and service networking takes 10–20 min, near the 30-minute deploy timeout | Chunk 3 adds the network and instance first, and wires services to them in the same apply. If the first apply times out, the next deploy resumes from state. Noted in the PR. |
+| K2 | Native IAP on an org-less project needs a console-only OAuth step. **Likely**: Google's IAP-on-Cloud-Run page says a project without an organisation must enable IAP the first time in the console, because OAuth clients can't be created programmatically (research notes). | Chunk 6 tries Terraform first. If apply fails on OAuth or brand, it returns `blocked` with exact console steps. |
+| K3 | Cloud Run might not stop the proxy sidecar when the job's main container exits | `jobrun` always calls `/quitquitquit`. V checks that migrate executions complete. |
+| K4 | `roles/run.invoker` might not include `run.jobs.run` | Chunk 5 task 1 checks with `gcloud iam roles describe roles/run.invoker`, and falls back to `roles/run.developer` on the two jobs only. |
+| K5 | `db-f1-micro` might not support PITR, or the price is above the spec's estimate | Chunk 3 checks the apply result and `gcloud sql instances describe`. If PITR is refused, keep daily backups, record a Ruling, and flag it in the PR. Moving to a paid tier would be a question for Eddie. |
+| K6 | Staging doubles the Cloud SQL cost | Accepted: Eddie set up two projects and asked for Cloud SQL in #11. The spec's cost table now shows it. |
+| K7 | The IAP JWT audience format for native Cloud Run differs from the documented one (`/projects/<number>/locations/<region>/services/<name>`, research notes) | Chunk 6 logs (at WARNING, without the token) the `aud` of any rejected JWT, so the verifier can see a mismatch. Eddie's manual login (#9) is the final check. |
 
 ## 9. Rulings made in this design
 
@@ -428,7 +443,7 @@ Format: decision - why - cost if wrong.
 - **R1.** Use the Auth Proxy sidecar, not the Python Connector or raw IAM tokens - it's what the
   spec names, and it handles tokens and TLS - an extra container per workload. Switching
   later only touches `run.tf` and `DATABASE_URL`.
-- **R2.** Native Cloud Run IAP on a separate `admin` service, not LB + NEG - GA, no LB
+- **R2.** Native Cloud Run IAP on a separate `admin` service, not LB + NEG - documented, no LB
   cost, works on run.app - if IAP needs an org, fall back to the LB design (about a day
   of rework, plus about £15 a month).
 - **R3.** New `ops` app owns `JobRun` and the job commands - the only place that can import
@@ -436,16 +451,22 @@ Format: decision - why - cost if wrong.
 - **R4.** `dedupe_hash` is the one upsert key, derived from the provider id when there is
   one - Django can't upsert on the partial index - if a provider reuses ids across
   accounts it's still per-account, so no extra risk.
-- **R5.** The weekly `pg_dump` moves from M1 to M6 - locking a GCS retention policy is
+- **R5.** The weekly `pg_dump` is built in M6, as the spec's milestone list already says - locking a GCS retention policy is
   irreversible (needs Eddie), and the restore drill is in M6 - until M6, recovery relies on
   Cloud SQL backups and 7-day PITR, and there's no real data before M2 anyway.
 - **R6.** Staging gets its own `db-f1-micro` - acceptance tests need a real DB, and
-  Eddie's #11 asks for it - about £9–16 a month extra.
+  Eddie's #11 asks for it - about £8–12 a month extra (the spec's cost table). That puts
+  the estimated total at £25–38 against the £40 budget, so the 90% alert (£36) may fire
+  near the top of the range.
 - **R7.** `django-secret-key` stays on Google-managed encryption, and only provider secrets
   use CMEK - adding CMEK to an existing secret isn't documented, and recreating it would
   rotate the Django key - low, because the key only signs sessions for the IAP-gated admin.
-- **R8.** `write()` destroys versions older than the previous one - active versions cost
-  money, and old tokens are useless - one previous version is kept for rollback.
+- **R8.** `write()` destroys enabled versions older than the previous one, and provider
+  secrets delay destruction by one day - active versions cost money and old tokens are
+  useless, but an immediate destroy can't be undone if a buggy refresh overwrites the good
+  token twice - a day of pending versions. If Secret Manager bills those as active (the
+  pricing page couldn't be read during research), a token rotated every sync adds about
+  four billed versions, a few pence a month.
 - **R9.** Add the `google-auth[cryptography]` and `google-cloud-secret-manager` runtime
   dependencies - official, maintained, and needed for ES256 JWTs and Secret Manager -
   small image growth.
@@ -459,6 +480,9 @@ Format: decision - why - cost if wrong.
   if the admin needs to be split later, it's one SA and one grant.
 - **R13.** A request log line records the route pattern, never the raw path or query -
   `?q=` would carry merchant search terms - slightly less detail when debugging.
+- **R14.** Every M1 chunk depends on chunk 1, and chunks 4–6 depend on chunk 3 - the
+  brief says the model fixes go first, and secrets, jobs and admin need the DB or its
+  network - less parallelism, which doesn't matter with one agent PR at a time.
 - **R15.** Role-based routing (`api` stops serving `/admin`) lands in chunk 3, not 6 - today
   the public `api` serves `/admin/`, and once Cloud SQL is wired it would be a working
   password login on a public URL - none.
@@ -467,6 +491,3 @@ Format: decision - why - cost if wrong.
   unconverted rows in their window, and the API shows a total as incomplete when that's
   above zero. They never `COALESCE` silently - a silently dropped row is a wrong total,
   which is worse than an incomplete one flagged as such.
-- **R14.** Every M1 chunk depends on chunk 1, and chunks 4–6 depend on chunk 3 - the
-  brief says the model fixes go first, and secrets, jobs and admin need the DB or its
-  network - less parallelism, which doesn't matter with one agent PR at a time.

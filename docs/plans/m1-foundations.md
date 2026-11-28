@@ -65,14 +65,19 @@ Each chunk is one PR and one issue (see `m1-foundations.issues.json`). Run them 
 ### Task 1.1: The `Money` type and the one GBP conversion
 
 **Files:**
-- Modify: `spending/money.py`
+- Modify: `spending/money.py`, and the three `models.py` files that import `currency_check`
+- Create: `spending/constraints.py`
 - Test: `tests/test_money.py`
 
 **Interfaces:**
 - Produces: `Money(minor: int, currency: str)` (frozen, slots dataclass, supports `+`, `-`,
   unary `-` and `==` within one currency), `CurrencyMismatch(ValueError)`,
   `minor_exponent(currency: str) -> int`, `to_gbp(money: Money, rate_to_gbp: Decimal) -> int`.
-  The existing `currency_check`, `FX_RATE_DIGITS` and `FX_RATE_DECIMALS` stay.
+  `FX_RATE_DIGITS` and `FX_RATE_DECIMALS` stay in `spending/money.py`. `currency_check()`
+  moves unchanged to `spending/constraints.py`, because it imports Django and `money.py`
+  must import only the standard library (architecture section 4). Update the imports in
+  `connections/models.py`, `ledger/models.py` and `insights/models.py`. The migrations hold
+  the serialised constraint, not a reference to the function, so the move adds no migration.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -143,8 +148,9 @@ def test_to_gbp_rejects_non_positive_rate():
 
 - [ ] **Step 2: Run and see them fail.** Run `uv run pytest tests/test_money.py -q`. Expected: ImportError for `Money`.
 - [ ] **Step 3: Implement in `spending/money.py`.** `_EXPONENTS` lists only the non-2 codes: 0 for JPY, KRW, ISK, CLP, VND, UGX, PYG, XAF, XOF, XPF, RWF, and 3 for BHD, KWD, JOD, OMR, TND, IQD, LYD. Every other valid code is 2. Validate with `type(x) is int` so `bool` is rejected. `to_gbp` computes `Decimal(minor) * rate * Decimal(10) ** (2 - exponent)` and calls `.quantize(Decimal(1), rounding=ROUND_HALF_EVEN)`.
-- [ ] **Step 4: Run and see them pass.** Run `uv run pytest tests/test_money.py -q`. Expected: all pass.
-- [ ] **Step 5: Commit** ("Add a Money type and the single GBP conversion").
+- [ ] **Step 4: Move `currency_check()` to `spending/constraints.py`** and fix the three imports.
+- [ ] **Step 5: Run and see them pass.** Run `uv run pytest -q && uv run python manage.py makemigrations --check --dry-run`. Expected: all pass, and "No changes detected".
+- [ ] **Step 6: Commit** ("Add a Money type and the single GBP conversion").
 
 ### Task 1.2: Ban floats in money and domain code
 
@@ -162,8 +168,14 @@ def test_to_gbp_rejects_non_positive_rate():
 - Test: `tests/ledger/test_dedupe.py`, `tests/ledger/test_upsert.py` (create `tests/ledger/__init__.py`)
 
 **Interfaces:**
-- Produces: `dedupe_hash(*, external_id: str | None, booked_on: date, amount: int, currency: str, description: str) -> str`.
+- Produces: `dedupe_hash(*, external_id: str | None, booked_on: date, amount: int, currency: str, description: str, occurrence: int = 0) -> str`.
   It returns 64 hex characters. M2 ingest **must** use it, with `(account, dedupe_hash)` as the conflict target.
+- `occurrence` exists because some file importers have no provider ids. Two real £3.20
+  coffees at the same shop on the same day have identical content, and without it the
+  upsert would keep only one. The caller passes the row's 0-based position among rows
+  with the same date, amount, currency and normalised description in one fetch or file,
+  in the provider's order. Fetch windows are whole days, so both coffees are always in
+  the same fetch and get the same ordinals on every re-fetch. The id form ignores it.
 
 - [ ] **Step 1: Write the failing tests.**
   - `test_id_form_ignores_content`: same `external_id`, different amount and description, same hash.
@@ -171,9 +183,12 @@ def test_to_gbp_rejects_non_positive_rate():
   - `test_id_and_content_forms_never_collide`: `external_id="2026-11-01|-1234|GBP|x"` against the content form of exactly those fields gives different hashes.
   - `test_description_normalised`: `"  TESCO   Store "` and `"tesco store"` give the same hash.
   - `test_amount_sign_matters`: `-1234` and `1234` give different hashes.
+  - `test_identical_rows_differ_by_occurrence`: the content form with `occurrence=0` and `occurrence=1` gives different hashes, and the same `occurrence` gives the same hash.
+  - `test_occurrence_ignored_in_id_form`: same `external_id`, `occurrence` 0 and 1, same hash.
+  - `test_negative_occurrence_rejected`: `occurrence=-1` raises `ValueError`.
   - `test_bulk_create_upserts_on_account_and_dedupe_hash` (DB): `Transaction.objects.bulk_create([...], update_conflicts=True, unique_fields=["account", "dedupe_hash"], update_fields=["merchant"])` runs twice with a changed merchant. Afterwards there's one row with the new merchant.
 - [ ] **Step 2: Run them and see them fail.** Run `uv run pytest tests/ledger -q`. Expected: ImportError, while the upsert test passes already. That's fine, because it pins behaviour M2 relies on.
-- [ ] **Step 3: Implement.** Hash `sha256("id:" + external_id)` when `external_id` is non-empty. Otherwise hash `sha256("content:" + f"{booked_on.isoformat()}|{amount}|{currency}|{norm}")`, where `norm = " ".join(description.casefold().split())`.
+- [ ] **Step 3: Implement.** Hash `sha256("id:" + external_id)` when `external_id` is non-empty. Otherwise hash `sha256("content:" + f"{booked_on.isoformat()}|{amount}|{currency}|{norm}|{occurrence}")`, where `norm = " ".join(description.casefold().split())`.
 - [ ] **Step 4: Run them and see them pass.** Run `uv run pytest tests/ledger -q`. Expected: PASS.
 - [ ] **Step 5: Commit** ("Derive one transaction upsert key and ban floats in domain code").
 
@@ -230,9 +245,10 @@ Constraint names and conditions (write them exactly):
   - DB-backed tests through `full_clean()`:
     - `test_transfer_pair_clean_rejects_same_account`.
     - `test_child_category_must_match_parent_is_spend`: a child of "Transfers" with `is_spend=True` raises `ValidationError` on `parent`.
+    - `test_parent_is_spend_change_rejected_while_children_disagree`: flipping `is_spend` on a seeded parent that has children, through `full_clean()`, raises `ValidationError` on `is_spend`. The same change on a parent with no children is accepted.
     - `test_seeded_children_match_parent_is_spend`.
 - [ ] **Step 2: Run them and see them fail.** Run `uv run pytest tests/ledger/test_links.py tests/test_models.py -q`.
-- [ ] **Step 3: Implement.** The functions return human-readable messages. `clean()` raises `ValidationError` with them. `Category.clean` keeps the existing depth check and adds the `is_spend` check.
+- [ ] **Step 3: Implement.** The functions return human-readable messages. `clean()` raises `ValidationError` with them. `Category.clean` keeps the existing depth check and adds the `is_spend` check from both sides: a child must match its parent, and a saved parent can't change `is_spend` while any child has the old value (`self.children.exclude(is_spend=self.is_spend).exists()`, skipped when `self.pk` is None). To flip a whole branch, change the children first, then the parent. The admin runs `clean()`, so it can't create the drift.
 - [ ] **Step 4: Run them and see them pass.**
 - [ ] **Step 5: Commit** ("Validate transfer pairs, refunds and category spend-ness").
 
@@ -245,10 +261,10 @@ Contracts:
 1. `layers`: `insights`, `ledger`, `connections`, `spending`. Use `ignore_imports` for `spending.urls -> **` and `spending.settings -> **`. (`ops` is added as the top layer in task 3.3, when the app exists.)
 2. `forbidden`: `notify` must not import `connections`, `ledger` or `insights`.
 3. `forbidden`: `connections` must not import `notify`.
-4. `forbidden`: `ledger.domain` and `spending.money` must not import `django`. Set `allow_indirect_imports = true` only if the tool needs it.
+4. `forbidden`: `ledger.domain` and `spending.money` must not import `django`. import-linter only sees third-party packages such as `django` when the root `[tool.importlinter]` table sets `include_external_packages = true`, so set it. This contract holds only because task 1.1 moved `currency_check()` out of `spending/money.py`.
 
 - [ ] **Step 1: Add the config, then run `uv add --dev import-linter && uv run lint-imports`.** Expected: "Contracts: 4 kept, 0 broken."
-- [ ] **Step 2: Check that it bites.** Temporarily add `import ledger.models` to `connections/models.py`, run `uv run lint-imports`, and confirm it reports broken. Then revert.
+- [ ] **Step 2: Check that it bites.** Temporarily add `import ledger.models` to `connections/models.py`, run `uv run lint-imports`, and confirm it reports broken. Do the same with `import django` in `ledger/domain/dedupe.py`. Then revert both.
 - [ ] **Step 3: Run `make check`.** Expected: PASS.
 - [ ] **Step 4: Commit** ("Enforce the app dependency order with import-linter").
 
@@ -553,12 +569,13 @@ Rules:
 **Interfaces:**
 - Produces `SecretManagerStore(client: SecretManagerServiceClient | None = None, keep_versions: int = 2)`. It builds the client lazily.
   - `read` accesses `"{ref}/versions/latest"`. A `NotFound` from the API becomes `SecretNotFound(ref)`.
-  - `write` calls `add_secret_version`, then lists versions with `filter="state:ENABLED OR state:DISABLED"`, sorts them by `create_time` (newest first), and calls `destroy_secret_version` on all but the newest `keep_versions`. It returns the new version name.
+  - `write` calls `add_secret_version`, then lists versions with `filter="state:ENABLED"`, sorts them by `create_time` (newest first), and calls `destroy_secret_version` on all but the newest `keep_versions`. It returns the new version name. Only `ENABLED` versions count, because with delayed destruction (task 4.3) a destroyed version stays `DISABLED` until its scheduled time.
 
 - [ ] **Step 1: Write the failing tests** with a hand-written `FakeSecretManagerClient` that implements those four methods.
   - `test_read_latest`.
-  - `test_write_keeps_two_versions` (three writes leave two versions not destroyed, and the newest two survive).
+  - `test_write_keeps_two_versions` (three writes leave two `ENABLED` versions, and they're the newest two).
   - `test_write_is_idempotent_about_destroyed_versions`.
+  - `test_write_leaves_disabled_versions_alone`: a version that's already `DISABLED` (scheduled for destruction, or disabled by hand) isn't destroyed again and doesn't count towards `keep_versions`.
   - `test_errors_never_contain_the_value`: the fake raises `GoogleAPICallError("boom")` on add. Assert the secret value string isn't in `str(exc)` or `repr(exc)`, or in any captured log record.
   - `test_ref_validated_before_any_call`.
 - [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/connections -q && make check`.
@@ -575,6 +592,7 @@ Values, from spec section 4.5:
 - `google_kms_crypto_key` `secrets`, `rotation_period = "7776000s"`, `lifecycle { prevent_destroy = true }`.
 - `google_project_service_identity` `secretmanager` (`provider = google-beta`), with `roles/cloudkms.cryptoKeyEncrypterDecrypter` on the key.
 - `local.provider_secrets = ["enable-banking-key", "simplefin-access-url", "schwab-tokens", "trading212-api-key", "apns-key"]` plus `acceptance-probe` when `var.env == "staging"`. Each uses user-managed replication in `var.region` with `customer_managed_encryption { kms_key_name }` and `depends_on` the KMS IAM.
+- The five provider secrets set `version_destroy_ttl = "86400s"`, so a destroyed version can be restored for a day (spec 4.5, Ruling R8). `acceptance-probe` doesn't. Check the attribute first with `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"].resource_schemas["google_secret_manager_secret"].block.attributes | has("version_destroy_ttl")'`. Expected: `true`. If it's `false`, use `google-beta` for those secrets, and if neither has it, record a Ruling and note it under Follow-ups.
 - `jobs-runtime` gets `secretAccessor` and `secretVersionManager` on each. On `acceptance-probe` only, it also gets `secretmanager.viewer`.
 - The acceptance job gets env `SECRET_PROBE_REF = <probe secret id>`.
 
@@ -588,10 +606,10 @@ Values, from spec section 4.5:
 
 - [ ] **Step 1: Write the tests.**
   - `test_probe_secret_round_trip`: write `secrets.token_hex(16)` and read back the same value.
-  - `test_at_most_two_live_versions`: after three writes, `list_secret_versions` with the ENABLED/DISABLED filter returns at most 2.
+  - `test_at_most_two_live_versions`: after three writes, `list_secret_versions` with `filter="state:ENABLED"` returns at most 2.
   - `test_probe_uses_cmek`: `get_secret(name=ref).replication.user_managed.replicas[0].customer_managed_encryption.kms_key_name` ends with `/keyRings/spending/cryptoKeys/secrets`.
   - Skip all of them with a reason when `SECRET_PROBE_REF` is unset (local runs).
-- [ ] **Step 2: Write the verifier's check in the PR.** `gcloud secrets list --project $GCP_STAGING_PROJECT --format='table(name,replication.userManaged.replicas[0].customerManagedEncryption.kmsKeyName)'` shows the five provider secrets with the key, and `gcloud secrets versions list enable-banking-key` is empty.
+- [ ] **Step 2: Write the verifier's check in the PR.** `gcloud secrets list --project $GCP_STAGING_PROJECT --format='table(name,replication.userManaged.replicas[0].customerManagedEncryption.kmsKeyName)'` shows the five provider secrets with the key, `gcloud secrets describe enable-banking-key --format='value(versionDestroyTtl)'` prints `86400s`, and `gcloud secrets versions list enable-banking-key` is empty.
 - [ ] **Step 3: Commit** ("Check secret storage and encryption on staging") and push.
 
 ---
@@ -756,7 +774,7 @@ Values, from spec section 4.7:
 - No `allUsers` binding on `admin`.
 
 - [ ] **Step 1: Write it, then run `fmt`, `validate`, and the staging plan.** Expected: the admin service, the IAP identity and the invoker are added, and the existing services get env updates only.
-- [ ] **Step 2: Handle an IAP failure.** If the staging apply fails on IAP OAuth or brand configuration, return `blocked` with the error and the exact console path (Security → Identity-Aware Proxy → enable for Cloud Run service `admin`).
+- [ ] **Step 2: Handle an IAP failure.** Expect this one. Google's IAP-on-Cloud-Run page says a project with no organisation must enable IAP the first time in the console, because OAuth clients can't be created programmatically (research notes, risk K2). If the staging apply fails on IAP OAuth or brand configuration, return `blocked` with the error and the exact console path (Security → Identity-Aware Proxy → enable for Cloud Run service `admin`). Keep the Terraform as written, so the next deploy adopts the console setting.
 - [ ] **Step 3: Commit** ("Serve the admin from its own IAP-protected Cloud Run service").
 
 ### Task 6.4: Acceptance tests for the admin
@@ -777,6 +795,6 @@ Values, from spec section 4.7:
 - **Spec coverage.**
   - Section 3 fixes 1–7 map to tasks 1.3, 1.4, 1.1/1.2, 1.5, 1.5, 1.4 and 1.6.
   - 4.1 maps to 2.1–2.3; 4.2 to 3.4–3.5; 4.3 to 3.2–3.3; 4.4 to 3.1; 4.5 to 4.1–4.3; 4.6 to 5.1–5.4; 4.7 to 3.1a and 6.1–6.3.
-  - Each section 7 criterion has an AT in x.last or a V check written into the PR. Risks R1–R7 each have a check step (3.0, 5.1 step 1, 6.3, 6.4 step 2).
+  - Each section 7 criterion has an AT in x.last or a V check written into the PR. Risks K1–K7 each have a check step (3.0, 5.1 step 1, 6.3, 6.4 step 2).
 - **Types.** `TraceContext`, `current_trace`, `Stage`, `StageContext`, `StageResult`, `run_stages`, `run_job`, `SecretStore`, `get_secret_store`, `dedupe_hash`, `Leg`, `fetch`/`Response`, `db_connection` and `build_urlpatterns` are used with the same names and signatures everywhere.
 - **Open choices left to the builder:** internal helper names, test fixture layout, and the exact wording of log messages (no contents).

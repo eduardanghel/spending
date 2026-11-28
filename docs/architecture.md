@@ -20,8 +20,10 @@ One Django codebase, one container image, four ways to run it:
 
 `spending/urls.py` builds its URL list from `settings.SERVICE_ROLE`. A route that isn't in
 the list for a role returns Django's 404, so the public `api` service can't serve the
-admin even if someone finds a way to reach it. `SERVICE_ROLE` defaults to `api` (the least
-privileged web role) when unset.
+admin even if someone finds a way to reach it. When `SERVICE_ROLE` is unset it defaults
+to `api`, the least privileged web role. The one exception is `ENVIRONMENT` `local` or
+`ci`, where it defaults to `admin` so a developer can open the admin. Any other value
+stops the process at start-up.
 
 All workloads share one Cloud SQL Postgres 16 instance on a private IP. Services and jobs
 reach it through the Cloud SQL Auth Proxy sidecar with IAM database authentication, so no
@@ -54,9 +56,9 @@ Each app uses the same layout. Create a file only when something goes in it.
 
 | File / package | Holds | May import |
 | --- | --- | --- |
-| `models.py` | Schema and database-level invariants (constraints, `clean()` for single-row rules). No business workflows. | Django, `spending.money` |
+| `models.py` | Schema and database-level invariants (constraints, `clean()` for single-row rules). No business workflows. | Django, `spending.money`, `spending.constraints` |
 | `domain/` | **Pure** domain logic: plain functions and frozen dataclasses. Transfer matching, FX conversion, rule evaluation, trip detection and so on live here. | stdlib, `spending.money`, other `domain/` packages lower in the dependency order. **Never** Django, the ORM, settings or network clients. |
-| `services.py` (or `services/`) | Use cases. Load rows, call `domain/`, write rows, inside `transaction.atomic()`. The only place that writes models outside migrations and admin. | models, `domain/`, adapters |
+| `services.py` (or `services/`) | Use cases. Load rows, call `domain/`, write rows, inside `transaction.atomic()`. The only place that writes models outside migrations, the admin, and the IAP middleware's get-or-create of an admin `User` (section 9). | models, `domain/`, adapters |
 | `selectors.py` | Read queries returned as dataclasses or querysets for the API and admin. Totals are computed here or in `domain/`, never in serializers or views. | models, `domain/` |
 | `api/` | DRF views, serializers and URL patterns for `/api/v1`. Thin: validate input, call a service or selector, serialise the result. | services, selectors |
 | `admin.py` | Django admin registrations. | models, services |
@@ -73,7 +75,10 @@ Money is always an `int` of minor units plus an ISO 4217 code. Never `float`.
 
 - **In the database:** a `BigIntegerField` of minor units (signed, negative means money
   out) next to a `CharField(max_length=3)` currency with the `currency_check()` constraint
-  from `spending/money.py`. GBP columns are named `*_gbp` and hold pence.
+  from `spending/constraints.py`. GBP columns are named `*_gbp` and hold pence.
+- **`spending/money.py` is pure.** It imports only the standard library, because every
+  `domain/` package imports it and domain code never imports Django (section 3). Helpers
+  that build Django objects, such as `currency_check()`, live in `spending/constraints.py`.
 - **In Python:** `spending.money.Money`, a frozen dataclass `Money(minor: int, currency: str)`.
   Its constructor rejects non-`int` amounts (including `bool` and `float`) and codes that
   aren't three upper-case letters. Adding or comparing two `Money` values with different
