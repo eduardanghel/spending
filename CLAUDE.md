@@ -130,7 +130,8 @@ specs and summaries.
      `git rebase --autosquash "$(git merge-base HEAD origin/staging)"`. That keeps the base
      where it is, and `git diff refs/pre-fold HEAD` must then be empty, which proves
      nothing was lost;
-  3. `git push --force-with-lease origin HEAD:<branch>`.
+  3. `git push --force-with-lease origin HEAD:<branch>`. In agent runs the workflow does
+     this push when the run ends, so agents only commit.
 
   Each commit should still make sense and build on its own after the fold.
 

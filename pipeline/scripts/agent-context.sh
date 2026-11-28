@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Prepare the brief for one agent run. Writes .agent/* and GITHUB_OUTPUT keys:
-#   branch, checkout, sha, milestone, mslug, model, max_turns
+#   branch, checkout, sha, milestone, mslug, model, max_turns, and the markers that
+#   agent-report.sh acts on: eddie_gathered, eddie_cutoff, has_eddie_section,
+#   has_correction_section, correction_none, correction_error. The markers are outputs, not
+#   only files, because the agent can rewrite files (and failures.md quotes CI logs).
 # Env: MODE (plan|build|review|fix|arbitrate|rebase|verify), NUMBER, GITHUB_REPOSITORY, GH_TOKEN
 # Runs from a staging checkout with full history (all branches fetched).
 set -euo pipefail
@@ -71,7 +74,7 @@ case "$MODE" in
       if correction_md "$NUMBER" > .agent/correction.md; then
         [ -s .agent/correction.md ] || rm -f .agent/correction.md
       else
-        rm -f .agent/correction.md; touch .agent/correction-error
+        rm -f .agent/correction.md; touch .agent/correction-error; out correction_error true
         echo "::warning::couldn't gather Eddie's correction; the correction label stays on" >&2
       fi
     fi
@@ -103,7 +106,7 @@ case "$MODE" in
       gathered_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       # A review stamps this time on its comment, so the orchestrator can tell, just before
       # merging, whether anything from Eddie landed after this run read his feedback.
-      echo "$gathered_at" > .agent/eddie-gathered
+      echo "$gathered_at" > .agent/eddie-gathered; out eddie_gathered "$gathered_at"
       "$(protected owner-feedback.sh)" "$NUMBER" "$issue" > .agent/eddie.json
       # The marker carries the time its brief was gathered. A bare marker (older runs) falls
       # back to when the comment was posted.
@@ -182,13 +185,18 @@ case "$MODE" in
       if [ -n "$(eddie_md '$t == "" or .at > $t')" ]; then
         { echo "## Eddie's feedback (do all of it; not up for dispute)"; echo; eddie_md '$t == "" or .at > $t'; } >> .agent/failures.md
         echo "$gathered_at" > .agent/eddie-cutoff
+        out has_eddie_section true; out eddie_cutoff "$gathered_at"
       fi
       if jq -e '[.labels[].name] | index("correction") != null' .agent/pr.json >/dev/null; then
         # Nothing merged after it was held: agent-report.sh still clears the label, or the
         # orchestrator would dispatch this round again and again. If gh failed, neither file
         # is left, so the label stays and the round is retried with the correction.
         if correction_md "$NUMBER" > .agent/correction.md; then
-          if [ -s .agent/correction.md ]; then cat .agent/correction.md >> .agent/failures.md; else rm -f .agent/correction.md; touch .agent/correction-none; fi
+          if [ -s .agent/correction.md ]; then
+            cat .agent/correction.md >> .agent/failures.md; out has_correction_section true
+          else
+            rm -f .agent/correction.md; touch .agent/correction-none; out correction_none true
+          fi
         else
           rm -f .agent/correction.md
           echo "::warning::couldn't gather Eddie's correction; the correction label stays on for a retry" >&2

@@ -13,7 +13,7 @@ the fix is a `git commit --fixup=<sha of the commit that introduced it>`, never 
 or rebase**: the skill's review scripts diff from earlier SHAs and refuse rewritten
 ranges. After the final review passes, fold everything once (CLAUDE.md, "No fixup
 commits", step 2, including the empty-diff check). Then run `make check`, and read
-`git log --stat origin/staging..HEAD` as a reviewer would before the final push. Each commit
+`git log --stat origin/staging..HEAD` as a reviewer would before you finish. Each commit
 should be one coherent step, and no commit should correct an earlier one.
 
 If the issue is a bug (label `bug`, for example a failed staging deploy or failed acceptance
@@ -22,7 +22,7 @@ failing regression test, fix it, and verify it.
 
 Sometimes there's nothing to fix: a verification failed only because something hadn't
 happened yet, or a deploy failed for a reason outside the code that has since gone away.
-Prove that with evidence from staging, don't push a branch, and return `no_change` with the
+Prove that with evidence from staging, don't commit anything, and return `no_change` with the
 evidence as the summary. The issue goes back to verification (after a fresh staging deploy,
 for a failed deploy). Never use it to skip a fix you found hard.
 

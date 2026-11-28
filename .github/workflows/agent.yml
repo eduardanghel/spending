@@ -12,6 +12,21 @@ run-name: "Agent ${{ inputs.mode }} #${{ inputs.number }}"
 # Scripts and prompts live in pipeline/ (agents fix them through PRs). Only the workflow YAML
 # and the scripts that guard the security model, in .github/workflows/scripts/, are human-only.
 # Interactive @claude mentions are in claude-mention.yml.
+#
+# The agent runs with read-only credentials, because branch protection on staging only
+# asks for a PR: a write token could open and merge one with no review.
+#   brief:     gathers the agent's brief with a read-only token, where no agent runs. Its
+#              outputs are the only source publish trusts for the branch, the lease and
+#              the markers agent-report.sh acts on.
+#   gcp:       mints a short-lived token for the read-only staging account. It's the only
+#              job with id-token: write; an OIDC token in the agent's job could be swapped
+#              for the staging deployer or a Claude GitHub App token.
+#   work:      the agent, with read-only GitHub access. It commits but can't push; its
+#              branch is bundled into an artifact when it ends, timeout included.
+#   publish:   trusted steps from staging, with write access: push the bundled branch
+#              (claude/issue-<n> only, leased against its head when the brief was taken), then
+#              act on the result with agent-report.sh.
+#   hand-back: hands control back to the orchestrator, however the rest went.
 on:
   workflow_dispatch:
     inputs:
@@ -23,13 +38,7 @@ on:
         description: Issue number (plan/build/verify) or PR number (review/fix/arbitrate/rebase)
         required: true
 
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
-  statuses: write
-  actions: write   # dispatch CI on the agent's branch
-  id-token: write
+permissions: {}   # each job asks for what it needs
 
 concurrency:
   group: agent-${{ inputs.number }}
@@ -39,9 +48,137 @@ env:
   OWNER: eduardanghel
 
 jobs:
+  # Everything in the agent's own job can be rewritten by the agent, artifacts included:
+  # node actions there hold the runtime token. So the brief is gathered here, and publish
+  # reads its markers from this job's outputs. work gets the files only as Claude's input.
+  brief:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      actions: read
+      statuses: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MODE: ${{ inputs.mode }}
+      NUMBER: ${{ inputs.number }}
+    outputs:
+      branch: ${{ steps.ctx.outputs.branch }}
+      checkout: ${{ steps.ctx.outputs.checkout }}
+      sha: ${{ steps.ctx.outputs.sha }}
+      milestone: ${{ steps.ctx.outputs.milestone }}
+      mslug: ${{ steps.ctx.outputs.mslug }}
+      model: ${{ steps.ctx.outputs.model }}
+      max_turns: ${{ steps.ctx.outputs.max_turns }}
+      eddie_gathered: ${{ steps.ctx.outputs.eddie_gathered }}
+      eddie_cutoff: ${{ steps.ctx.outputs.eddie_cutoff }}
+      has_eddie_section: ${{ steps.ctx.outputs.has_eddie_section }}
+      has_correction_section: ${{ steps.ctx.outputs.has_correction_section }}
+      correction_none: ${{ steps.ctx.outputs.correction_none }}
+      correction_error: ${{ steps.ctx.outputs.correction_error }}
+      base: ${{ steps.base.outputs.base }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: staging
+          fetch-depth: 0
+      - name: Control files from staging
+        run: |
+          # The protected scripts go into the same scripts/ dir, so scripts find each other by "$HERE".
+          # They're copied last, so a pipeline/ script with the same name can't replace one.
+          mkdir -p "$RUNNER_TEMP/ctl/scripts"
+          cp -R pipeline/scripts/. "$RUNNER_TEMP/ctl/scripts/"
+          for f in .github/workflows/scripts/*; do
+            if [ -e "pipeline/scripts/${f##*/}" ]; then
+              echo "::warning::pipeline/scripts/${f##*/} has the name of a protected script; the protected one is used"
+            fi
+          done
+          cp -R .github/workflows/scripts/. "$RUNNER_TEMP/ctl/scripts/"
+      - name: Brief
+        id: ctx
+        run: '"$RUNNER_TEMP/ctl/scripts/agent-context.sh"'
+      # publish pushes with a lease against this, so it never overwrites a push made during
+      # the run. Empty means the branch doesn't exist yet.
+      - name: Branch head
+        id: base
+        env:
+          BRANCH: ${{ steps.ctx.outputs.branch }}
+          SHA: ${{ steps.ctx.outputs.sha }}
+        run: |
+          base=""
+          if [ "$BRANCH" != staging ]; then
+            base=$(git ls-remote --exit-code origin "refs/heads/$BRANCH" | cut -f1) || base=""
+          fi
+          # In PR modes the brief describes SHA. If the branch is somewhere else now, the
+          # brief is stale and the lease would be against a head the agent never saw.
+          case "$MODE" in
+            review|fix|arbitrate|rebase)
+              if [ "$base" != "$SHA" ]; then
+                echo "::error::the PR moved while the brief was gathered ($SHA, now ${base:-gone}); a fresh run picks it up"; exit 1
+              fi ;;
+          esac
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: agent-brief-${{ github.run_attempt }}
+          path: .agent
+          retention-days: 7
+          include-hidden-files: true
+
+  # An access token for the read-only staging account, handed to work as an artifact.
+  # Job outputs drop values that are masked as secrets, and the token is masked. It lasts an
+  # hour, the most GCP allows without an org policy, and hand-back deletes the artifact.
+  gcp:
+    if: vars.GCP_STAGING_PROJECT != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - uses: google-github-actions/auth@v3
+        id: auth
+        continue-on-error: true   # agents can work without GCP; it shouldn't fail the run
+        with:
+          workload_identity_provider: ${{ vars.GCP_STAGING_WIF }}
+          service_account: ${{ vars.GCP_STAGING_READER }}
+          token_format: access_token
+          access_token_lifetime: 3600s
+          create_credentials_file: false
+      - name: Token file
+        if: steps.auth.outcome == 'success'
+        env:
+          TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/gcp"
+          printf '%s' "$TOKEN" > "$RUNNER_TEMP/gcp/token"
+          # Minted just now with a 3600s lifetime; the agent is told when it runs out.
+          date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ > "$RUNNER_TEMP/gcp/expires"
+      - uses: actions/upload-artifact@v5
+        if: steps.auth.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: gcp-token-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gcp
+          retention-days: 1
+
   work:
+    needs: [brief, gcp]
+    if: ${{ !cancelled() && needs.brief.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ fromJSON(inputs.mode == 'build' && '300' || inputs.mode == 'plan' && '180' || inputs.mode == 'fix' && '150' || '60') }}
+    # Read-only. No id-token: an OIDC token could be exchanged for the staging deployer
+    # (it trusts any run on refs/heads/staging) or for a Claude GitHub App token.
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      actions: read
+      statuses: read
+    outputs:
+      outcome: ${{ steps.claude.outcome }}
     services:
       postgres:
         image: postgres:16
@@ -63,31 +200,23 @@ jobs:
         with:
           ref: staging
           fetch-depth: 0
-      - name: Control files from staging
+      - name: Prompts from staging
         run: |
-          # Scripts and prompts always come from staging, never from the agent's branch.
-          # The protected scripts go into the same scripts/ dir, so scripts find each other by "$HERE".
-          # They're copied last, so a pipeline/ script with the same name can't replace one.
-          mkdir -p "$RUNNER_TEMP/ctl/scripts" "$RUNNER_TEMP/ctl/prompts"
-          cp -R pipeline/scripts/. "$RUNNER_TEMP/ctl/scripts/"
-          for f in .github/workflows/scripts/*; do
-            if [ -e "pipeline/scripts/${f##*/}" ]; then
-              echo "::warning::pipeline/scripts/${f##*/} has the name of a protected script; the protected one is used"
-            fi
-          done
-          cp -R .github/workflows/scripts/. "$RUNNER_TEMP/ctl/scripts/"
+          # Prompts always come from staging, never from the agent's branch.
+          mkdir -p "$RUNNER_TEMP/ctl/prompts"
           cp -R pipeline/prompts/. "$RUNNER_TEMP/ctl/prompts/"
-      - name: Brief
-        id: ctx
-        run: |
-          "$RUNNER_TEMP/ctl/scripts/agent-context.sh"
-          mv .agent "$RUNNER_TEMP/agent"
+      - uses: actions/download-artifact@v5
+        with:
+          name: agent-brief-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/agent
       - name: Branch, hooks, brief files
         env:
-          BRANCH: ${{ steps.ctx.outputs.branch }}
-          CHECKOUT: ${{ steps.ctx.outputs.checkout }}
+          BRANCH: ${{ needs.brief.outputs.branch }}
+          CHECKOUT: ${{ needs.brief.outputs.checkout }}
+          BASE: ${{ needs.brief.outputs.base }}
         run: |
-          if [ "$CHECKOUT" != staging ]; then git checkout -B "$CHECKOUT" "origin/$CHECKOUT"; fi
+          # Start from the head the lease is taken against.
+          if [ "$CHECKOUT" != staging ]; then git checkout -B "$CHECKOUT" "${BASE:-origin/$CHECKOUT}"; fi
           if [ "$CHECKOUT" = staging ] && [ "$BRANCH" != staging ]; then git checkout -b "$BRANCH"; fi
           mv "$RUNNER_TEMP/agent" .agent
           git config core.hooksPath .githooks
@@ -95,10 +224,10 @@ jobs:
       - name: Compose prompt
         id: prompt
         env:
-          BRANCH: ${{ steps.ctx.outputs.branch }}
-          SHA: ${{ steps.ctx.outputs.sha }}
-          MILESTONE: ${{ steps.ctx.outputs.milestone }}
-          MSLUG: ${{ steps.ctx.outputs.mslug }}
+          BRANCH: ${{ needs.brief.outputs.branch }}
+          SHA: ${{ needs.brief.outputs.sha }}
+          MILESTONE: ${{ needs.brief.outputs.milestone }}
+          MSLUG: ${{ needs.brief.outputs.mslug }}
         run: |
           P="$RUNNER_TEMP/ctl/prompts"
           kind="Review this as a **code change**: correctness, spec compliance, tests, domain invariants, docs/architecture.md, and commit and PR quality against CLAUDE.md \"Writing\"."
@@ -110,43 +239,68 @@ jobs:
           text=${text//"{{REVIEW_KIND}}"/$kind}
           { echo 'text<<__PROMPT__'; echo "$text"; echo '__PROMPT__'; } >> "$GITHUB_OUTPUT"
 
+      # Caches are restored but never saved here. This run's ref is staging, so a cache it
+      # saved would be restored by staging deploys, after the agent could have tampered with it.
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
           cache-python: true
+          save-cache: false
       - run: uv sync --frozen
       - uses: hashicorp/setup-terraform@v4
         with:
           terraform_wrapper: false
-      - uses: actions/cache@v5
+      - uses: actions/cache/restore@v5
         with:
           path: ~/.terraform.d/plugin-cache
           key: tf-plugins-${{ hashFiles('infra/**/.terraform.lock.hcl') }}
       - run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
 
       # Read-only staging access: terraform plan, logs, Error Reporting. Never prod.
-      - uses: google-github-actions/auth@v3
-        if: vars.GCP_STAGING_PROJECT != ''
+      # gcloud reads the token file, terraform (provider and gcs backend) the env var.
+      - uses: actions/download-artifact@v5
+        if: needs.gcp.result == 'success'
         continue-on-error: true
         with:
-          workload_identity_provider: ${{ vars.GCP_STAGING_WIF }}
-          service_account: ${{ vars.GCP_STAGING_READER }}
-          create_credentials_file: true
+          name: gcp-token-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gcp
+      - name: GCP token
+        env:
+          PROJECT: ${{ vars.GCP_STAGING_PROJECT }}
+        run: |
+          f="$RUNNER_TEMP/gcp/token"
+          if [ ! -s "$f" ]; then
+            echo "::warning::no GCP token; this run has no staging access"
+            echo "GCP_TOKEN_EXPIRES=never: this run has no staging access" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "::add-mask::$(cat "$f")"
+          {
+            echo "CLOUDSDK_AUTH_ACCESS_TOKEN_FILE=$f"
+            echo "CLOUDSDK_CORE_PROJECT=$PROJECT"
+            echo "GOOGLE_OAUTH_ACCESS_TOKEN=$(cat "$f")"
+            echo "GCP_TOKEN_EXPIRES=$(cat "$RUNNER_TEMP/gcp/expires")"
+          } >> "$GITHUB_ENV"
       - uses: google-github-actions/setup-gcloud@v3
         if: vars.GCP_STAGING_PROJECT != ''
 
       - uses: anthropics/claude-code-action@v1
         id: claude
+        # Under the job's limit, so the bundle step still runs after a timeout.
+        timeout-minutes: ${{ fromJSON(inputs.mode == 'build' && '285' || inputs.mode == 'plan' && '165' || inputs.mode == 'fix' && '135' || '45') }}
         env:
           # Headless runs end when the main agent's turn ends. Background subagents
           # would be cut off mid-task, so every subagent runs in the foreground.
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
-          CLAUDE_BRANCH: ${{ steps.ctx.outputs.branch }}
+          CLAUDE_BRANCH: ${{ needs.brief.outputs.branch }}
           GCP_STAGING_PROJECT: ${{ vars.GCP_STAGING_PROJECT }}
           GCP_STAGING_STATE_BUCKET: ${{ vars.GCP_STAGING_STATE_BUCKET }}
           STAGING_API_URL: https://api-vlrumuabwq-nw.a.run.app
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # The job's read-only token. Without it the action swaps an OIDC token for a
+          # Claude GitHub App token, which can write.
+          github_token: ${{ github.token }}
           allowed_bots: github-actions   # the orchestrator dispatches with GITHUB_TOKEN
           plugin_marketplaces: https://github.com/anthropics/claude-plugins-official.git
           plugins: superpowers@claude-plugins-official
@@ -154,41 +308,190 @@ jobs:
             actions: read
           prompt: ${{ steps.prompt.outputs.text }}
           claude_args: >-
-            --model ${{ steps.ctx.outputs.model }}
-            --max-turns ${{ steps.ctx.outputs.max_turns }}
+            --model ${{ needs.brief.outputs.model }}
+            --max-turns ${{ needs.brief.outputs.max_turns }}
             --allowedTools "Bash,Read,Edit,Write,MultiEdit,Glob,Grep,WebFetch,WebSearch,TodoWrite,Task,Agent,Skill"
             --json-schema '{"type":"object","required":["status","summary"],"properties":{"status":{"description":"Only the statuses your mode prompt names. wait is verify-only; no_change is build-only, for bugs","enum":["done","incomplete","blocked","needs_approval","approve","changes","pass","fail","wait","no_change","merge","fix"]},"title":{"type":"string","description":"PR title (plan/build): imperative, under 70 chars, human-sounding"},"summary":{"type":"string","description":"Markdown for a human reader: PR description, review, fix report or verification report, as the mode asks"},"why":{"type":"string","description":"plan/build: 2-3 sentences on why this PR exists, used as the merge commit body"},"retry_after":{"type":"string","description":"verify wait: earliest UTC time (ISO 8601) the remaining criteria can be checked"},"question":{"type":"string","description":"needs_approval/blocked: a self-contained question or request for Eddie, with options and your recommendation"},"followups":{"type":"array","description":"arbitrate: issues to file for parked findings","items":{"type":"object","required":["title","body"],"properties":{"title":{"type":"string"},"body":{"type":"string"}}}}}}'
 
-      # The transcript, for diagnosing odd runs. Private to the repo, kept 7 days.
+      # Everything publish needs, as files: the result can be too big for a job output.
+      # The branch is bundled only if the agent left commits on it beyond staging. The
+      # transcript (execution.json) stays here 7 days for diagnosing odd runs.
+      - name: Bundle the agent's work
+        if: always()
+        timeout-minutes: 5
+        env:
+          BRANCH: ${{ needs.brief.outputs.branch }}
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          printf '%s' "$RESULT" > "$out/result.json"
+          if [ -n "$EXECUTION_FILE" ] && [ -f "$EXECUTION_FILE" ]; then cp "$EXECUTION_FILE" "$out/execution.json"; fi
+          case "$MODE" in
+            plan|build|fix|rebase)
+              if git rev-parse -q --verify "refs/heads/$BRANCH^{commit}" >/dev/null &&
+                 [ -n "$(git rev-list -n 1 "refs/heads/$BRANCH" --not origin/staging)" ]; then
+                git bundle create "$out/branch.bundle" "refs/heads/$BRANCH" --not origin/staging
+              fi ;;
+          esac
       - uses: actions/upload-artifact@v5
-        if: always() && steps.claude.outputs.execution_file != ''
+        if: always()
         with:
-          name: transcript-${{ inputs.mode }}-${{ inputs.number }}-${{ github.run_attempt }}
-          path: ${{ steps.claude.outputs.execution_file }}
+          name: agent-out-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/out
           retention-days: 7
-          if-no-files-found: ignore
+
+  # Trusted steps only: the workspace is a fresh staging checkout, the scripts come from
+  # it, and the agent's branch is fetched from the bundle but never checked out or run.
+  # Everything from work's artifact is the agent's claim; anything trusted comes from brief.
+  publish:
+    needs: [brief, work]
+    if: always() && needs.brief.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      statuses: write
+      actions: write   # dispatch CI on the agent's branch
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MODE: ${{ inputs.mode }}
+      NUMBER: ${{ inputs.number }}
+      BRANCH: ${{ needs.brief.outputs.branch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: staging
+          fetch-depth: 0
+      - name: Control files from staging
+        run: |
+          # As in brief: pipeline/ scripts, then the protected ones over them.
+          mkdir -p "$RUNNER_TEMP/ctl/scripts"
+          cp -R pipeline/scripts/. "$RUNNER_TEMP/ctl/scripts/"
+          cp -R .github/workflows/scripts/. "$RUNNER_TEMP/ctl/scripts/"
+      - uses: actions/download-artifact@v5
+        continue-on-error: true   # work may have died before uploading it
+        with:
+          name: agent-out-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/out
+
+      - name: Push the agent's branch
+        id: push
+        env:
+          BASE: ${{ needs.brief.outputs.base }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          bundle="$RUNNER_TEMP/out/branch.bundle"
+          R="$GITHUB_REPOSITORY"
+          case "$MODE" in
+            plan|build|fix|rebase) ;;
+            *) echo "A $MODE run changes no branch, so there's nothing to push."; exit 0 ;;
+          esac
+          if [ ! -f "$bundle" ]; then
+            # A PR branch always has commits beyond staging, so a fix or rebase run with no
+            # bundle means the bundle step failed. Treating it as "no change" would read as a dispute.
+            if [ "$MODE" = fix ] || [ "$MODE" = rebase ]; then echo "::error::no bundle of $BRANCH from work"; exit 1; fi
+            echo "No commits on $BRANCH beyond staging, so there's nothing to push."; exit 0
+          fi
+          # Only ever the agent's own branch, and only the one this run was for.
+          if [[ ! "$BRANCH" =~ ^claude/issue-[0-9]+$ ]]; then
+            echo "::error::refusing to push '$BRANCH': agent runs only push claude/issue-<n>"; exit 1
+          fi
+          case "$MODE" in
+            plan|build) want="claude/issue-$NUMBER" ;;
+            *)
+              pr=$(gh pr view "$NUMBER" -R "$R" --json headRefName,isCrossRepository)
+              if [ "$(jq -r .isCrossRepository <<<"$pr")" != false ]; then
+                echo "::error::refusing to push: PR #$NUMBER comes from a fork"; exit 1
+              fi
+              want=$(jq -r .headRefName <<<"$pr") ;;
+          esac
+          if [ "$BRANCH" != "$want" ]; then
+            echo "::error::refusing to push '$BRANCH': this $MODE run is for '$want'"; exit 1
+          fi
+          git bundle verify -q "$bundle"
+          git fetch -q --no-tags "$bundle" "refs/heads/${BRANCH}:refs/agent/head"
+          head=$(git rev-parse refs/agent/head)
+          if [ "$head" = "$BASE" ]; then echo "$BRANCH is unchanged, so there's nothing to push."; exit 0; fi
+          # The workflow token can't push workflow files, and a run that keeps trying would be
+          # retried up to the cap. Compared with staging, so a rebase onto staging's own
+          # workflow changes doesn't count.
+          wf=$(git diff --name-only "$(git merge-base origin/staging refs/agent/head)" refs/agent/head -- .github/workflows)
+          if [ -n "$wf" ]; then
+            files=$(tr '\n' ' ' <<<"$wf")
+            body="This $MODE run changed workflow files, which agents can't push, so its branch wasn't pushed: $files"
+            body+=$'\n\n'"Changes under \`.github/workflows/\` go to Eddie: return \`needs_approval\` with the exact diff, and leave those files out of the branch."
+            gh issue comment "$NUMBER" -R "$R" --body "$body" >/dev/null || true
+            echo "::error::$BRANCH changes workflow files ($files), so it wasn't pushed"; exit 1
+          fi
+          # Forced, because a fold or rebase rewrites the branch. The lease refuses it if
+          # anyone else pushed to the branch since the brief was taken.
+          if ! err=$(git push --force-with-lease="refs/heads/${BRANCH}:${BASE}" origin "${head}:refs/heads/${BRANCH}" 2>&1); then
+            echo "$err" >&2
+            # GitHub can refuse the token a push whose new tip carries workflow changes, even
+            # ones that came from staging in a rebase. Retrying can't fix that, so park it.
+            if grep -q 'refusing to allow' <<<"$err" && grep -qi workflow <<<"$err"; then
+              marker="<!-- agent-push-refused: $head -->"
+              seen=$(gh api "repos/$R/issues/$NUMBER/comments" --paginate --jq '.[].body') || seen=""
+              if ! grep -qF "$marker" <<<"$seen"; then
+                body="This branch can't be pushed by the workflow token because it now carries workflow-file changes from staging."
+                body+=" It needs a push by hand. Download the \`agent-out-$ATTEMPT\` artifact of run $RUN_URL, which holds the rebased head $head as \`branch.bundle\` for 7 days, then run"
+                body+=" \`git fetch origin && git fetch branch.bundle $BRANCH && git push --force-with-lease origin $head:$BRANCH\`."
+                body+=$'\n\n'"$marker"
+                gh issue comment "$NUMBER" -R "$R" --body "$body" >/dev/null || true
+              fi
+              gh issue edit "$NUMBER" -R "$R" --add-label needs-human >/dev/null || true
+            fi
+            exit 1
+          fi
 
       - name: Report
-        if: always() && steps.ctx.outcome == 'success'
+        if: always()
         env:
-          BRANCH: ${{ steps.ctx.outputs.branch }}
-          SHA: ${{ steps.ctx.outputs.sha }}
-          RESULT: ${{ steps.claude.outputs.structured_output }}
-          OUTCOME: ${{ steps.claude.outcome }}
-          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          SHA: ${{ needs.brief.outputs.sha }}
+          OUTCOME: ${{ needs.work.outputs.outcome }}
+          PUSH: ${{ steps.push.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: '"$RUNNER_TEMP/ctl/scripts/agent-report.sh"'
+          EDDIE_GATHERED: ${{ needs.brief.outputs.eddie_gathered }}
+          EDDIE_CUTOFF: ${{ needs.brief.outputs.eddie_cutoff }}
+          HAS_EDDIE_SECTION: ${{ needs.brief.outputs.has_eddie_section }}
+          HAS_CORRECTION_SECTION: ${{ needs.brief.outputs.has_correction_section }}
+          CORRECTION_NONE: ${{ needs.brief.outputs.correction_none }}
+          CORRECTION_ERROR: ${{ needs.brief.outputs.correction_error }}
+        run: |
+          export RESULT_FILE="$RUNNER_TEMP/out/result.json" EXECUTION_FILE="$RUNNER_TEMP/out/execution.json"
+          if [ "$PUSH" != success ]; then
+            # The branch doesn't hold the agent's work, so nothing from the run is acted on,
+            # not even a usage limit. The bundle stays in this run's agent-out artifact for 7 days.
+            export RESULT_FILE="" EXECUTION_FILE="" OUTCOME="branch push failed"
+          fi
+          "$RUNNER_TEMP/ctl/scripts/agent-report.sh"
 
   # Runs dispatched with the workflow token don't fire workflow_run reliably, so hand
   # control back explicitly, however the work job went (a separate job, so this runs
   # even if that job never got to its steps). The orchestrator waits for this run to
   # finish before it looks at the state.
   hand-back:
-    needs: work
+    needs: [brief, gcp, work, publish]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: write
     steps:
+      - name: Delete the GCP token artifact
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+                        --jq '.artifacts[] | select(.name | startswith("gcp-token-")) | .id'); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done
       - run: gh workflow run orchestrator.yml -R "$GITHUB_REPOSITORY" --ref staging -f finished_run="$GITHUB_RUN_ID"
         env:
           GH_TOKEN: ${{ github.token }}

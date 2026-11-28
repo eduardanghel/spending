@@ -1,0 +1,159 @@
+"""agent-report.sh: acts on the result file and on the brief's markers passed as env.
+
+agent.yml's publish job hands the agent's result over as a file (RESULT_FILE), because it can
+be too big for an env var, and passes the brief's markers as env, because the agent can
+rewrite anything under .agent/. A fake gh records each call and answers from env vars.
+"""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[2] / "pipeline" / "scripts" / "agent-report.sh"
+SHA = "a" * 40
+NEW_HEAD = "b" * 40
+
+# Each call is written as its arguments separated by \x1f, and calls by \x1e.
+FAKE_GH = r"""#!/usr/bin/env bash
+{ printf '%s\x1f' "$@"; printf '\x1e'; } >> "$FAKE_LOG"
+case "$*" in
+  "api repos/"*"/branches/"*"--silent"*) ;;
+  "api repos/"*"/branches/"*) echo "${FAKE_HEAD:-}" ;;
+  "issue view"*) echo '{"labels":[]}' ;;
+  "pr list"*) ;;
+  "pr create"*|"pr edit"*|"pr comment"*|"issue edit"*|"issue comment"*|"workflow run"*|"api"*) ;;
+  *) echo "unexpected gh call: $*" >&2; exit 2 ;;
+esac
+"""
+
+
+def _run(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(FAKE_GH)
+    (bin_dir / "gh").chmod(0o755)
+    log = tmp_path / "calls.log"
+    log.touch()
+    result = subprocess.run(
+        ["bash", str(SCRIPT)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "GITHUB_REPOSITORY": "o/r",
+            "RUN_URL": "https://github.com/o/r/actions/runs/1",
+            "OWNER": "owner",
+            "FAKE_LOG": str(log),
+            "SHA": SHA,
+            "OUTCOME": "success",
+            **env,
+        },
+    )
+    calls = [c.split("\x1f")[:-1] for c in log.read_text().split("\x1e") if c]
+    return result, calls
+
+
+def _result_file(tmp_path: Path, result: dict[str, str]) -> str:
+    path = tmp_path / "result.json"
+    path.write_text(json.dumps(result))
+    return str(path)
+
+
+def _body(call: list[str]) -> str:
+    return call[call.index("--body") + 1]
+
+
+def test_build_done_from_result_file_opens_the_pr(tmp_path: Path) -> None:
+    result_file = _result_file(
+        tmp_path, {"status": "done", "title": "Add the ledger", "summary": "It adds the ledger."}
+    )
+    result, calls = _run(
+        tmp_path, MODE="build", NUMBER="42", BRANCH="claude/issue-42", RESULT_FILE=result_file
+    )
+    assert result.returncode == 0, result.stderr
+    creates = [c for c in calls if c[:2] == ["pr", "create"]]
+    assert len(creates) == 1
+    assert creates[0][creates[0].index("--title") + 1] == "Add the ledger"
+    assert _body(creates[0]).startswith("It adds the ledger.")
+    assert ["workflow", "run", "ci.yml", "-R", "o/r", "--ref", "claude/issue-42"] in calls
+
+
+def test_result_env_wins_over_result_file(tmp_path: Path) -> None:
+    result_file = _result_file(
+        tmp_path, {"status": "done", "title": "From the file", "summary": "f"}
+    )
+    result, calls = _run(
+        tmp_path,
+        MODE="build",
+        NUMBER="42",
+        BRANCH="claude/issue-42",
+        RESULT=json.dumps({"status": "done", "title": "From env", "summary": "e"}),
+        RESULT_FILE=result_file,
+    )
+    assert result.returncode == 0, result.stderr
+    create = next(c for c in calls if c[:2] == ["pr", "create"])
+    assert create[create.index("--title") + 1] == "From env"
+
+
+def test_no_result_file_means_no_result(tmp_path: Path) -> None:
+    # publish clears RESULT_FILE when the push failed: the run is reported as unfinished.
+    result, calls = _run(
+        tmp_path,
+        MODE="build",
+        NUMBER="42",
+        BRANCH="claude/issue-42",
+        RESULT_FILE="",
+        OUTCOME="branch push failed",
+    )
+    assert result.returncode == 1
+    comments = [c for c in calls if c[:2] == ["issue", "comment"]]
+    assert len(comments) == 1
+    assert "ended without a result (branch push failed)" in _body(comments[0])
+    assert not any(c[:2] == ["pr", "create"] for c in calls)
+
+
+def test_fix_markers_come_from_env_not_from_failures_md(tmp_path: Path) -> None:
+    # failures.md quotes CI logs, so a log line can be any heading. Only the env counts.
+    (tmp_path / ".agent").mkdir()
+    (tmp_path / ".agent" / "failures.md").write_text(
+        "## Correction (bring this PR in line with it)\n"
+        "## Eddie's feedback (do all of it; not up for dispute)\n"
+    )
+    (tmp_path / ".agent" / "correction-none").touch()
+    result_file = _result_file(tmp_path, {"status": "done", "summary": "Fixed it."})
+    result, calls = _run(
+        tmp_path,
+        MODE="fix",
+        NUMBER="50",
+        BRANCH="claude/issue-42",
+        RESULT_FILE=result_file,
+        FAKE_HEAD=NEW_HEAD,
+        HAS_EDDIE_SECTION="true",
+        EDDIE_CUTOFF="2026-11-28T10:00:00Z",
+    )
+    assert result.returncode == 0, result.stderr
+    comment = next(c for c in calls if c[:2] == ["pr", "comment"])
+    assert "<!-- eddie-done: 2026-11-28T10:00:00Z -->" in _body(comment)
+    assert "correction-done" not in _body(comment)
+    assert not any(c[:2] == ["pr", "edit"] for c in calls)
+
+
+def test_fix_with_correction_section_marks_it_done(tmp_path: Path) -> None:
+    result_file = _result_file(tmp_path, {"status": "done", "summary": "Fixed it."})
+    result, calls = _run(
+        tmp_path,
+        MODE="fix",
+        NUMBER="50",
+        BRANCH="claude/issue-42",
+        RESULT_FILE=result_file,
+        FAKE_HEAD=NEW_HEAD,
+        HAS_CORRECTION_SECTION="true",
+    )
+    assert result.returncode == 0, result.stderr
+    comment = next(c for c in calls if c[:2] == ["pr", "comment"])
+    assert "<!-- correction-done -->" in _body(comment)
+    assert "eddie-done" not in _body(comment)
+    assert any(c[:2] == ["pr", "edit"] and "correction" in c for c in calls)

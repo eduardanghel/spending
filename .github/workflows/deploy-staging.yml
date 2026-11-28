@@ -40,8 +40,8 @@ jobs:
           push: true
           tags: ${{ steps.img.outputs.image }}
           build-args: APP_VERSION=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # No GitHub Actions cache: agent runs share staging's cache scope and could
+          # plant layers in it. This job pushes the image staging and prod deploy.
 
   deploy:
     needs: build

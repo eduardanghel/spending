@@ -49,5 +49,5 @@ You own this milestone's design. Produce three committed artefacts on `{{BRANCH}
      chunk or in your summary. Add a top-level key:
      `"trackers": [{"issue": 70, "triage": [{"item": "...", "decision": "promoted", "where": "M2-3", "reason": "..."}]}]`
 
-Commit the three artefacts, plus any spec amendments, and push. Return `done` with a PR title
+Commit the three artefacts, plus any spec amendments. Return `done` with a PR title
 like "Plan {{MSLUG}}". The summary should list the chunks, spec amendments, retired issues and all Rulings.

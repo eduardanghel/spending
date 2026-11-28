@@ -13,10 +13,10 @@ changing what a commit does, say so in your summary.
    Keep each commit's message unless the resolution changes what the commit does.
 3. Check nothing of the branch's own work was lost: `git range-diff origin/staging refs/pre-rebase HEAD`
    should show only conflict resolutions.
-4. Run `make check`, then `git push --force-with-lease origin HEAD:{{BRANCH}}`. If the
-   rebase is clean but `make check` fails because staging changed underneath the branch, push
-   the rebased branch anyway and list the failures in your summary. CI fails, and a fix run
-   picks them up. That's the fix run's job, not yours.
+4. Run `make check`. The workflow force-pushes the rebased branch after you finish, so
+   leave `{{BRANCH}}` pointing at it, not mid-rebase. If the rebase is clean but `make check`
+   fails because staging changed underneath the branch, finish anyway and list the failures
+   in your summary. CI fails, and a fix run picks them up. That's the fix run's job, not yours.
 
 Return `done` with a summary that lists each conflict, what staging changed, and how you
 resolved it. If the two sides can't both be kept, return `needs_approval` with the
