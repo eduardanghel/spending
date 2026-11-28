@@ -707,15 +707,15 @@ Values, from spec section 4.6:
 **Files:**
 - Create: `tests/acceptance/test_jobs.py`
 
-- [ ] **Step 1: Write the tests.** Each one deletes the `JobRun`s it created (`trigger="acceptance"`) in a `finally`.
+- [x] **Step 1: Write the tests.** Each one deletes the `JobRun`s it created (`trigger="acceptance"`) in a `finally`.
   - `test_sync_command_runs_ok`: `call_command("sync", "--trigger", "acceptance")`, then the newest acceptance `JobRun` is `ok`.
   - `test_daily_command_runs_ok`.
   - `test_unknown_stage_exits_2`.
   - `test_scheduled_sync_is_recent_once_started`: if any `JobRun(name="sync", trigger="scheduler")` exists, the newest `started_at` is within 7 hours.
-- [ ] **Step 2: Write the verifier's checks in the PR.**
+- [x] **Step 2: Write the verifier's checks in the PR.**
   - `gcloud scheduler jobs describe sync --location europe-west2 --project $GCP_STAGING_PROJECT` shows the schedule `0 */6 * * *`, `timeZone: Europe/London` and the scheduler SA. Do the same for `daily`.
   - After the first tick, `gcloud run jobs executions list --job sync …` shows a succeeded execution.
-- [ ] **Step 3: Commit** ("Check the scheduled jobs on staging") and push.
+- [x] **Step 3: Commit** ("Check the scheduled jobs on staging") and push.
 
 ---
 
