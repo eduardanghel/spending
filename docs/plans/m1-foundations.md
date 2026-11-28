@@ -573,15 +573,15 @@ Rules:
   - `read` accesses `"{ref}/versions/latest"`. A `NotFound` from the API becomes `SecretNotFound(ref)`.
   - `write` calls `add_secret_version`, then lists versions with `filter="state:ENABLED"`, sorts them by `create_time` (newest first), and calls `destroy_secret_version` on all but the newest `keep_versions`. It returns the new version name. Only `ENABLED` versions count, because with delayed destruction (task 4.3) a destroyed version stays `DISABLED` until its scheduled time.
 
-- [ ] **Step 1: Write the failing tests** with a hand-written `FakeSecretManagerClient` that implements those four methods.
+- [x] **Step 1: Write the failing tests** with a hand-written `FakeSecretManagerClient` that implements those four methods.
   - `test_read_latest`.
   - `test_write_keeps_two_versions` (three writes leave two `ENABLED` versions, and they're the newest two).
   - `test_write_is_idempotent_about_destroyed_versions`.
   - `test_write_leaves_disabled_versions_alone`: a version that's already `DISABLED` (scheduled for destruction, or disabled by hand) isn't destroyed again and doesn't count towards `keep_versions`.
   - `test_errors_never_contain_the_value`: the fake raises `GoogleAPICallError("boom")` on add. Assert the secret value string isn't in `str(exc)` or `repr(exc)`, or in any captured log record.
   - `test_ref_validated_before_any_call`.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/connections -q && make check`.
-- [ ] **Step 3: Commit** ("Store provider secrets in Secret Manager, keeping two versions").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/connections -q && make check`.
+- [x] **Step 3: Commit** ("Store provider secrets in Secret Manager, keeping two versions").
 
 ### Task 4.3: KMS and secret containers in Terraform
 

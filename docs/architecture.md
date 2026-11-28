@@ -166,7 +166,7 @@ class FileImporter(Protocol):
 
 ## 7. Secrets
 
-`connections/secrets.py` defines `SecretStore` (`read(ref) -> str`, `write(ref, value) -> None`)
+`connections/secrets.py` defines `SecretStore` (`read(ref) -> str`, `write(ref, value) -> str`, the new version name)
 with two implementations: `SecretManagerStore` (Google Secret Manager, CMEK-encrypted) and
 `InMemorySecretStore` for tests and local runs. `settings.SECRET_STORE` picks one. The
 database only ever holds `secret_ref`, which is the secret's resource name.
@@ -244,7 +244,7 @@ gets a 403, even if IAP let it through. There is no password login.
   | Identity | Used by | Database | Secrets |
   | --- | --- | --- | --- |
   | `api-runtime` | `api`, `admin` services | DML on app tables | Django key; provider secrets only where a callback writes them |
-  | `jobs-runtime` | `migrate`, `sync`, `daily`, `acceptance` | owner (DDL + DML) | Django key; provider secrets (read + add version) |
+  | `jobs-runtime` | `migrate`, `sync`, `daily`, `acceptance` | owner (DDL + DML) | Django key; provider secrets (read + add, list and destroy versions) |
   | `scheduler` | Cloud Scheduler | none | none. Can only start the `sync` and `daily` jobs. |
   | `ci-deployer` / `ci-reader` | GitHub Actions | none | none (bootstrap layer) |
 
