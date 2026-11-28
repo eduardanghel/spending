@@ -77,3 +77,84 @@ Source: <https://pypi.org/> project pages.
   formatter through `--logconfig-dict` (or a `gunicorn.conf.py`), or their lines stay plain
   text.
 - Write to stdout. Cloud Run marks unstructured stderr lines as ERROR.
+
+## Cloud SQL from Cloud Run (proxy sidecar, IAM auth, private IP)
+
+Checked 2026-11-28, after review.
+
+- Google's "Connect from Cloud Run" page covers the Cloud SQL connectors, Unix sockets and
+  a direct private-IP TCP connection on port 5432 through Direct VPC egress or a connector.
+  The runtime service account needs the Cloud SQL Client role. Direct VPC egress doesn't
+  support legacy networks, which is fine for a new custom-mode VPC. Source:
+  <https://docs.cloud.google.com/sql/docs/postgres/connect-run>.
+- That page doesn't describe running the Auth Proxy as a sidecar, and it doesn't say how
+  IAM database authentication works there. The proxy's own `--auto-iam-authn` and
+  `--private-ip` flags come from its README and `--help`, which plan task 3.0 runs
+  against the pinned image before anything relies on them. Source:
+  <https://github.com/GoogleCloudPlatform/cloud-sql-proxy>.
+- Cloud Run services support up to 10 containers per instance. Start-up order follows
+  `depends_on`, and a dependency must have a health check (startup probe). Source:
+  <https://docs.cloud.google.com/run/docs/deploying#sidecars>.
+- **Not confirmed:** whether jobs support `depends_on` and probes, and whether a job's
+  sidecar is stopped when the main container exits. The services page doesn't cover jobs.
+  So `spending.jobrun` waits on TCP and always calls `/quitquitquit` (risk K3), and plan
+  task 3.0 checks the Terraform schema for `depends_on` on jobs.
+
+## Native IAP on Cloud Run
+
+- IAP can be turned on directly on a Cloud Run service, with no load balancer. You can't
+  have IAP on both a load balancer and the service. Cloud Run enforces IAP before its own
+  IAM check. Source:
+  <https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run>.
+- **Projects with no organisation** (ours) have extra steps. The first enablement has to
+  happen in the console, because "you cannot create OAuth clients programmatically", and
+  adding users through gcloud or Terraform needs a custom OAuth client first. So chunk 6
+  will most likely return `blocked` once for a console step (risk K2). Same source.
+- That page doesn't say whether the feature is GA or preview. Plan task 6.2 checks that the
+  pinned provider has `iap_enabled` on `google_cloud_run_v2_service` and falls back to
+  `google-beta`.
+- **JWT.** For a Cloud Run service with IAP enabled directly, the `aud` claim is
+  `/projects/PROJECT_NUMBER/locations/REGION/services/SERVICE_NAME`. The issuer is
+  `https://cloud.google.com/iap`, the algorithm is ES256, and the public keys are at
+  `https://www.gstatic.com/iap/verify/public_key` (or `public_key-jwk`). Source:
+  <https://docs.cloud.google.com/iap/docs/signed-headers-howto>.
+
+## Secret Manager: CMEK and version lifecycle
+
+- **CMEK.** With user-managed replication, the KMS key must be in exactly the replica's
+  location (so `europe-west2` for both). The Secret Manager service agent
+  (`service-<number>@gcp-sa-secretmanager.iam.gserviceaccount.com`) needs
+  `roles/cloudkms.cryptoKeyEncrypterDecrypter` on the key. Key changes apply only to new
+  versions. The page doesn't say whether CMEK can be added to an existing secret that uses
+  Google-default encryption, which is why `django-secret-key` stays as it is (Ruling R7).
+  Source: <https://docs.cloud.google.com/secret-manager/docs/cmek>.
+- **Delayed destruction.** By default a destroy is immediate and permanent. With
+  `version_destroy_ttl` set on the secret, a destroy disables the version and schedules
+  it for destruction after the TTL. An admin can cancel by enabling or disabling the
+  version again. Deleting the whole secret, or the secret expiring, still destroys
+  everything at once. Source:
+  <https://docs.cloud.google.com/secret-manager/docs/delay-destruction-of-secret-versions>.
+- **Not confirmed:** how versions waiting for destruction are billed. The pricing page
+  (<https://cloud.google.com/secret-manager/pricing>) renders client-side and couldn't be
+  read by the research tooling. Ruling R8 assumes they're billed like active versions and
+  keeps the delay at one day.
+
+## Cloud Scheduler calling Cloud Run jobs
+
+- Scheduler starts a job with an HTTP `POST` to
+  `https://run.googleapis.com/v2/projects/PROJECT_ID/locations/REGION/jobs/JOB:run`,
+  authenticated with an OAuth token for a service account (`oauth_token` in Terraform).
+  Source: <https://docs.cloud.google.com/run/docs/execute/jobs-on-schedule>.
+- **Not confirmed:** the minimum role for the scheduler's service account. The page says
+  only that it needs "permission to invoke" the job. Plan task 5.1 step 1 checks that
+  `roles/run.invoker` includes `run.jobs.run` (risk K4).
+
+## Cloud SQL cost and PITR on `db-f1-micro`
+
+- **Not confirmed.** The Cloud SQL pricing page (<https://cloud.google.com/sql/pricing>)
+  renders client-side and couldn't be read by the research tooling. The £8–12 a month per
+  instance in the spec's cost table is an estimate for the smallest shared-core instance
+  with about 10 GB of SSD and backups. It isn't a quoted price. The GCP budget and its
+  email alerts (#57) are the backstop if the real figure is higher.
+- Whether shared-core tiers allow point-in-time recovery wasn't confirmed either. Chunk 3
+  reads it back from `gcloud sql instances describe` after the apply (risk K5).
