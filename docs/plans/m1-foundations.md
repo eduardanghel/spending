@@ -553,14 +553,14 @@ Rules:
   - `get_secret_store() -> SecretStore` (cached, `import_string(settings.SECRET_STORE)()`).
   - `SecretNotFound(LookupError)`.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_round_trip`.
   - `test_read_missing_raises_secret_not_found`.
   - `test_validate_ref_rejects` (parametrize: a version suffix, another project, `""`, `"enable-banking-key"`).
   - `test_repr_has_no_values`.
   - `test_get_secret_store_uses_setting`.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/connections -q`.
-- [ ] **Step 3: Commit** ("Add a typed secret store with an in-memory fake").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/connections -q`.
+- [x] **Step 3: Commit** ("Add a typed secret store with an in-memory fake").
 
 ### Task 4.2: `SecretManagerStore`
 
@@ -573,15 +573,15 @@ Rules:
   - `read` accesses `"{ref}/versions/latest"`. A `NotFound` from the API becomes `SecretNotFound(ref)`.
   - `write` calls `add_secret_version`, then lists versions with `filter="state:ENABLED"`, sorts them by `create_time` (newest first), and calls `destroy_secret_version` on all but the newest `keep_versions`. It returns the new version name. Only `ENABLED` versions count, because with delayed destruction (task 4.3) a destroyed version stays `DISABLED` until its scheduled time.
 
-- [ ] **Step 1: Write the failing tests** with a hand-written `FakeSecretManagerClient` that implements those four methods.
+- [x] **Step 1: Write the failing tests** with a hand-written `FakeSecretManagerClient` that implements those four methods.
   - `test_read_latest`.
   - `test_write_keeps_two_versions` (three writes leave two `ENABLED` versions, and they're the newest two).
   - `test_write_is_idempotent_about_destroyed_versions`.
   - `test_write_leaves_disabled_versions_alone`: a version that's already `DISABLED` (scheduled for destruction, or disabled by hand) isn't destroyed again and doesn't count towards `keep_versions`.
   - `test_errors_never_contain_the_value`: the fake raises `GoogleAPICallError("boom")` on add. Assert the secret value string isn't in `str(exc)` or `repr(exc)`, or in any captured log record.
   - `test_ref_validated_before_any_call`.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/connections -q && make check`.
-- [ ] **Step 3: Commit** ("Store provider secrets in Secret Manager, keeping two versions").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/connections -q && make check`.
+- [x] **Step 3: Commit** ("Store provider secrets in Secret Manager, keeping two versions").
 
 ### Task 4.3: KMS and secret containers in Terraform
 
@@ -598,21 +598,21 @@ Values, from spec section 4.5:
 - `jobs-runtime` gets `secretAccessor` and `secretVersionManager` on each. On `acceptance-probe` only, it also gets `secretmanager.viewer`.
 - The acceptance job gets env `SECRET_PROBE_REF = <probe secret id>`.
 
-- [ ] **Step 1: Write it, then run `fmt`, `validate`, and the staging plan.** Expected: only adds, plus an env update on the `api` service and the jobs. `django-secret-key` is unchanged.
-- [ ] **Step 2: Commit** ("Add a KMS key and CMEK secret containers for provider credentials").
+- [x] **Step 1: Write it, then run `fmt`, `validate`, and the staging plan.** Expected: only adds, plus an env update on the `api` service and the jobs. `django-secret-key` is unchanged.
+- [x] **Step 2: Commit** ("Add a KMS key and CMEK secret containers for provider credentials").
 
 ### Task 4.4: Acceptance tests for secrets
 
 **Files:**
 - Create: `tests/acceptance/test_secrets.py`
 
-- [ ] **Step 1: Write the tests.**
+- [x] **Step 1: Write the tests.**
   - `test_probe_secret_round_trip`: write `secrets.token_hex(16)` and read back the same value.
   - `test_at_most_two_live_versions`: after three writes, `list_secret_versions` with `filter="state:ENABLED"` returns at most 2.
   - `test_probe_uses_cmek`: `get_secret(name=ref).replication.user_managed.replicas[0].customer_managed_encryption.kms_key_name` ends with `/keyRings/spending/cryptoKeys/secrets`.
   - Skip all of them with a reason when `SECRET_PROBE_REF` is unset (local runs).
-- [ ] **Step 2: Write the verifier's check in the PR.** `gcloud secrets list --project $GCP_STAGING_PROJECT --format='table(name,replication.userManaged.replicas[0].customerManagedEncryption.kmsKeyName)'` shows the five provider secrets with the key, `gcloud secrets describe enable-banking-key --format='value(versionDestroyTtl)'` prints `86400s`, and `gcloud secrets versions list enable-banking-key` is empty.
-- [ ] **Step 3: Commit** ("Check secret storage and encryption on staging") and push.
+- [x] **Step 2: Write the verifier's check in the PR.** `gcloud secrets list --project $GCP_STAGING_PROJECT --format='table(name,replication.userManaged.replicas[0].customerManagedEncryption.kmsKeyName)'` shows the five provider secrets with the key, `gcloud secrets describe enable-banking-key --format='value(versionDestroyTtl)'` prints `86400s`, and `gcloud secrets versions list enable-banking-key` is empty.
+- [x] **Step 3: Commit** ("Check secret storage and encryption on staging") and push.
 
 ---
 

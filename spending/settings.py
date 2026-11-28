@@ -133,3 +133,7 @@ LOG_FORMAT: Literal["json", "text"] = (
     "text" if ENVIRONMENT == "local" and os.environ.get("LOG_FORMAT") == "text" else "json"
 )
 LOGGING = logging_config(LOG_LEVEL, LOG_FORMAT)
+
+# Provider secrets: a dotted path to a SecretStore. In-memory locally and in CI.
+SECRET_STORE = os.environ.get("SECRET_STORE", "connections.secrets.InMemorySecretStore")
+GCP_PROJECT = os.environ.get("GOOGLE_CLOUD_PROJECT", "")

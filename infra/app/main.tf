@@ -27,6 +27,7 @@ locals {
   common_env = {
     ENVIRONMENT          = var.env
     GOOGLE_CLOUD_PROJECT = var.project_id
+    SECRET_STORE         = "connections.secrets.SecretManagerStore"
   }
 
   # The database is reached through the Cloud SQL Auth Proxy sidecar on
@@ -65,28 +66,4 @@ locals {
     startup_path = "/startup"
     startup_port = 9090
   }
-}
-
-# --- Secrets (containers only; values are added out-of-band, never in state) -
-
-# Created (with its first value) by scripts/bootstrap-gcp.sh; adopted here.
-import {
-  to = google_secret_manager_secret.django_secret_key
-  id = "projects/${var.project_id}/secrets/django-secret-key"
-}
-
-resource "google_secret_manager_secret" "django_secret_key" {
-  secret_id = "django-secret-key"
-  replication {
-    user_managed {
-      replicas { location = var.region }
-    }
-  }
-}
-
-resource "google_secret_manager_secret_iam_member" "django_secret_key" {
-  for_each  = { api = google_service_account.api.member, jobs = google_service_account.jobs.member }
-  secret_id = google_secret_manager_secret.django_secret_key.id
-  role      = "roles/secretmanager.secretAccessor"
-  member    = each.value
 }
