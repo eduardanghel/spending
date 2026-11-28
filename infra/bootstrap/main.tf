@@ -16,23 +16,14 @@ provider "google" {
 }
 
 locals {
+  # Only what bootstrap itself needs. Every other API is enabled in infra/app,
+  # where agents can add them through a reviewed PR.
   services = [
-    "aiplatform.googleapis.com",
     "artifactregistry.googleapis.com",
-    "cloudkms.googleapis.com",
     "cloudresourcemanager.googleapis.com",
-    "cloudscheduler.googleapis.com",
-    "clouderrorreporting.googleapis.com",
-    "compute.googleapis.com",
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
-    "iap.googleapis.com",
-    "logging.googleapis.com",
-    "run.googleapis.com",
-    "secretmanager.googleapis.com",
-    "servicenetworking.googleapis.com",
     "serviceusage.googleapis.com",
-    "sqladmin.googleapis.com",
     "sts.googleapis.com",
   ]
   pool = google_iam_workload_identity_pool.github.name
@@ -45,7 +36,16 @@ locals {
   )
 }
 
-resource "google_project_service" "this" {
+# The original resource enabled every API. Forget it without disabling anything;
+# the smaller set below and infra/app/apis.tf take over.
+removed {
+  from = google_project_service.this
+  lifecycle {
+    destroy = false
+  }
+}
+
+resource "google_project_service" "bootstrap" {
   for_each           = toset(local.services)
   service            = each.value
   disable_on_destroy = false
@@ -54,7 +54,7 @@ resource "google_project_service" "this" {
 resource "google_iam_workload_identity_pool" "github" {
   workload_identity_pool_id = "github"
   display_name              = "GitHub Actions"
-  depends_on                = [google_project_service.this]
+  depends_on                = [google_project_service.bootstrap]
 }
 
 resource "google_iam_workload_identity_pool_provider" "github" {
@@ -140,7 +140,7 @@ resource "google_artifact_registry_repository" "app" {
     action = "DELETE"
     condition { older_than = "2592000s" }
   }
-  depends_on = [google_project_service.this]
+  depends_on = [google_project_service.bootstrap]
 }
 
 # Prod promotes the exact image staging tested, so it reads staging's registry.
