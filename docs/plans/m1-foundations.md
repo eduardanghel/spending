@@ -323,15 +323,15 @@ Contracts:
   - `parse_cloud_trace_context(value: str) -> TraceContext | None`, for `TRACE/SPAN;o=1`. SPAN is decimal and is converted to 16 lower-case hex.
   - `TraceMiddleware`.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - Parser tests, valid and invalid, for both formats. `traceparent` wins when both headers are present.
   - `test_request_line_logs_route_not_path`: `client.get("/health?q=Tesco")` logs exactly one `request` record from logger `spending.request`. Its `fields` are `{"method": "GET", "route": "health", "status": 200, "duration_ms": <int>}`, and "Tesco" appears nowhere in the formatted line.
   - `test_unmatched_route_logged_as_placeholder`: a 404 logs `route == "<unmatched>"`.
   - `test_trace_context_reset_after_request`.
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.** Add the middleware first in `MIDDLEWARE`. Read `request.resolver_match.route` after the response. Use a `token = current_trace.set(...)` / `reset(token)` pair in `finally`.
-- [ ] **Step 4: Run them and see them pass.**
-- [ ] **Step 5: Commit** ("Correlate logs with request traces and log routes, not paths").
+- [x] **Step 2: Run them and see them fail.**
+- [x] **Step 3: Implement.** Add the middleware first in `MIDDLEWARE`. Read `request.resolver_match.route` after the response. Use a `token = current_trace.set(...)` / `reset(token)` pair in `finally`.
+- [x] **Step 4: Run them and see them pass.**
+- [x] **Step 5: Commit** ("Correlate logs with request traces and log routes, not paths").
 
 ### Task 2.3: Wire logging into Django, gunicorn and Terraform
 
