@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepare the brief for one agent run. Writes .agent/* and GITHUB_OUTPUT keys:
 #   branch, checkout, sha, milestone, mslug, model, max_turns
-# Env: MODE (plan|build|review|fix|arbitrate|verify), NUMBER, GITHUB_REPOSITORY, GH_TOKEN
+# Env: MODE (plan|build|review|fix|arbitrate|rebase|verify), NUMBER, GITHUB_REPOSITORY, GH_TOKEN
 # Runs from a main checkout with full history (all branches fetched).
 set -euo pipefail
 R="$GITHUB_REPOSITORY"
@@ -32,7 +32,7 @@ case "$MODE" in
       out model claude-opus-5-5; out max_turns 600
     fi
     ;;
-  review|fix|arbitrate)
+  review|fix|arbitrate|rebase)
     gh pr view "$NUMBER" -R "$R" --json number,title,body,headRefName,headRefOid,labels,comments,reviews,commits > .agent/pr.json
     branch=$(jq -r .headRefName .agent/pr.json); sha=$(jq -r .headRefOid .agent/pr.json)
     out branch "$branch"; out checkout "$branch"; out sha "$sha"
@@ -58,7 +58,20 @@ case "$MODE" in
         if [ -n "$prev_sha" ] && ! git cat-file -e "$prev_sha^{commit}" 2>/dev/null; then
           git fetch -q origin "$prev_sha" 2>/dev/null || echo "couldn't fetch reviewed commit $prev_sha" >&2
         fi
-        if [ -n "$prev_sha" ] && git cat-file -e "$prev_sha" 2>/dev/null; then
+        if [ -n "$prev_sha" ] && git cat-file -e "$prev_sha" 2>/dev/null &&
+           [ "$(git merge-base "$prev_sha" origin/main)" != "$(git merge-base "$sha" origin/main)" ]; then
+          # Rebased onto a newer main: a tree diff would include main's own changes, so
+          # compare the branch's commits before and after instead.
+          { echo "# The branch was rebased onto a newer main since your last review. This is a"
+            echo "# commit-by-commit comparison of the branch before and after (git range-diff):"
+            echo "# lines marked +/- inside a commit are what changed in that commit, including"
+            echo "# conflict resolutions. Main's own changes are not part of this PR."
+            git range-diff --creation-factor=100 "$(git merge-base "$prev_sha" origin/main)..$prev_sha" \
+              "$(git merge-base "$sha" origin/main)..$sha" ||
+              { echo "# range-diff failed, so this is the WHOLE PR diff instead."; cat .agent/review.diff; }
+          } > .agent/fix.diff
+          cp .agent/fix.diff .agent/history.range-diff
+        elif [ -n "$prev_sha" ] && git cat-file -e "$prev_sha" 2>/dev/null; then
           git diff "$prev_sha" "$sha" > .agent/fix.diff   # trees, so a rewritten history doesn't matter
           # Commit by commit: which commits are new or changed since the last review.
           git range-diff --creation-factor=100 "$(git merge-base "$prev_sha" origin/main)..$prev_sha" \
@@ -75,6 +88,8 @@ case "$MODE" in
       jq -r '.[] | select((.body | startswith("<!-- agent-review -->")) or (.body | startswith("**Fix round**")) or (.body | startswith("<!-- agent-arbiter -->"))) | "---\n_\(.created_at)_\n\n\(.body)\n"' \
         <<<"$comments" > .agent/history.md
       out model claude-opus-5-5; out max_turns 100
+    elif [ "$MODE" = rebase ]; then
+      out model claude-opus-5-5; out max_turns 150
     else
       { echo "# Why this PR is blocked (head $sha)"; echo; } > .agent/failures.md
       for id in $(gh run list -R "$R" --commit "$sha" --status failure --json databaseId --jq '.[].databaseId'); do

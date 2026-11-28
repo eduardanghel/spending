@@ -32,6 +32,8 @@ build PR ──► CI ──► independent review ──► merge ──► sta
 - **Arbiter.** After 3 fix rounds, an arbiter rules on whatever is still open. It either
   parks it as a Ruling (plus a follow-up issue if it's worth doing) and merges, or orders
   one final fix. Eddie is asked only if that fails.
+- **Conflicts.** If main moves under an open PR and they conflict, a rebase run rebases the
+  branch onto main, keeping each commit's intent. The re-review then checks the result.
 - **Verify.** After the staging deploy, a separate agent checks every acceptance criterion
   against evidence from staging. **An issue is done only when it's verified, not when it's
   merged.**

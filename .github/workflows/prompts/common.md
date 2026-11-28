@@ -33,6 +33,7 @@ partner, so here:
   timeout loses nothing. Unsquashed `fixup!` commits are fine to push mid-run. On start,
   check what's already done (`git log`, ticked plan checkboxes) and resume from there.
   Don't redo it.
-- `make check` must pass before your final push.
+- `make check` must pass before your final push. (A rebase run is the one exception; its
+  prompt says why.)
 - Your brief, including the issue or PR, its comments and Eddie's replies, is in `.agent/task.json`.
   Eddie's replies in comments are binding answers.

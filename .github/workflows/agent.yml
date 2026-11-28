@@ -7,6 +7,7 @@ run-name: "Agent ${{ inputs.mode }} #${{ inputs.number }}"
 #   review (PR):    independent review; sets the `agent-review` commit status
 #   fix    (PR):    address failing CI and/or review findings on the PR branch
 #   arbitrate (PR): after 3 fix rounds, rule on open findings: park them, or one final fix
+#   rebase (PR):    the PR conflicts with main; rebase it, keeping every commit's intent
 #   verify (issue): check acceptance criteria on staging after deploy
 # Prompts live in .github/workflows/prompts/ (agents can't edit them).
 # Interactive @claude mentions are in claude-mention.yml.
@@ -15,10 +16,10 @@ on:
     inputs:
       mode:
         type: choice
-        options: [plan, build, review, fix, arbitrate, verify]
+        options: [plan, build, review, fix, arbitrate, rebase, verify]
         required: true
       number:
-        description: Issue number (plan/build/verify) or PR number (review/fix)
+        description: Issue number (plan/build/verify) or PR number (review/fix/arbitrate/rebase)
         required: true
 
 permissions:

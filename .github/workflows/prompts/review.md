@@ -36,6 +36,8 @@ Everything else is a **follow-up**: style, naming, structure, missing nice-to-ha
 **If `.agent/prior-review.md` exists, this is a scoped re-review.** That file holds the
 previous review. `.agent/fix-report.md` holds what the fix agent says it changed or
 disputed, and `.agent/fix.diff` holds only the changes since the previous review.
+- Findings that an **arbiter's Ruling** parked (in `.agent/fix-report.md`) are closed.
+  Don't raise them again.
 - For **each blocking finding in the previous review**, give a verdict: **addressed**,
   **not addressed**, or **withdrawn**. Withdraw a finding when the fix agent's dispute is
   right; engage with its evidence, don't just repeat yourself.

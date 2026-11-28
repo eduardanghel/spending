@@ -47,7 +47,8 @@ if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
     last=$(gh issue view "$NUMBER" -R "$R" --json labels --jq '[.labels[].name | select(startswith("attempt-") or startswith("try-"))] | sort | last // empty')
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress ${last:+--remove-label "$last"} >/dev/null || true
   else
-    last=$(gh pr view "$NUMBER" -R "$R" --json labels --jq '[.labels[].name | select(startswith("fix-") or startswith("try-"))] | sort | last // empty')
+    case "$MODE" in rebase) prefix=rebase- ;; fix) prefix=fix- ;; *) prefix=try- ;; esac
+    last=$(gh pr view "$NUMBER" -R "$R" --json labels | jq -r --arg p "$prefix" '[.labels[].name | select(startswith($p))] | sort | last // empty')
     [ -n "$last" ] && gh pr edit "$NUMBER" -R "$R" --remove-label "$last" >/dev/null || true
   fi
   gh label create cooldown -R "$R" --color FBCA04 --description "Pipeline paused until a usage limit resets" --force >/dev/null
@@ -104,12 +105,44 @@ $summary" >/dev/null ;;
 $summary" >/dev/null
     gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
 
-  plan:needs_approval|build:needs_approval|fix:needs_approval)
-    [ "$MODE" = fix ] || gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
+  rebase:done)
+    head=$(gh api "repos/$R/branches/$BRANCH" --jq .commit.sha)
+    if [ "$head" = "$SHA" ]; then
+      gh pr comment "$NUMBER" -R "$R" --body "Rebase run ended without pushing a rebased branch · $run
+
+$summary" >/dev/null
+    else
+      # "Fix round" so the scoped re-review reads it as what changed since the last review.
+      gh pr comment "$NUMBER" -R "$R" --body "**Fix round** (rebased onto main) · $run
+
+$summary" >/dev/null
+      # Statuses are per commit. An arbiter's ruling still stands after a rebase, so
+      # carry it to the new head, or the PR would be escalated as if it were never made.
+      arb=$(gh api "repos/$R/commits/$SHA/statuses" --jq '[.[] | select(.context == "agent-arbiter")][0] // empty')
+      if [ -n "$arb" ]; then
+        desc="$(jq -r '.description // "" | sub(" \\(carried over a rebase\\)$"; "")' <<<"$arb") (carried over a rebase)"
+        url=$(jq -r '.target_url // empty' <<<"$arb")
+        gh api "repos/$R/statuses/$head" -f state="$(jq -r .state <<<"$arb")" -f context=agent-arbiter \
+          -f description="${desc:0:140}" ${url:+-f target_url="$url"} >/dev/null || echo "::warning::couldn't carry the arbiter's status to $head"
+      fi
+      # The cap counts failed rebases in a row, not every conflict in the PR's life.
+      for l in $(gh pr view "$NUMBER" -R "$R" --json labels | jq -r '.labels[].name | select(startswith("rebase-"))'); do
+        gh pr edit "$NUMBER" -R "$R" --remove-label "$l" >/dev/null || true
+      done
+      gh workflow run ci.yml -R "$R" --ref "$BRANCH"
+    fi ;;
+
+  rebase:incomplete)
+    gh pr comment "$NUMBER" -R "$R" --body "Rebase incomplete; the orchestrator will try again · $run
+
+$summary" >/dev/null ;;
+
+  plan:needs_approval|build:needs_approval|fix:needs_approval|rebase:needs_approval)
+    [ "$MODE" = fix ] || [ "$MODE" = rebase ] || gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
     ask_owner "$NUMBER" "Needs your approval" "$question" ;;
 
-  plan:blocked|build:blocked|fix:blocked)
-    [ "$MODE" = fix ] || gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
+  plan:blocked|build:blocked|fix:blocked|rebase:blocked)
+    [ "$MODE" = fix ] || [ "$MODE" = rebase ] || gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
     ask_owner "$NUMBER" "Blocked on something only you can do" "$question" ;;
 
   review:approve|review:changes)

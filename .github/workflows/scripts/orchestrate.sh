@@ -8,7 +8,8 @@
 #   11 = waiting on something short that can't wake us: look again soon.
 #
 #   1. Something running (agent run or staging deploy)        -> wait
-#   2. Agent PR: CI red -> fix | CI green, unreviewed -> review (scoped on re-review)
+#   2. Agent PR: conflicts with main -> rebase (twice at most, then Eddie)
+#                CI red -> fix | CI green, unreviewed -> review (scoped on re-review)
 #                review rejected -> fix | approved -> merge + deploy staging
 #      After 3 fix rounds: an arbiter parks open findings (merge) or orders one
 #      final fix. Eddie is asked only if that fails, or if CI won't go green.
@@ -20,7 +21,7 @@
 #
 # Labels: ready, in-progress, verifying, agent-pr, kind:plan, kind:chunk, bug,
 #         deploy-failure, needs-human, human-task, hold, draft, release, cooldown,
-#         fix-N (rounds on a PR), attempt-N (runs on an issue),
+#         fix-N (rounds on a PR), rebase-N (conflict rebases on a PR), attempt-N (runs on an issue),
 #         try-N (review/verify runs that ended without a result),
 #         arbitrated, final-fix, follow-up, tracker (per-milestone follow-up list).
 set -euo pipefail
@@ -135,6 +136,21 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
   fi
   busy=true
   sha=$(jq -r .headRefOid <<<"$info")
+
+  # Main moved on and the PR conflicts: rebase it first. CI and review on a conflicting
+  # head would be wasted, because the rebase makes a new head that needs both again.
+  if [ "$(jq -r .mergeable <<<"$info")" = CONFLICTING ]; then
+    n=$(count_labels rebase- <<<"$info")
+    if [ "$n" -lt 2 ]; then
+      log "PR #$pr conflicts with main; dispatching a rebase"
+      ensure_label "rebase-$((n + 1))" BFD4F2
+      act gh pr edit "$pr" -R "$R" --add-label "rebase-$((n + 1))"
+      dispatch rebase "$pr"
+      exit 0
+    fi
+    ask_pr "$pr" "This PR still conflicts with main after two rebase runs in a row. Their summaries are above. It needs a manual rebase, or closing so the issue can be redone."
+    exit $AGAIN
+  fi
   ci=$(gh run list -R "$R" --workflow ci.yml --commit "$sha" --json status,conclusion,event,databaseId,startedAt \
         --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0] // empty')
   if [ -z "$ci" ]; then
@@ -188,7 +204,7 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
           dispatch fix "$pr"
         fi
       elif has_label arbitrated <<<"$info"; then
-        ask_pr "$pr" "The review still finds blocking problems after the arbiter's final fix round. The arbiter's ruling and the latest review are above."
+        ask_pr "$pr" "The review still finds blocking problems after the arbiter ruled. The arbiter's ruling and the latest review are above."
       else
         ensure_label arbitrated 5319E7
         act gh pr edit "$pr" -R "$R" --add-label arbitrated
@@ -226,10 +242,6 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
         exit $AGAIN   # no deploy will wake us, and plan merges are always docs-only
       fi
       exit 0 ;;
-    CONFLICTING)
-      act gh pr edit "$pr" -R "$R" --add-label needs-human
-      act gh pr comment "$pr" -R "$R" --body "@$OWNER This PR conflicts with main. It needs rebasing onto main (agents can't yet do this on their own), or closing so the issue can be redone. Reply here once it's resolved."
-      exit $AGAIN ;;
     *) log "PR #$pr: mergeability unknown; GitHub is still computing it"; exit $POLL ;;
   esac
 done
