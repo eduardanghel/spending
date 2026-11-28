@@ -617,8 +617,9 @@ is the milestone view.
 - [ ] CI: every request the connector can make is a GET on the five allowed paths.
 - [ ] CI: throttling, 429 with `Retry-After`, each error-mapping row, pagination restart,
   `SecretNotFound` skip, backfill resume and the short-history stop.
-- [ ] AT: `whoami` with the staging key reports only read scopes (each scope ends in
-  `:read`) and an API-capable plan.
+- [ ] AT: `whoami` with the staging key reports `apiKey` auth, holds `banks:read`, holds
+  no scope outside BankSync's documented list, and reports an API-capable plan. Write
+  scopes are allowed: none of BankSync's scopes can move money (Eddie, #20).
 - [ ] CI: discovery syncs a bank whose name the code has never seen, creating its
   institution with a blank country. Two banks with the same name and different
   `institutionId`s get two institutions. A blank-id institution with the same name is
