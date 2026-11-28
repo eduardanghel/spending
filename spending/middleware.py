@@ -13,7 +13,7 @@ request_logger = logging.getLogger("spending.request")
 
 _TRACEPARENT = re.compile(r"00-([0-9a-fA-F]{32})-([0-9a-fA-F]{16})-[0-9a-fA-F]{2}")
 _TRACE_ID = re.compile(r"[0-9a-fA-F]{32}")
-_DECIMAL = re.compile(r"[0-9]+")
+_DECIMAL = re.compile(r"[0-9]{1,20}")
 
 
 def parse_traceparent(value: str) -> TraceContext | None:

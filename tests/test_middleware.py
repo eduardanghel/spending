@@ -1,4 +1,6 @@
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import pytest
 from django.test import Client
@@ -63,6 +65,7 @@ def test_cloud_trace_context_max_span() -> None:
         f"{TRACE}/abc",
         f"{TRACE}/-5",
         f"{TRACE}/",
+        f"{TRACE}/{'9' * 5000}",
     ],
 )
 def test_cloud_trace_context_invalid(value: str) -> None:
@@ -106,9 +109,9 @@ def test_trace_context_reset_after_request(client: Client) -> None:
     assert current_trace.get() is None
 
 
-def test_trace_visible_to_request_line(
-    client: Client, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@contextmanager
+def spy_on_trace(caplog: pytest.LogCaptureFixture) -> Iterator[list[TraceContext | None]]:
+    """Record current_trace as seen by each `spending.request` record."""
     caplog.set_level(logging.INFO, logger="spending.request")
     seen: list[TraceContext | None] = []
 
@@ -118,26 +121,24 @@ def test_trace_visible_to_request_line(
             return True
 
     spy = Spy()
-    logging.getLogger("spending.request").addFilter(spy)
+    logger = logging.getLogger("spending.request")
+    logger.addFilter(spy)
     try:
-        client.get("/health", headers={"x-cloud-trace-context": f"{TRACE}/5;o=1"})
+        yield seen
     finally:
-        logging.getLogger("spending.request").removeFilter(spy)
+        logger.removeFilter(spy)
+
+
+def test_trace_visible_to_request_line(client: Client, caplog: pytest.LogCaptureFixture) -> None:
+    with spy_on_trace(caplog) as seen:
+        client.get("/health", headers={"x-cloud-trace-context": f"{TRACE}/5;o=1"})
     assert seen == [TraceContext(TRACE, "0000000000000005")]
 
 
-def test_traceparent_wins_over_cloud_header(client: Client) -> None:
-    seen: list[TraceContext | None] = []
-
-    class Spy(logging.Filter):
-        def filter(self, record: logging.LogRecord) -> bool:
-            seen.append(current_trace.get())
-            return True
-
-    spy = Spy()
-    logging.getLogger("spending.request").addFilter(spy)
-    logging.getLogger("spending.request").setLevel(logging.INFO)
-    try:
+def test_traceparent_wins_over_cloud_header(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    with spy_on_trace(caplog) as seen:
         client.get(
             "/health",
             headers={
@@ -149,7 +150,4 @@ def test_traceparent_wins_over_cloud_header(client: Client) -> None:
             "/health",
             headers={"traceparent": "bad", "x-cloud-trace-context": f"{'a' * 32}/5"},
         )
-    finally:
-        logging.getLogger("spending.request").removeFilter(spy)
-        logging.getLogger("spending.request").setLevel(logging.NOTSET)
     assert seen == [TraceContext(TRACE, SPAN), TraceContext("a" * 32, "0000000000000005")]
