@@ -157,9 +157,9 @@ def test_to_gbp_rejects_non_positive_rate():
 **Files:**
 - Test: `tests/test_no_floats.py`
 
-- [ ] **Step 1: Write the test.** `test_no_float_in_money_or_domain_code` parses `spending/money.py` and every `*/domain/**/*.py` with `ast`. It fails on any `ast.Name(id="float")` and any `ast.Constant` whose value is a `float`, listing `file:line`. Add a second test, `test_float_scanner_catches_floats`, that runs the scanner function over the source string `"x = 1.5\ny = float(2)"` and expects two hits. That proves the scanner works.
-- [ ] **Step 2: Run it.** Run `uv run pytest tests/test_no_floats.py -q`. Expected: PASS. (The rule is new and the code has no floats, so the second test is the one that proves the scanner.)
-- [ ] **Step 3: Commit** with task 1.3, since it creates the first `domain/` package.
+- [x] **Step 1: Write the test.** `test_no_float_in_money_or_domain_code` parses `spending/money.py` and every `*/domain/**/*.py` with `ast`. It fails on any `ast.Name(id="float")` and any `ast.Constant` whose value is a `float`, listing `file:line`. Add a second test, `test_float_scanner_catches_floats`, that runs the scanner function over the source string `"x = 1.5\ny = float(2)"` and expects two hits. That proves the scanner works.
+- [x] **Step 2: Run it.** Run `uv run pytest tests/test_no_floats.py -q`. Expected: PASS. (The rule is new and the code has no floats, so the second test is the one that proves the scanner.)
+- [x] **Step 3: Commit** with task 1.3, since it creates the first `domain/` package.
 
 ### Task 1.3: One upsert key for transactions
 
@@ -177,7 +177,7 @@ def test_to_gbp_rejects_non_positive_rate():
   in the provider's order. Fetch windows are whole days, so both coffees are always in
   the same fetch and get the same ordinals on every re-fetch. The id form ignores it.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_id_form_ignores_content`: same `external_id`, different amount and description, same hash.
   - `test_blank_external_id_uses_content`: `external_id=""` and `None` give the same hash.
   - `test_id_and_content_forms_never_collide`: `external_id="2026-11-01|-1234|GBP|x"` against the content form of exactly those fields gives different hashes.
@@ -187,10 +187,10 @@ def test_to_gbp_rejects_non_positive_rate():
   - `test_occurrence_ignored_in_id_form`: same `external_id`, `occurrence` 0 and 1, same hash.
   - `test_negative_occurrence_rejected`: `occurrence=-1` raises `ValueError`.
   - `test_bulk_create_upserts_on_account_and_dedupe_hash` (DB): `Transaction.objects.bulk_create([...], update_conflicts=True, unique_fields=["account", "dedupe_hash"], update_fields=["merchant"])` runs twice with a changed merchant. Afterwards there's one row with the new merchant.
-- [ ] **Step 2: Run them and see them fail.** Run `uv run pytest tests/ledger -q`. Expected: ImportError, while the upsert test passes already. That's fine, because it pins behaviour M2 relies on.
-- [ ] **Step 3: Implement.** Hash `sha256("id:" + external_id)` when `external_id` is non-empty. Otherwise hash `sha256("content:" + f"{booked_on.isoformat()}|{amount}|{currency}|{norm}|{occurrence}")`, where `norm = " ".join(description.casefold().split())`.
-- [ ] **Step 4: Run them and see them pass.** Run `uv run pytest tests/ledger -q`. Expected: PASS.
-- [ ] **Step 5: Commit** ("Derive one transaction upsert key and ban floats in domain code").
+- [x] **Step 2: Run them and see them fail.** Run `uv run pytest tests/ledger -q`. Expected: ImportError, while the upsert test passes already. That's fine, because it pins behaviour M2 relies on.
+- [x] **Step 3: Implement.** Hash `sha256("id:" + external_id)` when `external_id` is non-empty. Otherwise hash `sha256("content:" + f"{booked_on.isoformat()}|{amount}|{currency}|{norm}|{occurrence}")`, where `norm = " ".join(description.casefold().split())`.
+- [x] **Step 4: Run them and see them pass.** Run `uv run pytest tests/ledger -q`. Expected: PASS.
+- [x] **Step 5: Commit** ("Derive one transaction upsert key and ban floats in domain code").
 
 ### Task 1.4: Constraints that keep GBP amounts consistent
 
