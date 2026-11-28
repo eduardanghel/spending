@@ -14,7 +14,9 @@ partner, so here:
   `needs_approval` with a self-contained question.
 - **Don't create git worktrees.** The CI checkout is already isolated, and you're on your branch.
 - **Skip `finishing-a-development-branch`.** The workflow opens or updates the PR from your branch.
-- **Never merge, never push to `main`, never force-push.**
+- **Never merge, and never push to `main`.** Force-push only your own branch, with
+  `git push --force-with-lease origin HEAD:{{BRANCH}}`, after folding fixups into the
+  commits they fix (CLAUDE.md, "No fixup commits").
 - Subagents: pick models per the skill's model-selection guidance (haiku/sonnet/opus).
   They run in the foreground. Wait for each result before you continue, and never end
   your turn while one is running: your final message ends the whole run.
@@ -27,9 +29,11 @@ partner, so here:
 
 - Evidence before claims (superpowers:verification-before-completion). Every "done",
   "passes" or "works" in your output has to be backed by command output from this run.
-- Push your branch after every completed task (`git push origin {{BRANCH}}`), so a timeout
-  loses nothing. On start, check what's already done (`git log`, ticked plan checkboxes)
-  and resume from there. Don't redo it.
-- `make check` must pass before your final push.
+- Push your branch after every completed task (`git push origin HEAD:{{BRANCH}}`), so a
+  timeout loses nothing. Unsquashed `fixup!` commits are fine to push mid-run. On start,
+  check what's already done (`git log`, ticked plan checkboxes) and resume from there.
+  Don't redo it.
+- `make check` must pass before your final push. (A rebase run is the one exception; its
+  prompt says why.)
 - Your brief, including the issue or PR, its comments and Eddie's replies, is in `.agent/task.json`.
   Eddie's replies in comments are binding answers.

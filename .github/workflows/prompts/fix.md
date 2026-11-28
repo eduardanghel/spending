@@ -10,5 +10,13 @@ independent review's findings.
   with evidence in your summary, because the next reviewer will see it. Don't make
   performative changes.
 
+**Put each fix where it belongs.** A fix to something a commit on this branch introduced
+is a `git commit --fixup=<that sha>`. When all fixes are in, fold them once and push, as
+in CLAUDE.md "No fixup commits" (keep the branch's base, check the diff is empty). Only
+genuinely new work, such as an acceptance test the plan asked for that's missing, is a
+new commit. If the review flagged the history itself, fix it the same way. After the
+fold, run `make check` again.
+
 Verify with fresh command output, push, and return `done`. Give a summary that lists each
-finding as **fixed** (with evidence) or **disputed** (with reasoning).
+finding as **fixed** (with evidence, and which commit the fix went into) or **disputed**
+(with reasoning).

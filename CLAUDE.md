@@ -32,6 +32,8 @@ build PR ──► CI ──► independent review ──► merge ──► sta
 - **Arbiter.** After 3 fix rounds, an arbiter rules on whatever is still open. It either
   parks it as a Ruling (plus a follow-up issue if it's worth doing) and merges, or orders
   one final fix. Eddie is asked only if that fails.
+- **Conflicts.** If main moves under an open PR and they conflict, a rebase run rebases the
+  branch onto main, keeping each commit's intent. The re-review then checks the result.
 - **Verify.** After the staging deploy, a separate agent checks every acceptance criterion
   against evidence from staging. **An issue is done only when it's verified, not when it's
   merged.**
@@ -111,10 +113,27 @@ specs and summaries.
   generic matcher was pairing it with the wrong leg about once a month. That
   double-counted the repayment as spend.
   ```
+- **No fixup commits.** A branch's history is the finished story of the change, not a log
+  of how you got there. A commit is a fixup if an earlier commit on your branch was wrong
+  or incomplete for its own stated purpose without it: a review finding, a failing test, a
+  missed file, a plan checkbox. Building on an earlier commit as the plan's next step is
+  fine and gets its own commit. Fixups go into the commit they fix:
+  1. `git commit --fixup=<sha>` for each fix while you work (don't amend or rebase
+     mid-run, because review tools diff from earlier SHAs). Autosquash matches on the
+     title, so keep titles on a branch unique;
+  2. once the work is done, run `git update-ref refs/pre-fold HEAD` (a local ref, so it
+     survives between shell calls and is never pushed), then
+     `git rebase --autosquash "$(git merge-base HEAD origin/main)"`. That keeps the base
+     where it is, and `git diff refs/pre-fold HEAD` must then be empty, which proves
+     nothing was lost;
+  3. `git push --force-with-lease origin HEAD:<branch>`.
+
+  Each commit should still make sense and build on its own after the fold.
 
 **PR descriptions** open with a short paragraph on why the PR exists. Then come the
 sections your mode asks for, written in prose where you can. **History is kept**: PRs merge
-with a merge commit, never squashed, so each commit has to stand on its own.
+with a merge commit, never squashed, so each commit has to stand on its own. Rewriting is
+only for your own unmerged branch. Never rewrite `main` or anything already merged.
 
 ## Commands
 
