@@ -5,6 +5,7 @@ check: lint type test   ## everything CI runs for Python
 lint:
 	uv run ruff check .
 	uv run ruff format --check .
+	uv run lint-imports
 
 fmt:
 	uv run ruff check --fix .

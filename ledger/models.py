@@ -4,10 +4,12 @@ import re
 
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.db.models import F, Q
 
-from spending.money import FX_RATE_DECIMALS, FX_RATE_DIGITS, currency_check
+from ledger.domain.links import Leg, refund_link_errors, transfer_pair_errors
+from spending.constraints import currency_check
+from spending.money import FX_RATE_DECIMALS, FX_RATE_DIGITS
 
 
 class FlowKind(models.TextChoices):
@@ -47,6 +49,27 @@ class Category(models.Model):
     def clean(self) -> None:
         if self.parent is not None and self.parent.parent_id is not None:
             raise ValidationError({"parent": "Categories are at most two levels deep."})
+        if self.parent is not None and self.parent.is_spend != self.is_spend:
+            raise ValidationError(
+                {"parent": "A child category must have the same is_spend as its parent."}
+            )
+        if self.pk is not None and self.children.exclude(is_spend=self.is_spend).exists():
+            raise ValidationError(
+                {"is_spend": "Change the children's is_spend first; they disagree with this."}
+            )
+
+    def set_branch_is_spend(self, is_spend: bool) -> None:
+        """Flip a top-level category and all its children together.
+
+        `clean()` refuses a half-flipped branch from either side, so this is the one way to
+        change it. Children inherit from the parent, so they can't be flipped on their own.
+        """
+        if self.parent_id is not None:
+            raise ValueError("Children inherit is_spend from their parent; flip the parent.")
+        with transaction.atomic():
+            self.children.update(is_spend=is_spend)
+            self.is_spend = is_spend
+            self.save(update_fields=["is_spend"])
 
 
 class Trip(models.Model):
@@ -157,6 +180,36 @@ class Transaction(models.Model):
                 condition=Q(fx_rate__isnull=True) | Q(fx_rate__gt=0), name="txn_fx_rate_positive"
             ),
             currency_check("transaction"),
+            models.CheckConstraint(
+                condition=~Q(currency="GBP")
+                | (
+                    (Q(amount_gbp__isnull=True) | Q(amount_gbp=F("amount")))
+                    & Q(fx_source__in=["", "none"])
+                    & Q(fx_rate__isnull=True)
+                ),
+                name="txn_gbp_amount_matches",
+            ),
+            models.CheckConstraint(
+                condition=~Q(fx_source="none") | Q(currency="GBP"),
+                name="txn_fx_source_none_is_gbp",
+            ),
+            models.CheckConstraint(
+                condition=Q(currency="GBP")
+                | Q(amount_gbp__isnull=True)
+                | (Q(fx_rate__isnull=False) & Q(fx_source__in=["ecb", "card"])),
+                name="txn_converted_has_rate",
+            ),
+            models.CheckConstraint(
+                condition=Q(amount_gbp__isnull=True)
+                | Q(amount_gbp=0)
+                | (Q(amount__gt=0) & Q(amount_gbp__gt=0))
+                | (Q(amount__lt=0) & Q(amount_gbp__lt=0)),
+                name="txn_gbp_sign_matches",
+            ),
+            models.CheckConstraint(
+                condition=Q(country="") | Q(country__regex=r"^[A-Z]{2}$"),
+                name="txn_country_iso3166",
+            ),
         ]
 
     def __str__(self) -> str:
@@ -193,6 +246,16 @@ class TransferPair(models.Model):
     def __str__(self) -> str:
         return f"Transfer {self.out_txn_id} -> {self.in_txn_id}"
 
+    def clean(self) -> None:
+        if self.out_txn_id is None or self.in_txn_id is None:
+            return  # field validation reports the missing leg
+        out, into = self.out_txn, self.in_txn
+        errors = transfer_pair_errors(
+            Leg(out.account_id, out.amount), Leg(into.account_id, into.amount)
+        )
+        if errors:
+            raise ValidationError(errors)
+
 
 class RefundLink(models.Model):
     """A credit linked to its original purchase. One purchase may have several refunds."""
@@ -212,6 +275,16 @@ class RefundLink(models.Model):
 
     def __str__(self) -> str:
         return f"Refund {self.refund_txn_id} of {self.original_txn_id}"
+
+    def clean(self) -> None:
+        if self.refund_txn_id is None or self.original_txn_id is None:
+            return  # field validation reports the missing leg
+        refund, original = self.refund_txn, self.original_txn
+        errors = refund_link_errors(
+            Leg(refund.account_id, refund.amount), Leg(original.account_id, original.amount)
+        )
+        if errors:
+            raise ValidationError(errors)
 
 
 class Rule(models.Model):

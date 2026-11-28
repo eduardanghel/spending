@@ -426,3 +426,184 @@ def test_every_admin_changelist_renders(client: Client, make_txn: MakeTxn) -> No
     for model in our_models():
         url = f"/admin/{model._meta.app_label}/{model._meta.model_name}/"
         assert client.get(url).status_code == 200, url
+
+
+# --- GBP amount consistency ---------------------------------------------------------
+
+
+def test_gbp_txn_amount_gbp_must_equal_amount(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(currency="GBP", amount=-500, amount_gbp=-499))
+    make_txn(currency="GBP", amount=-500, amount_gbp=-500)
+
+
+def test_gbp_txn_cannot_have_fx_rate(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(currency="GBP", amount=-500, fx_rate=Decimal("1.1")))
+
+
+def test_fx_source_none_only_for_gbp(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(currency="EUR", amount=-500, fx_source="none"))
+    make_txn(currency="GBP", amount=-500, amount_gbp=-500, fx_source="none")
+
+
+def test_converted_txn_needs_rate_and_source(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(currency="EUR", amount=-500, amount_gbp=-420))
+    rejects(lambda: make_txn(currency="EUR", amount=-500, amount_gbp=-420, fx_rate=Decimal("0.84")))
+    rejects(
+        lambda: make_txn(
+            currency="EUR", amount=-500, amount_gbp=-420, fx_rate=Decimal("0.84"), fx_source="xyz"
+        )
+    )
+    make_txn(currency="EUR", amount=-500, amount_gbp=-420, fx_rate=Decimal("0.84"), fx_source="ecb")
+
+
+def test_gbp_sign_must_match(make_txn: MakeTxn) -> None:
+    rejects(
+        lambda: make_txn(
+            currency="EUR", amount=-500, amount_gbp=420, fx_rate=Decimal("0.84"), fx_source="ecb"
+        )
+    )
+    make_txn(currency="EUR", amount=-1, amount_gbp=0, fx_rate=Decimal("0.84"), fx_source="ecb")
+
+
+@pytest.mark.parametrize("country", ["gb", "G", "1A", " B"])
+def test_txn_country_must_be_two_letters(make_txn: MakeTxn, country: str) -> None:
+    rejects(lambda: make_txn(country=country))
+
+
+def test_txn_country_blank_allowed(make_txn: MakeTxn) -> None:
+    make_txn(country="")
+    make_txn(country="GB")
+
+
+def test_gbp_balance_amount_gbp_must_equal_amount(account: Account) -> None:
+    day = dt.date(2026, 11, 1)
+    rejects(
+        lambda: BalanceSnapshot.objects.create(
+            account=account, as_of=day, amount=100, currency="GBP", amount_gbp=99
+        )
+    )
+
+
+def test_balance_snapshot_gbp_amount_accepted_when_consistent(account: Account) -> None:
+    day = dt.date(2026, 11, 1)
+    BalanceSnapshot.objects.create(
+        account=account, as_of=day, amount=100, currency="GBP", amount_gbp=100
+    )
+    BalanceSnapshot.objects.create(
+        account=account, as_of=dt.date(2026, 11, 2), amount=100, currency="EUR", amount_gbp=84
+    )
+
+
+def test_institution_country_must_be_two_letters() -> None:
+    rejects(
+        lambda: Institution.objects.create(name="Nowhere", country="G1", connector_type="manual")
+    )
+    rejects(
+        lambda: Institution.objects.create(name="Nowhere", country="gb", connector_type="manual")
+    )
+
+
+def test_seeded_rows_satisfy_new_constraints() -> None:
+    assert not Institution.objects.exclude(country__regex=r"^[A-Z]{2}$").exists()
+
+
+# --- cross-row validators -----------------------------------------------------------
+
+
+@pytest.fixture
+def other_account(account: Account) -> Account:
+    return Account.objects.create(
+        connection=account.connection,
+        external_id="acc-2",
+        name="Synthetic savings",
+        type="savings",
+        currency="GBP",
+    )
+
+
+def test_transfer_pair_clean_rejects_same_account(make_txn: MakeTxn) -> None:
+    out, into = make_txn(amount=-5000), make_txn(amount=5000)
+    pair = TransferPair(out_txn=out, in_txn=into, confidence=Decimal("0.9"), method="auto")
+    with pytest.raises(ValidationError) as exc:
+        pair.full_clean()
+    assert exc.value.messages == ["A transfer's two legs must be on different accounts."]
+
+
+def test_transfer_pair_clean_accepts_valid_pair(make_txn: MakeTxn, other_account: Account) -> None:
+    out = make_txn(amount=-5000)
+    into = make_txn(amount=5000, account=other_account)
+    TransferPair(out_txn=out, in_txn=into, confidence=Decimal("0.9"), method="auto").full_clean()
+
+
+def test_transfer_pair_clean_with_missing_leg_reports_field(make_txn: MakeTxn) -> None:
+    pair = TransferPair(out_txn=make_txn(), confidence=Decimal("0.9"), method="auto")
+    with pytest.raises(ValidationError) as exc:
+        pair.full_clean()
+    assert "in_txn" in exc.value.message_dict
+
+
+def test_refund_link_clean_rejects_wrong_signs(make_txn: MakeTxn) -> None:
+    with pytest.raises(ValidationError) as exc:
+        RefundLink(refund_txn=make_txn(amount=-500), original_txn=make_txn()).full_clean()
+    assert exc.value.messages == ["A refund must be a credit (positive amount)."]
+    with pytest.raises(ValidationError) as exc:
+        RefundLink(refund_txn=make_txn(amount=500), original_txn=make_txn(amount=2000)).full_clean()
+    assert exc.value.messages == [
+        "The original purchase of a refund must be a debit (negative amount)."
+    ]
+    RefundLink(refund_txn=make_txn(amount=500), original_txn=make_txn()).full_clean()
+
+
+def test_refund_link_clean_with_missing_leg_reports_field(make_txn: MakeTxn) -> None:
+    with pytest.raises(ValidationError) as exc:
+        RefundLink(refund_txn=make_txn(amount=500)).full_clean()
+    assert "original_txn" in exc.value.message_dict
+
+
+def test_child_category_must_match_parent_is_spend() -> None:
+    transfers = Category.objects.get(name="Transfers", parent=None)
+    child = Category(name="Bogus child", parent=transfers, is_spend=True)
+    with pytest.raises(ValidationError) as exc:
+        child.full_clean()
+    assert "parent" in exc.value.message_dict
+    Category(name="Fine child", parent=transfers, is_spend=False).full_clean()
+
+
+def test_parent_is_spend_change_rejected_while_children_disagree() -> None:
+    parent = Category.objects.get(name="Transfers", parent=None)
+    assert parent.children.exists()
+    parent.is_spend = True
+    with pytest.raises(ValidationError) as exc:
+        parent.full_clean()
+    assert "is_spend" in exc.value.message_dict
+
+    childless = Category.objects.create(name="Childless", is_spend=True)
+    childless.is_spend = False
+    childless.full_clean()
+
+
+def test_set_branch_is_spend_flips_parent_and_children() -> None:
+    parent = Category.objects.get(name="Transfers", parent=None)
+    assert parent.children.exists()
+    parent.set_branch_is_spend(True)
+    parent = Category.objects.get(pk=parent.pk)
+    assert parent.is_spend is True
+    children = list(parent.children.all())
+    assert children
+    for category in [parent, *children]:
+        assert category.is_spend is True
+        category.full_clean()
+
+
+def test_set_branch_is_spend_rejects_a_child() -> None:
+    child = Category.objects.filter(parent__isnull=False).first()
+    assert child is not None
+    with pytest.raises(ValueError):
+        child.set_branch_is_spend(not child.is_spend)
+
+
+def test_seeded_children_match_parent_is_spend() -> None:
+    for child in Category.objects.filter(parent__isnull=False).select_related("parent"):
+        assert child.parent is not None
+        assert child.is_spend == child.parent.is_spend, str(child)
+        child.full_clean()

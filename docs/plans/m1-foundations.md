@@ -79,7 +79,7 @@ Each chunk is one PR and one issue (see `m1-foundations.issues.json`). Run them 
   `connections/models.py`, `ledger/models.py` and `insights/models.py`. The migrations hold
   the serialised constraint, not a reference to the function, so the move adds no migration.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 @pytest.mark.parametrize("bad", [1.0, True, Decimal("1"), "1"])
@@ -146,20 +146,20 @@ def test_to_gbp_rejects_non_positive_rate():
 
 (Add full type annotations when writing them out. mypy runs on tests.)
 
-- [ ] **Step 2: Run and see them fail.** Run `uv run pytest tests/test_money.py -q`. Expected: ImportError for `Money`.
-- [ ] **Step 3: Implement in `spending/money.py`.** `_EXPONENTS` lists only the non-2 codes: 0 for JPY, KRW, ISK, CLP, VND, UGX, PYG, XAF, XOF, XPF, RWF, and 3 for BHD, KWD, JOD, OMR, TND, IQD, LYD. Every other valid code is 2. Validate with `type(x) is int` so `bool` is rejected. `to_gbp` computes `Decimal(minor) * rate * Decimal(10) ** (2 - exponent)` and calls `.quantize(Decimal(1), rounding=ROUND_HALF_EVEN)`.
-- [ ] **Step 4: Move `currency_check()` to `spending/constraints.py`** and fix the three imports.
-- [ ] **Step 5: Run and see them pass.** Run `uv run pytest -q && uv run python manage.py makemigrations --check --dry-run`. Expected: all pass, and "No changes detected".
-- [ ] **Step 6: Commit** ("Add a Money type and the single GBP conversion").
+- [x] **Step 2: Run and see them fail.** Run `uv run pytest tests/test_money.py -q`. Expected: ImportError for `Money`.
+- [x] **Step 3: Implement in `spending/money.py`.** `_EXPONENTS` lists only the non-2 codes: 0 for JPY, KRW, ISK, CLP, VND, UGX, PYG, XAF, XOF, XPF, RWF, and 3 for BHD, KWD, JOD, OMR, TND, IQD, LYD. Every other valid code is 2. Validate with `type(x) is int` so `bool` is rejected. `to_gbp` computes `Decimal(minor) * rate * Decimal(10) ** (2 - exponent)` and calls `.quantize(Decimal(1), rounding=ROUND_HALF_EVEN)`.
+- [x] **Step 4: Move `currency_check()` to `spending/constraints.py`** and fix the three imports.
+- [x] **Step 5: Run and see them pass.** Run `uv run pytest -q && uv run python manage.py makemigrations --check --dry-run`. Expected: all pass, and "No changes detected".
+- [x] **Step 6: Commit** ("Add a Money type and the single GBP conversion").
 
 ### Task 1.2: Ban floats in money and domain code
 
 **Files:**
 - Test: `tests/test_no_floats.py`
 
-- [ ] **Step 1: Write the test.** `test_no_float_in_money_or_domain_code` parses `spending/money.py` and every `*/domain/**/*.py` with `ast`. It fails on any `ast.Name(id="float")` and any `ast.Constant` whose value is a `float`, listing `file:line`. Add a second test, `test_float_scanner_catches_floats`, that runs the scanner function over the source string `"x = 1.5\ny = float(2)"` and expects two hits. That proves the scanner works.
-- [ ] **Step 2: Run it.** Run `uv run pytest tests/test_no_floats.py -q`. Expected: PASS. (The rule is new and the code has no floats, so the second test is the one that proves the scanner.)
-- [ ] **Step 3: Commit** with task 1.3, since it creates the first `domain/` package.
+- [x] **Step 1: Write the test.** `test_no_float_in_money_or_domain_code` parses `spending/money.py` and every `*/domain/**/*.py` with `ast`. It fails on any `ast.Name(id="float")` and any `ast.Constant` whose value is a `float`, listing `file:line`. Add a second test, `test_float_scanner_catches_floats`, that runs the scanner function over the source string `"x = 1.5\ny = float(2)"` and expects two hits. That proves the scanner works.
+- [x] **Step 2: Run it.** Run `uv run pytest tests/test_no_floats.py -q`. Expected: PASS. (The rule is new and the code has no floats, so the second test is the one that proves the scanner.)
+- [x] **Step 3: Commit** with task 1.3, since it creates the first `domain/` package.
 
 ### Task 1.3: One upsert key for transactions
 
@@ -177,7 +177,7 @@ def test_to_gbp_rejects_non_positive_rate():
   in the provider's order. Fetch windows are whole days, so both coffees are always in
   the same fetch and get the same ordinals on every re-fetch. The id form ignores it.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_id_form_ignores_content`: same `external_id`, different amount and description, same hash.
   - `test_blank_external_id_uses_content`: `external_id=""` and `None` give the same hash.
   - `test_id_and_content_forms_never_collide`: `external_id="2026-11-01|-1234|GBP|x"` against the content form of exactly those fields gives different hashes.
@@ -187,10 +187,10 @@ def test_to_gbp_rejects_non_positive_rate():
   - `test_occurrence_ignored_in_id_form`: same `external_id`, `occurrence` 0 and 1, same hash.
   - `test_negative_occurrence_rejected`: `occurrence=-1` raises `ValueError`.
   - `test_bulk_create_upserts_on_account_and_dedupe_hash` (DB): `Transaction.objects.bulk_create([...], update_conflicts=True, unique_fields=["account", "dedupe_hash"], update_fields=["merchant"])` runs twice with a changed merchant. Afterwards there's one row with the new merchant.
-- [ ] **Step 2: Run them and see them fail.** Run `uv run pytest tests/ledger -q`. Expected: ImportError, while the upsert test passes already. That's fine, because it pins behaviour M2 relies on.
-- [ ] **Step 3: Implement.** Hash `sha256("id:" + external_id)` when `external_id` is non-empty. Otherwise hash `sha256("content:" + f"{booked_on.isoformat()}|{amount}|{currency}|{norm}|{occurrence}")`, where `norm = " ".join(description.casefold().split())`.
-- [ ] **Step 4: Run them and see them pass.** Run `uv run pytest tests/ledger -q`. Expected: PASS.
-- [ ] **Step 5: Commit** ("Derive one transaction upsert key and ban floats in domain code").
+- [x] **Step 2: Run them and see them fail.** Run `uv run pytest tests/ledger -q`. Expected: ImportError, while the upsert test passes already. That's fine, because it pins behaviour M2 relies on.
+- [x] **Step 3: Implement.** Hash `sha256("id:" + external_id)` when `external_id` is non-empty. Otherwise hash `sha256("content:" + f"{booked_on.isoformat()}|{amount}|{currency}|{norm}|{occurrence}")`, where `norm = " ".join(description.casefold().split())`.
+- [x] **Step 4: Run them and see them pass.** Run `uv run pytest tests/ledger -q`. Expected: PASS.
+- [x] **Step 5: Commit** ("Derive one transaction upsert key and ban floats in domain code").
 
 ### Task 1.4: Constraints that keep GBP amounts consistent
 
@@ -211,7 +211,7 @@ Constraint names and conditions (write them exactly):
 | `balancesnapshot_gbp_amount_matches` | `~Q(currency="GBP") \| Q(amount_gbp__isnull=True) \| Q(amount_gbp=F("amount"))` |
 | `institution_country_iso3166` | `Q(country__regex=r"^[A-Z]{2}$")` |
 
-- [ ] **Step 1: Write the failing tests** (use the existing `rejects()` helper and `make_txn`):
+- [x] **Step 1: Write the failing tests** (use the existing `rejects()` helper and `make_txn`):
   - `test_gbp_txn_amount_gbp_must_equal_amount`: GBP, amount -500, amount_gbp -499 is rejected.
   - `test_gbp_txn_cannot_have_fx_rate`: GBP with fx_rate 1.1 is rejected.
   - `test_fx_source_none_only_for_gbp`: EUR with `fx_source="none"` is rejected.
@@ -220,10 +220,10 @@ Constraint names and conditions (write them exactly):
   - `test_txn_country_must_be_two_letters` (parametrize "gb", "GBR"); `test_txn_country_blank_allowed`.
   - `test_gbp_balance_amount_gbp_must_equal_amount`; `test_institution_country_must_be_two_letters`.
   - `test_seeded_rows_satisfy_new_constraints`: no seeded institution violates. (The migration would fail anyway, so this is a cheap readability guard.)
-- [ ] **Step 2: Run them and see them fail.** Run `uv run pytest tests/test_models.py -q -k "gbp or country or fx_source or converted"`. Expected: the reject tests FAIL.
-- [ ] **Step 3: Add the constraints and run `uv run python manage.py makemigrations ledger connections`.**
-- [ ] **Step 4: Run them and see them pass.** Run `uv run pytest -q && uv run python manage.py makemigrations --check --dry-run`. Expected: PASS and "No changes detected".
-- [ ] **Step 5: Commit** ("Make the database refuse inconsistent GBP amounts").
+- [x] **Step 2: Run them and see them fail.** Run `uv run pytest tests/test_models.py -q -k "gbp or country or fx_source or converted"`. Expected: the reject tests FAIL.
+- [x] **Step 3: Add the constraints and run `uv run python manage.py makemigrations ledger connections`.**
+- [x] **Step 4: Run them and see them pass.** Run `uv run pytest -q && uv run python manage.py makemigrations --check --dry-run`. Expected: PASS and "No changes detected".
+- [x] **Step 5: Commit** ("Make the database refuse inconsistent GBP amounts").
 
 ### Task 1.5: Cross-row validators for categories, transfers and refunds
 
@@ -237,7 +237,7 @@ Constraint names and conditions (write them exactly):
   `transfer_pair_errors(out_leg: Leg, in_leg: Leg) -> list[str]`,
   `refund_link_errors(refund: Leg, original: Leg) -> list[str]`. These are pure functions. The M2 and M4 services call the same ones.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_transfer_legs_must_be_on_different_accounts`.
   - `test_transfer_out_leg_must_be_negative`; `test_transfer_in_leg_must_be_positive`.
   - `test_valid_transfer_has_no_errors`.
@@ -247,10 +247,10 @@ Constraint names and conditions (write them exactly):
     - `test_child_category_must_match_parent_is_spend`: a child of "Transfers" with `is_spend=True` raises `ValidationError` on `parent`.
     - `test_parent_is_spend_change_rejected_while_children_disagree`: flipping `is_spend` on a seeded parent that has children, through `full_clean()`, raises `ValidationError` on `is_spend`. The same change on a parent with no children is accepted.
     - `test_seeded_children_match_parent_is_spend`.
-- [ ] **Step 2: Run them and see them fail.** Run `uv run pytest tests/ledger/test_links.py tests/test_models.py -q`.
-- [ ] **Step 3: Implement.** The functions return human-readable messages. `clean()` raises `ValidationError` with them. `Category.clean` keeps the existing depth check and adds the `is_spend` check from both sides: a child must match its parent, and a saved parent can't change `is_spend` while any child has the old value (`self.children.exclude(is_spend=self.is_spend).exists()`, skipped when `self.pk` is None). To flip a whole branch, change the children first, then the parent. The admin runs `clean()`, so it can't create the drift.
-- [ ] **Step 4: Run them and see them pass.**
-- [ ] **Step 5: Commit** ("Validate transfer pairs, refunds and category spend-ness").
+- [x] **Step 2: Run them and see them fail.** Run `uv run pytest tests/ledger/test_links.py tests/test_models.py -q`.
+- [x] **Step 3: Implement.** The functions return human-readable messages. `clean()` raises `ValidationError` with them. `Category.clean` keeps the existing depth check and adds the `is_spend` check from both sides: a child must match its parent, and a saved parent can't change `is_spend` while any child has the old value (`self.children.exclude(is_spend=self.is_spend).exists()`, skipped when `self.pk` is None). A whole branch is flipped with `Category.set_branch_is_spend()`, which updates the parent and its children together. The admin runs `clean()`, so it can't create the drift.
+- [x] **Step 4: Run them and see them pass.**
+- [x] **Step 5: Commit** ("Validate transfer pairs, refunds and category spend-ness").
 
 ### Task 1.6: Enforce the module boundaries
 
@@ -263,10 +263,10 @@ Contracts:
 3. `forbidden`: `connections` must not import `notify`.
 4. `forbidden`: `ledger.domain` and `spending.money` must not import `django`. import-linter only sees third-party packages such as `django` when the root `[tool.importlinter]` table sets `include_external_packages = true`, so set it. This contract holds only because task 1.1 moved `currency_check()` out of `spending/money.py`.
 
-- [ ] **Step 1: Add the config, then run `uv add --dev import-linter && uv run lint-imports`.** Expected: "Contracts: 4 kept, 0 broken."
-- [ ] **Step 2: Check that it bites.** Temporarily add `import ledger.models` to `connections/models.py`, run `uv run lint-imports`, and confirm it reports broken. Do the same with `import django` in `ledger/domain/dedupe.py`. Then revert both.
-- [ ] **Step 3: Run `make check`.** Expected: PASS.
-- [ ] **Step 4: Commit** ("Enforce the app dependency order with import-linter").
+- [x] **Step 1: Add the config, then run `uv add --dev import-linter && uv run lint-imports`.** Expected: "Contracts: 4 kept, 0 broken."
+- [x] **Step 2: Check that it bites.** Temporarily add `import ledger.models` to `connections/models.py`, run `uv run lint-imports`, and confirm it reports broken. Do the same with `import django` in `ledger/domain/dedupe.py`. Then revert both.
+- [x] **Step 3: Run `make check`.** Expected: PASS.
+- [x] **Step 4: Commit** ("Enforce the app dependency order with import-linter").
 
 ### Task 1.7: Acceptance test for the schema
 
@@ -277,9 +277,9 @@ Contracts:
 **Interfaces:**
 - Produces fixture `db_connection`. It sets `DJANGO_SETTINGS_MODULE=spending.settings`, calls `django.setup()` once and yields `django.db.connection`. If `DATABASE_URL` is unset it calls `pytest.skip("acceptance job has no database until M1-3 (#11)")`. Later chunks reuse it. Acceptance tests that use it only read, or delete what they write.
 
-- [ ] **Step 1: Write `test_new_constraints_exist_on_staging`.** It selects `conname` from `pg_constraint` and asserts each name from the task 1.4 table is present.
-- [ ] **Step 2: Run it locally against the dev DB.** Run `DATABASE_URL=postgres://spending:spending@localhost:5432/spending API_URL=http://unused uv run --group acceptance pytest -c tests/acceptance/pytest.ini tests/acceptance/test_schema.py` after `uv run python manage.py migrate`. Expected: PASS.
-- [ ] **Step 3: Commit** ("Check the new constraints on staging"), then push and run `make check`.
+- [x] **Step 1: Write `test_new_constraints_exist_on_staging`.** It selects `conname` from `pg_constraint` and asserts each name from the task 1.4 table is present.
+- [x] **Step 2: Run it locally against the dev DB.** Run `DATABASE_URL=postgres://spending:spending@localhost:5432/spending API_URL=http://unused uv run --group acceptance pytest -c tests/acceptance/pytest.ini tests/acceptance/test_schema.py` after `uv run python manage.py migrate`. Expected: PASS.
+- [x] **Step 3: Commit** ("Check the new constraints on staging"), then push and run `make check`.
 
 ---
 
