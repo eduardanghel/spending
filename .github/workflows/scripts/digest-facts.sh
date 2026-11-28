@@ -12,6 +12,14 @@ mkdir -p .agent
     --jq '.[] | "- #\(.number) \(.title) [\([.labels[].name] | join(", "))] \(.url)"'
   gh pr list -R "$R" --label needs-human --state open --json number,title,url --jq '.[] | "- PR #\(.number) \(.title) \(.url)"'
   echo
+  echo "## Steering"
+  echo "Priority issues:"
+  gh issue list -R "$R" --label priority --state open --json number,title --jq 'if length == 0 then "- none" else .[] | "- #\(.number) \(.title)" end'
+  echo "Held PRs:"
+  gh pr list -R "$R" --label held --state open --json number,title --jq 'if length == 0 then "- none" else .[] | "- #\(.number) \(.title)" end'
+  echo "PRs with Eddie's feedback:"
+  gh pr list -R "$R" --label eddie --state open --json number,title --jq 'if length == 0 then "- none" else .[] | "- #\(.number) \(.title)" end'
+  echo
   echo "## Release issues open"
   gh issue list -R "$R" --label release --state open --json number,title,url --jq '.[] | "- #\(.number) \(.title) \(.url)"'
   echo

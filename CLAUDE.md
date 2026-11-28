@@ -49,6 +49,8 @@ Decide everything yourself and record it as a **Ruling** (`decision - why - cost
 in your PR summary, or in `docs/decisions.md` if it outlives the PR. A reversible wrong call
 costs some rework. A run parked on a question costs a day.
 
+Eddie can steer at any time. Everything he says on a PR has to be done before it merges. An issue he opens is built, and one he marks `priority` goes first, with other open PRs held until it lands. Then they're brought in line with it.
+
 **Ask only for these** (return `needs_approval` with a self-contained question). The
 workflow tags `@eduardanghel` in the issue, which emails him, and he replies there:
 1. Spending money, or a new paid service or plan.
