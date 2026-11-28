@@ -170,7 +170,7 @@ Add to §10: "JSON logs redact exception messages. Our own exceptions subclass
 - The `Connection` admin shows and edits `external_id`, so Eddie can attach a bank that
   discovery couldn't match (S§4.3). The `Account` admin can edit `type` and `is_active`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 @pytest.mark.django_db
@@ -188,23 +188,23 @@ Also a migration round-trip test with `MigrationExecutor`: migrate to `0004`, cr
 synthetic `enable_banking` institution, migrate to `0005`, then back, and check its
 `connector_type` each way.
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `uv run pytest tests/test_models.py tests/connections/test_banksync_migration.py -v`
 Expected: FAIL
 
-- [ ] **Step 3: Edit the models, run `uv run python manage.py makemigrations`, write the data migration, update the admin**
+- [x] **Step 3: Edit the models, run `uv run python manage.py makemigrations`, write the data migration, update the admin**
 
 The old seed migration `0002_seed_institutions.py` is a no-op since #91 and stays so.
 Replace every remaining `ENABLE_BANKING` / `enable_banking` reference in code (not in
 old migrations). The Terraform `enable-banking-key` container stays (S Ruling 16).
 
-- [ ] **Step 4: Run the tests and `makemigrations --check`**
+- [x] **Step 4: Run the tests and `makemigrations --check`**
 
 Run: `uv run pytest tests/test_models.py tests/connections -v && uv run python manage.py makemigrations --check --dry-run`
 Expected: PASS, "No changes detected"
 
-- [ ] **Step 5: Commit** — `Expand the schema for BankSync and the M2 stages`
+- [x] **Step 5: Commit** — `Expand the schema for BankSync and the M2 stages`
 
 ### Task 1.3: Connector contract and registry
 

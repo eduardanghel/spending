@@ -37,8 +37,18 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
         "category",
         "status",
         "needs_review",
+        "review_reason",
     )
-    list_filter = ("needs_review", "status", "flow_kind", "currency", "account", "category")
+    list_filter = (
+        "needs_review",
+        "review_reason",
+        "flow_kind_locked",
+        "status",
+        "flow_kind",
+        "currency",
+        "account",
+        "category",
+    )
     search_fields = ("merchant", "description", "external_id")
     date_hierarchy = "booked_on"
     raw_id_fields = ("account", "category", "trip")

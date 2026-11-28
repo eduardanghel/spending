@@ -118,6 +118,10 @@ class Transaction(models.Model):
         PENDING = "pending", "Pending"
         BOOKED = "booked", "Booked"
 
+    class ReviewReason(models.TextChoices):
+        TRANSFER_AMBIGUOUS = "transfer_ambiguous", "Transfer ambiguous"
+        TRANSFER_UNMATCHED = "transfer_unmatched", "Transfer unmatched"
+
     class FxSource(models.TextChoices):
         NONE = "none", "Already GBP"
         ECB = "ecb", "ECB reference rate"
@@ -153,6 +157,10 @@ class Transaction(models.Model):
         Trip, null=True, blank=True, on_delete=models.SET_NULL, related_name="transactions"
     )
     needs_review = models.BooleanField(default=False)
+    review_reason = models.CharField(
+        max_length=30, choices=ReviewReason.choices, blank=True, default="", db_default=""
+    )
+    flow_kind_locked = models.BooleanField(default=False, db_default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
