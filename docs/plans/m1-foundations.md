@@ -79,7 +79,7 @@ Each chunk is one PR and one issue (see `m1-foundations.issues.json`). Run them 
   `connections/models.py`, `ledger/models.py` and `insights/models.py`. The migrations hold
   the serialised constraint, not a reference to the function, so the move adds no migration.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 @pytest.mark.parametrize("bad", [1.0, True, Decimal("1"), "1"])
@@ -146,11 +146,11 @@ def test_to_gbp_rejects_non_positive_rate():
 
 (Add full type annotations when writing them out. mypy runs on tests.)
 
-- [ ] **Step 2: Run and see them fail.** Run `uv run pytest tests/test_money.py -q`. Expected: ImportError for `Money`.
-- [ ] **Step 3: Implement in `spending/money.py`.** `_EXPONENTS` lists only the non-2 codes: 0 for JPY, KRW, ISK, CLP, VND, UGX, PYG, XAF, XOF, XPF, RWF, and 3 for BHD, KWD, JOD, OMR, TND, IQD, LYD. Every other valid code is 2. Validate with `type(x) is int` so `bool` is rejected. `to_gbp` computes `Decimal(minor) * rate * Decimal(10) ** (2 - exponent)` and calls `.quantize(Decimal(1), rounding=ROUND_HALF_EVEN)`.
-- [ ] **Step 4: Move `currency_check()` to `spending/constraints.py`** and fix the three imports.
-- [ ] **Step 5: Run and see them pass.** Run `uv run pytest -q && uv run python manage.py makemigrations --check --dry-run`. Expected: all pass, and "No changes detected".
-- [ ] **Step 6: Commit** ("Add a Money type and the single GBP conversion").
+- [x] **Step 2: Run and see them fail.** Run `uv run pytest tests/test_money.py -q`. Expected: ImportError for `Money`.
+- [x] **Step 3: Implement in `spending/money.py`.** `_EXPONENTS` lists only the non-2 codes: 0 for JPY, KRW, ISK, CLP, VND, UGX, PYG, XAF, XOF, XPF, RWF, and 3 for BHD, KWD, JOD, OMR, TND, IQD, LYD. Every other valid code is 2. Validate with `type(x) is int` so `bool` is rejected. `to_gbp` computes `Decimal(minor) * rate * Decimal(10) ** (2 - exponent)` and calls `.quantize(Decimal(1), rounding=ROUND_HALF_EVEN)`.
+- [x] **Step 4: Move `currency_check()` to `spending/constraints.py`** and fix the three imports.
+- [x] **Step 5: Run and see them pass.** Run `uv run pytest -q && uv run python manage.py makemigrations --check --dry-run`. Expected: all pass, and "No changes detected".
+- [x] **Step 6: Commit** ("Add a Money type and the single GBP conversion").
 
 ### Task 1.2: Ban floats in money and domain code
 

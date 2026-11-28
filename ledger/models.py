@@ -7,7 +7,8 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import F, Q
 
-from spending.money import FX_RATE_DECIMALS, FX_RATE_DIGITS, currency_check
+from spending.constraints import currency_check
+from spending.money import FX_RATE_DECIMALS, FX_RATE_DIGITS
 
 
 class FlowKind(models.TextChoices):

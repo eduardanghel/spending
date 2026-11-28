@@ -3,7 +3,7 @@
 from django.db import models
 from django.db.models import Q
 
-from spending.money import currency_check
+from spending.constraints import currency_check
 
 
 class Budget(models.Model):
