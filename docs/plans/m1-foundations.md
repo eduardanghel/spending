@@ -741,7 +741,7 @@ Values, from spec section 4.6:
     - an email not in `ADMIN_EMAILS` gives 403;
     - otherwise `User.objects.get_or_create(username=email)` with `email`, `is_staff=True`, `is_superuser=True` and an unusable password on create, followed by `login()` unless the session user already matches.
 
-- [ ] **Step 1: Write the failing tests.** Generate a P-256 key in the test with `cryptography`, sign with `google.auth.crypt.es256.ES256Signer` and `google.auth.jwt.encode`, and pass `certs={kid: public_pem}`. Patch `spending.iap.fetch_certs` in the middleware tests. Use `aud=/projects/123/locations/europe-west2/services/admin`.
+- [x] **Step 1: Write the failing tests.** Generate a P-256 key in the test with `cryptography`, sign with `google.auth.crypt.es256.ES256Signer` and `google.auth.jwt.encode`, and pass `certs={kid: public_pem}`. Patch `spending.iap.fetch_certs` in the middleware tests. Use `aud=/projects/123/locations/europe-west2/services/admin`.
   - `test_valid_token_returns_email`.
   - `test_expired_token_rejected`.
   - `test_wrong_audience_rejected`.
@@ -754,8 +754,8 @@ Values, from spec section 4.6:
   - `test_second_request_reuses_session`.
   - `test_admin_login_redirects_when_iap_configured`.
   - `test_rejected_token_log_has_no_token`.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_iap.py -q && make check`.
-- [ ] **Step 3: Commit** ("Log admins in only from a verified IAP identity").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_iap.py -q && make check`.
+- [x] **Step 3: Commit** ("Log admins in only from a verified IAP identity").
 
 ### Task 6.2: Confirm the Terraform IAP schema
 

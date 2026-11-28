@@ -48,6 +48,8 @@ def check_iap_audience(env: Mapping[str, str]) -> None:
 SERVICE_ROLE = resolve_service_role(os.environ)
 check_iap_audience(os.environ)
 IAP_AUDIENCE = os.environ.get("IAP_AUDIENCE", "")
+_admin_emails = os.environ.get("ADMIN_EMAILS", "").split(",")
+ADMIN_EMAILS = [e.strip().lower() for e in _admin_emails if e.strip()]
 
 ALLOWED_HOSTS = [h for h in os.environ.get("ALLOWED_HOSTS", "*").split(",") if h]
 CSRF_TRUSTED_ORIGINS = [o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o]
@@ -79,6 +81,12 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
+
+if IAP_AUDIENCE:
+    MIDDLEWARE.insert(
+        MIDDLEWARE.index("django.contrib.auth.middleware.AuthenticationMiddleware") + 1,
+        "spending.iap.IapAuthMiddleware",
+    )
 
 ROOT_URLCONF = "spending.urls"
 WSGI_APPLICATION = "spending.wsgi.application"
