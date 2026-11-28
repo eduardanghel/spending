@@ -17,4 +17,11 @@ Go through every criterion: **met** (cite the evidence), **not met** (what you o
 or **unverifiable** (why, and what test would make it verifiable). Return `pass` only if
 every criterion is met. Unverifiable counts as a fail unless the criterion can't be checked
 on staging by nature, for example because it needs real bank data. Say so explicitly in that case.
+
+If a criterion can't be checked **yet**, only because something hasn't happened (a scheduled
+job hasn't fired, a window hasn't passed) and nothing you saw is wrong, return `wait`, not
+`fail`. Set `retry_after` to the earliest time it can be checked, in UTC ISO 8601 (for
+example `2026-11-28T18:10:00Z`), and leave some margin. A fail re-queues the issue as a bug
+for a build agent, and there is nothing for it to fix. Never use `wait` for something that
+is broken, or for a test that doesn't exist.
 `summary` is the verification report in markdown.

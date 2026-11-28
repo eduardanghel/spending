@@ -17,6 +17,13 @@ clear_tries() {  # $1 = pr|issue: a completed review/verify resets its retry cou
   done
 }
 
+clear_waits() {  # verify "not yet" rounds on this issue
+  local l
+  for l in $(gh issue view "$NUMBER" -R "$R" --json labels --jq '.labels[].name | select(startswith("wait-"))'); do
+    gh issue edit "$NUMBER" -R "$R" --remove-label "$l" >/dev/null || true
+  done
+}
+
 ask_owner() {  # $1 = issue/PR number, $2 = heading, $3 = text
   gh issue edit "$1" -R "$R" --add-label needs-human >/dev/null
   gh issue comment "$1" -R "$R" --body "@$OWNER **$2** · $run
@@ -91,6 +98,21 @@ Issue: #$NUMBER · $run
       gh pr create -R "$R" --base main --head "$BRANCH" --title "$title" --body "$body" "${labels[@]}" >/dev/null
     fi
     gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
+
+  build:no_change)
+    # Nothing to fix, so there's no PR. Check the issue again on staging instead; the
+    # orchestrator redeploys first for a failed deploy. The attempt cap still applies.
+    if ! gh issue view "$NUMBER" -R "$R" --json labels | jq -e '[.labels[].name] | index("bug")' >/dev/null; then
+      gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
+      gh issue comment "$NUMBER" -R "$R" --body "The build said no change was needed, but that's only for bugs. Retrying · $run" >/dev/null
+      exit 1
+    fi
+    gh issue edit "$NUMBER" -R "$R" --remove-label in-progress --remove-label ready --add-label verifying >/dev/null
+    gh issue comment "$NUMBER" -R "$R" --body "### No code change needed · $run
+
+$summary
+
+Back to verification on staging." >/dev/null ;;
 
   plan:incomplete|build:incomplete)
     # Progress is pushed; the orchestrator re-dispatches it (attempt cap still applies).
@@ -200,7 +222,7 @@ $summary" >/dev/null
     fi ;;
 
   verify:pass)
-    clear_tries issue
+    clear_tries issue; clear_waits
     gh issue comment "$NUMBER" -R "$R" --body "### Verified on staging ($SHA) · $run
 
 $summary" >/dev/null
@@ -208,13 +230,44 @@ $summary" >/dev/null
     gh issue close "$NUMBER" -R "$R" --reason completed >/dev/null ;;
 
   verify:fail)
-    clear_tries issue
+    clear_tries issue; clear_waits
     gh issue comment "$NUMBER" -R "$R" --body "### Verification failed on staging ($SHA) · $run
 
 $summary
 
 Re-queued as a bug. The next build run reads this report." >/dev/null
     gh issue edit "$NUMBER" -R "$R" --remove-label verifying --add-label bug --add-label ready >/dev/null ;;
+
+  verify:wait)
+    # Not checkable yet (a scheduled job hasn't fired, say). Stay in verification and
+    # look again after retry_after, instead of re-queueing a bug with nothing to fix.
+    clear_tries issue
+    waits=$(gh issue view "$NUMBER" -R "$R" --json labels --jq '[.labels[].name | select(startswith("wait-"))] | length')
+    if [ "$waits" -ge 3 ]; then   # Eddie's reply clears the wait-N labels and needs-human
+      ask_owner "$NUMBER" "Verification is still waiting after 3 tries" "$summary
+
+The verifier keeps saying it can't check this yet. Reply with how to proceed, for example which criterion to drop or how else to check it, and it will be verified again."
+      exit 0
+    fi
+    after=$(date -u -d "$(field retry_after)" +%s 2>/dev/null || true)
+    now=$(date -u +%s)
+    # Unparseable or in the past: an hour. Further than a week out: a week.
+    if [ -z "$after" ] || [ "$after" -le "$now" ]; then after=$(( now + 3600 )); fi
+    if [ "$after" -gt $(( now + 7 * 86400 )) ]; then after=$(( now + 7 * 86400 )); fi
+    # A deploy fix in verification holds up all new builds, so it never waits long:
+    # after a few short waits Eddie is asked instead.
+    if gh issue view "$NUMBER" -R "$R" --json labels | jq -e '[.labels[].name] | index("deploy-failure")' >/dev/null &&
+       [ "$after" -gt $(( now + 6 * 3600 )) ]; then
+      after=$(( now + 6 * 3600 ))
+    fi
+    gh label create "wait-$((waits + 1))" -R "$R" --color EDEDED --force >/dev/null
+    gh issue edit "$NUMBER" -R "$R" --add-label "wait-$((waits + 1))" >/dev/null
+    gh issue comment "$NUMBER" -R "$R" --body "### Not verifiable yet on staging ($SHA) · $run
+
+$summary
+
+It will be verified again after $(date -u -d "@$after" '+%H:%M UTC on %a %d %b').
+<!-- verify-after: $after -->" >/dev/null ;;
 
   *)
     echo "::error::unexpected result '$status' for mode $MODE"; exit 1 ;;

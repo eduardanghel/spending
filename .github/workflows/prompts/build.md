@@ -20,6 +20,12 @@ If the issue is a bug (label `bug`, for example a failed staging deploy or faile
 verification), use **superpowers:systematic-debugging**: find the root cause, write a
 failing regression test, fix it, and verify it.
 
+Sometimes there's nothing to fix: a verification failed only because something hadn't
+happened yet, or a deploy failed for a reason outside the code that has since gone away.
+Prove that with evidence from staging, don't push a branch, and return `no_change` with the
+evidence as the summary. The issue goes back to verification (after a fresh staging deploy,
+for a failed deploy). Never use it to skip a fix you found hard.
+
 The issue's acceptance criteria are the bar. Before finishing, apply
 superpowers:verification-before-completion: re-read every criterion and confirm each one
 with fresh command output. Make sure the acceptance tests for this chunk exist in

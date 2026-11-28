@@ -61,7 +61,7 @@ mkdir -p .agent
   echo
   echo "## Staging"
   gh run list -R "$R" --workflow deploy-staging.yml --limit 1 --json conclusion,headSha,createdAt --jq '.[] | "Last deploy: \(.conclusion) at \(.headSha[:7]) (\(.createdAt))"'
-  echo "Health: $(curl -s --max-time 10 "${STAGING_API_URL}/health" || echo unreachable)"
+  echo "Health: $(curl -s --max-time 30 --retry 2 --retry-all-errors "${STAGING_API_URL}/health" || echo unreachable)"
   echo
   echo "## Pipeline paused: ${AGENTS_PAUSED:-false}"
 } > .agent/facts.md
