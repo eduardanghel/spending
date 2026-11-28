@@ -21,6 +21,7 @@ def test_deployed_logging_is_json(django_settings: None) -> None:
     formatter = _root_json_formatter()
     record = logging.LogRecord("acceptance", logging.INFO, __file__, 1, "hello", None, None)
     payload = json.loads(formatter.format(record))
+    assert payload["severity"] == "INFO"
     assert payload["serviceContext"]["version"] == os.environ["APP_VERSION"]
 
 
