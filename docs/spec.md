@@ -66,7 +66,7 @@ Five connectors cover all 19 providers: one aggregator handles 10, two native AP
 | BCR | RO | Current | Enable Banking |  |
 | CEC Bank | RO | Current | Enable Banking | Confirm in Enable Banking's bank list |
 | Trading 212 | UK | Broker + card | T212 API + CSV | API covers Invest/ISA; card spend via CSV export |
-| Schwab | US | Broker | Schwab Trader API | OAuth; weekly re-login |
+| Schwab | US | Broker | BankSync | Net worth only; BankSync holds the login |
 | Amex US | US | Card | SimpleFIN Bridge | Confirm coverage before paying |
 | HSBC US | US | Current | SimpleFIN Bridge | Confirm coverage before paying |
 | UBS | CH | Current | File: camt.053 | No individual access to bLink |
@@ -77,11 +77,11 @@ Five connectors cover all 19 providers: one aggregator handles 10, two native AP
 
 **Connector contract.** Every connector implements `list_accounts()`, `fetch_balances()` and `fetch_transactions(since)`, and returns raw payloads that are stored before they're normalised. File importers implement `parse(file) -> RawTransaction[]` and are picked by detecting the file type.
 
-**Consent lifecycle.** Store each link's expiry. Push a renewal reminder 7 days before it expires; the renewal deep-links to the bank's redirect flow. Schwab's refresh token gets a reminder every 6 days.
+**Consent lifecycle.** Store each link's expiry. Push a renewal reminder 7 days before it expires; the renewal deep-links to the bank's redirect flow.
 
-**Accounts to open:** an Enable Banking production app in restricted mode (free, own accounts only), a Schwab developer app, a Trading 212 API key (read scopes only), SimpleFIN Bridge ($15/year).
+**Accounts to open:** an Enable Banking production app in restricted mode (free, own accounts only), a Trading 212 API key (read scopes only), SimpleFIN Bridge ($15/year).
 
-Sources: [Enable Banking linked accounts](https://enablebanking.com/docs/api/linked-accounts/) · [Trading 212 API](https://docs.trading212.com/api.md) · [Schwab Trader API](https://developer.schwab.com/products/trader-api--individual) · [SimpleFIN Bridge](https://bridge.simplefin.org) · [bLink](https://blink.six-group.com/en/get-started/guide-for-fintechs)
+Sources: [Enable Banking linked accounts](https://enablebanking.com/docs/api/linked-accounts/) · [Trading 212 API](https://docs.trading212.com/api.md) · [SimpleFIN Bridge](https://bridge.simplefin.org) · [bLink](https://blink.six-group.com/en/get-started/guide-for-fintechs)
 
 ## Domain logic
 
@@ -214,7 +214,7 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 
 1. **Foundations:** repo, Django apps, models, Terraform for GCP, CI/CD, IAP-protected admin.
 2. **Enable Banking + core ledger:** 10 UK/EU providers, ingest, normalise, FX, transfer matching, 12-month backfill. *Exit: the month's spend total reconciles with statements to within £5.*
-3. **Remaining connectors:** SimpleFIN (Amex US, HSBC US), Schwab, Trading 212 API + card CSV, file importers for UBS camt.053, Swisscard, Alpian and Robinhood.
+3. **Remaining connectors:** SimpleFIN (Amex US, HSBC US), Schwab via BankSync, Trading 212 API + card CSV, file importers for UBS camt.053, Swisscard, Alpian and Robinhood.
 4. **Insights:** categorisation with rules + Vertex AI + review inbox, refunds, subscriptions, trips, budgets, net worth, debt terms.
 5. **iOS app:** auth, five tabs, widget, share extension, push notifications; TestFlight.
 6. **Hardening:** consent-renewal flows, alert tuning, weekly `pg_dump` to a locked bucket, backup restore drill, cost check.
@@ -229,7 +229,7 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 | Claude on Vertex AI (only uncategorised merchants after rules) | £1–3 |
 | SimpleFIN Bridge ($15/year) | £1 |
 | Apple Developer Program ($99/year) | £6.50 |
-| Enable Banking, Trading 212 and Schwab APIs | £0 |
+| Enable Banking and Trading 212 APIs | £0 |
 | **Total** | **£25–38** |
 
 **Risks**
@@ -240,7 +240,6 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 | SimpleFIN lacks Amex US or HSBC US | Check before paying; fall back to CSV import |
 | Background-sync limits or re-auth friction | Push reminders before expiry; sync on app open counts as a user-present session |
 | Wrong transfer matching inflates spend | Matching tests on real fixtures; unmatched candidates go to the inbox, never silently counted |
-| Schwab weekly re-login lapses | Day-6 push reminder; Schwab is net worth only, so missed days don't affect spend |
 | Single-user app holding high-value data | IAP, private DB, KMS, no stored keys, read-only scopes |
 
 **Open questions**
@@ -264,3 +263,4 @@ category need Eddie's sign-off first.
 | 2026-11-28 | Adds model `JobRun` in a new `ops` app: 19 models in five apps. | The pipeline mixes stages from `ledger` and `insights`, so its orchestration must live above both. A run record makes "last successful sync" a query for the daily health check. | `docs/architecture.md` sections 2 and 5 |
 | 2026-11-28 | Clarified that the weekly `pg_dump` to a locked bucket is built in M6, as the milestone list says, not in M1. | Locking a bucket retention policy is irreversible and needs Eddie's sign-off. The restore drill that proves the dumps work is in M6, and no real data exists before M2. | <https://cloud.google.com/storage/docs/bucket-lock> |
 | 2026-11-28 | Running costs list the staging Cloud SQL instance. The total goes from £17–26 to £25–38. Also states one project per environment. | Staging is a separate project (decisions log, setup) and needs a real database for acceptance tests. Issue #11 asks for it. | `docs/decisions.md` (setup); issue #11; <https://cloud.google.com/sql/pricing> |
+| 2026-11-28 | Schwab comes through BankSync instead of the Schwab Trader API. Drops the Schwab developer app, its weekly OAuth re-login and the day-6 reminder. | Eddie confirmed BankSync covers the US accounts (#4, #1), so a second OAuth integration with a weekly re-login buys nothing. | Issue #4; <https://banksync.io/docs/api/reference> |
