@@ -1,0 +1,5 @@
+{"success": true, "data": [
+ {"id": "bank_001", "name": "Example Bank", "source": "plaid", "type": "bank", "institutionId": "ins_example_1",
+  "connectionStatus": {"connected": true, "status": "ok", "errorCode": null, "errorMessage": null, "lastCheckedAt": "2026-11-27T08:00:00Z", "source": "plaid"},
+  "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-11-27T08:00:00Z"}
+]}

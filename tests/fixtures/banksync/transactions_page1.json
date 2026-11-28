@@ -1,0 +1,7 @@
+{"success": true,
+ "data": [
+  {"id": "txn_001", "date": "2026-11-20", "description": "EXAMPLE COFFEE LONDON", "amount": -3.5, "creditAmount": 0, "debitAmount": 3.5, "currency": "GBP", "category": "Eating out", "type": "card", "pending": false, "accountId": "acc_001", "bankId": "bank_001", "merchantName": "Example Coffee"},
+  {"id": "txn_002", "date": "2026-11-21", "description": "EXAMPLE PAYROLL", "amount": 2000.0, "creditAmount": 2000.0, "debitAmount": 0, "currency": "GBP", "category": "Income", "type": "transfer", "pending": false, "accountId": "acc_001", "bankId": "bank_001"}
+ ],
+ "meta": {"count": 2, "cursor": "cur_abc123", "hasMore": true, "from": "2026-11-14", "to": "2026-11-28", "partial": false},
+ "modified": [], "removed": [], "links": {"next": null}}

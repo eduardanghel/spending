@@ -1,4 +1,4 @@
-"""BankSync: a read-only HTTP client, and (in later tasks) the connector built on it.
+"""BankSync: a read-only HTTP client, and the connector built on it.
 
 The client can only send GET requests to five known paths. Error text carries the status,
 a short BankSync reference and our own code, never the response body.
@@ -9,13 +9,22 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
 import httpx
+from django.utils import timezone
 
-from connections.connectors.base import ConnectorError, SkipAccount
+from connections.connectors.base import (
+    AccountInfo,
+    ConnectorError,
+    RawPayload,
+    SkipAccount,
+)
+from connections.domain.banksync import parse_accounts
 from connections.domain.ids import ID_PATTERN
+from connections.domain.raw import content_hash
 from spending.errors import SafeError
 
 _ID = ID_PATTERN
@@ -196,3 +205,95 @@ class BankSyncClient:
             cache=response.headers.get("X-BankSync-Cache", ""),
             age=int(age_text) if age_text.isascii() and age_text.isdigit() else None,
         )
+
+
+class BankSyncConnector:
+    """Reads one BankSync bank (a Connection) through a shared client."""
+
+    def __init__(self, client: BankSyncClient, bank_id: str) -> None:
+        self._client = client
+        self._bank_id = bank_id
+
+    def _base(self) -> str:
+        return f"/v1/banks/{self._bank_id}/accounts"
+
+    def list_accounts(self) -> tuple[RawPayload, list[AccountInfo]]:
+        response = self._client.get(self._base())
+        infos = parse_accounts(response.body)
+        # accountNumber is never stored (spec 4.3), so drop it before the payload is built.
+        body = {
+            **response.body,
+            "data": [
+                {k: v for k, v in entry.items() if k != "accountNumber"}
+                for entry in response.body["data"]
+            ],
+        }
+        payload = {"source": "banksync", "bank_id": self._bank_id, "body": body}
+        return RawPayload("accounts", payload, timezone.now()), infos
+
+    def fetch_transactions(self, account_external_id: str, since: date, until: date) -> RawPayload:
+        try:
+            gathered = self._read_window(account_external_id, since, until)
+        except RestartPagination:
+            # BankSync lost the cursor: throw the pages away and read the window again, once.
+            try:
+                gathered = self._read_window(account_external_id, since, until)
+            except RestartPagination:
+                raise ConnectorError("pagination_failed") from None
+        pages, cache, age = gathered
+        payload: dict[str, Any] = {
+            "source": "banksync",
+            "bank_id": self._bank_id,
+            "account_id": account_external_id,
+            "from": since.isoformat(),
+            "to": until.isoformat(),
+            "pages": pages,
+            "cache": cache,
+            "age": age,
+        }
+        payload["content_hash"] = content_hash(payload)
+        return RawPayload("transactions", payload, timezone.now(), account_external_id)
+
+    def _read_window(
+        self, account_id: str, since: date, until: date
+    ) -> tuple[list[list[Any]], list[str], list[int | None]]:
+        path = f"{self._base()}/{account_id}/transactions"
+        params = {"from": since.isoformat(), "to": until.isoformat()}
+        pages: list[list[Any]] = []
+        cache: list[str] = []
+        age: list[int | None] = []
+        seen_cursors: set[str] = set()
+        while True:
+            response = self._client.get(path, params)
+            data, meta = response.body.get("data"), response.body.get("meta")
+            if not isinstance(data, list) or not isinstance(meta, dict):
+                raise ConnectorError("bad_response")
+            pages.append(data)
+            cache.append(response.cache)
+            age.append(response.age)
+            if not meta.get("hasMore"):
+                return pages, cache, age
+            cursor = meta.get("cursor")
+            if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
+                raise ConnectorError("bad_response")
+            seen_cursors.add(cursor)
+            params = {**params, "cursor": cursor}
+
+    def fetch_balance(self, account_external_id: str) -> RawPayload | None:
+        try:
+            response = self._client.get(f"{self._base()}/{account_external_id}/balances")
+        except NoBalance:
+            return None
+        body = response.body.get("data")
+        if not isinstance(body, dict):
+            raise ConnectorError("bad_response")
+        payload: dict[str, Any] = {
+            "source": "banksync",
+            "bank_id": self._bank_id,
+            "account_id": account_external_id,
+            "body": body,
+            "cache": [response.cache],
+            "age": [response.age],
+        }
+        payload["content_hash"] = content_hash(payload)
+        return RawPayload("balances", payload, timezone.now(), account_external_id)

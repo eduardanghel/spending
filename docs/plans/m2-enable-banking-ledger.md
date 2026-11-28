@@ -516,11 +516,11 @@ def make_http_client() -> httpx.Client   # base_url, timeout Timeout(30, connect
   BankSync always sends a transaction `id`, so the content-hash `occurrence` path is
   unused for BankSync (M1 follow-up on `occurrence` ordinals).
 
-- [ ] **Step 1: Write the failing tests** — `test_window_follows_cursor_into_one_envelope`, `test_restart_pagination_once_then_fails`, `test_content_hash_ignores_cache_headers`, `test_501_balance_is_none`, `test_account_type_mapping` (parametrised: `"Checking"`→current, `"credit card"`→card, `"CREDIT_CARD"`→card, `"Mortgage"`→loan, `"crypto"`→None).
-- [ ] **Step 2: Run them to verify they fail**
-- [ ] **Step 3: Implement**
-- [ ] **Step 4: Run** `uv run pytest tests/connections -v` — expect PASS.
-- [ ] **Step 5: Commit** — `Fetch BankSync accounts, transaction windows and balances`
+- [x] **Step 1: Write the failing tests** — `test_window_follows_cursor_into_one_envelope`, `test_restart_pagination_once_then_fails`, `test_content_hash_ignores_cache_headers`, `test_501_balance_is_none`, `test_account_type_mapping` (parametrised: `"Checking"`→current, `"credit card"`→card, `"CREDIT_CARD"`→card, `"Mortgage"`→loan, `"crypto"`→None).
+- [x] **Step 2: Run them to verify they fail**
+- [x] **Step 3: Implement**
+- [x] **Step 4: Run** `uv run pytest tests/connections -v` — expect PASS.
+- [x] **Step 5: Commit** — `Fetch BankSync accounts, transaction windows and balances`
 
 ### Task 2.3: Discovery and wiring into the sync
 

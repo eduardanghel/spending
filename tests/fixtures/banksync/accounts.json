@@ -1,0 +1,4 @@
+{"success": true, "data": [
+ {"id": "acc_001", "bankId": "bank_001", "accountNumber": "00000000", "accountName": "Everyday Current", "accountType": "Checking", "balance": 1250.55, "availableBalance": 1450.55, "currency": "gbp"},
+ {"id": "acc_002", "bankId": "bank_001", "accountNumber": "11111111", "accountName": null, "accountType": "credit card", "balance": 320.10, "availableBalance": null, "currency": "GBP"}
+]}

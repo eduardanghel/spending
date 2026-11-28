@@ -1,0 +1,1 @@
+{"success": false, "error": "Reconnect required", "code": "reauth_required", "recovery": {"action": "reconnect"}, "referenceId": "ref_reauth_1", "details": null, "reconnectUrl": "https://example.invalid/reconnect"}
