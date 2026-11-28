@@ -150,6 +150,7 @@ jobs:
           SHA: ${{ steps.ctx.outputs.sha }}
           RESULT: ${{ steps.claude.outputs.structured_output }}
           OUTCOME: ${{ steps.claude.outcome }}
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: '"$RUNNER_TEMP/ctl/scripts/agent-report.sh"'
 

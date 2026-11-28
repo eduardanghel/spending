@@ -14,8 +14,9 @@
 #   7. Otherwise                                                -> next ready issue (plan or build)
 #
 # Labels: ready, in-progress, verifying, agent-pr, kind:plan, kind:chunk, bug,
-#         deploy-failure, needs-human, human-task, hold, draft, release,
-#         fix-N (rounds on a PR), attempt-N (runs on an issue).
+#         deploy-failure, needs-human, human-task, hold, draft, release, cooldown,
+#         fix-N (rounds on a PR), attempt-N (runs on an issue),
+#         try-N (review/verify runs that ended without a result).
 set -euo pipefail
 
 R="${GITHUB_REPOSITORY:?}"
@@ -33,6 +34,31 @@ dispatch() { act gh workflow run agent.yml -R "$R" --ref main -f mode="$1" -f nu
 ensure_label() { act gh label create "$1" -R "$R" --color "${2:-EDEDED}" --force >/dev/null; }
 
 if [ "${AGENTS_PAUSED:-false}" = true ]; then log "paused (repo variable AGENTS_PAUSED=true)"; exit 0; fi
+
+# --- 0. Usage-limit cooldown (set by agent-report.sh) ---------------------------------
+cool=$(gh issue list -R "$R" --label cooldown --state open --json number,body --jq '.[0] // empty')
+if [ -n "$cool" ]; then
+  until_ts=$(jq -r .body <<<"$cool" | sed -n 's/.*<!-- until: \([0-9]*\) -->.*/\1/p' | head -1)
+  if [ -n "$until_ts" ] && [ "$(date +%s)" -lt "$until_ts" ]; then
+    log "cooling down after a usage limit until $(date -u -d "@$until_ts" +%H:%MZ)"; exit 0
+  fi
+  act gh issue close "$(jq -r .number <<<"$cool")" -R "$R" --reason completed --comment "Limit window passed; resuming."
+fi
+
+# Review and verify runs get the same retry cap as builds: a run that keeps dying
+# without a result goes to Eddie instead of looping.
+dispatch_capped() {  # $1 = mode, $2 = number, $3 = pr|issue
+  local tries
+  tries=$(gh "$3" view "$2" -R "$R" --json labels --jq '[.labels[].name | select(startswith("try-"))] | length')
+  if [ "$tries" -ge "$MAX_ATTEMPTS" ]; then
+    act gh "$3" edit "$2" -R "$R" --add-label needs-human
+    act gh "$3" comment "$2" -R "$R" --body "@$OWNER The $1 agent failed $MAX_ATTEMPTS times in a row without a result, so this is parked. The run logs are in the Actions tab. Reply here to retry."
+    return
+  fi
+  ensure_label "try-$((tries + 1))"
+  act gh "$3" edit "$2" -R "$R" --add-label "try-$((tries + 1))"
+  dispatch "$1" "$2"
+}
 
 active_runs() {
   gh run list -R "$R" --workflow "$1" --limit 30 --json status,event \
@@ -85,7 +111,7 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
   esac
   if [ -z "$blocked_reason" ]; then
     case "$review" in
-      "") log "PR #$pr: CI green, dispatching independent review"; dispatch review "$pr"; exit 0 ;;
+      "") log "PR #$pr: CI green, dispatching independent review"; dispatch_capped review "$pr" pr; exit 0 ;;
       failure) blocked_reason="the independent review requested changes" ;;
       success) ;;
       *) log "PR #$pr: review status '$review'"; continue ;;
@@ -160,7 +186,7 @@ fi
 # --- 5. Verify merged work on staging ------------------------------------------------
 if [ "$last_ok" = true ]; then
   v=$(gh issue list -R "$R" --label verifying --state open --json number --jq 'sort_by(.number) | .[0].number // empty')
-  if [ -n "$v" ]; then dispatch verify "$v"; exit 0; fi
+  if [ -n "$v" ]; then dispatch_capped verify "$v" issue; exit 0; fi
 fi
 
 # --- 6. Finished milestones -> release email -------------------------------------------
