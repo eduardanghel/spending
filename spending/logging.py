@@ -3,10 +3,14 @@
 import json
 import logging
 import os
+import traceback
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from types import TracebackType
 from typing import Any, Literal
+
+from spending.errors import SafeError
 
 ERROR_EVENT_TYPE = (
     "type.googleapis.com/google.devtools.clouderrorreporting.v1beta1.ReportedErrorEvent"
@@ -30,8 +34,43 @@ def _service_name() -> str:
     return os.environ.get("K_SERVICE") or os.environ.get("CLOUD_RUN_JOB") or "local"
 
 
+def _redact_chain(node: traceback.TracebackException, exc: BaseException, seen: set[int]) -> None:
+    """Replace the message of every non-SafeError in the chain, in place."""
+    if id(node) in seen:
+        return
+    seen.add(id(node))
+    if not isinstance(exc, SafeError):
+        # The type name is printed by traceback itself; only the message is replaced.
+        # `_str` is a private attribute of Python 3.13's TracebackException.
+        node._str = "<redacted>"  # type: ignore[attr-defined]
+        node.__notes__ = None  # notes are free text too
+    if node.__cause__ is not None and exc.__cause__ is not None:
+        _redact_chain(node.__cause__, exc.__cause__, seen)
+    if node.__context__ is not None and exc.__context__ is not None:
+        _redact_chain(node.__context__, exc.__context__, seen)
+    if node.exceptions is not None and isinstance(exc, BaseExceptionGroup):
+        for sub_node, sub_exc in zip(node.exceptions, exc.exceptions, strict=True):
+            _redact_chain(sub_node, sub_exc, seen)
+
+
 class JsonFormatter(logging.Formatter):
-    """One JSON object per record. Only `record.fields` is emitted beyond the basics."""
+    """One JSON object per record. Only `record.fields` is emitted beyond the basics.
+
+    Exception messages are redacted unless the exception is a `SafeError`, because messages
+    from Postgres and parsers often quote the failing row.
+    """
+
+    def formatException(
+        self,
+        ei: tuple[type[BaseException], BaseException, TracebackType | None]
+        | tuple[None, None, None],
+    ) -> str:
+        exc_type, exc, tb = ei
+        if exc is None or exc_type is None:
+            return ""
+        te = traceback.TracebackException(exc_type, exc, tb, capture_locals=False)
+        _redact_chain(te, exc, set())
+        return "".join(te.format()).rstrip("\n")
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {

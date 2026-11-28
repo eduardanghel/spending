@@ -89,7 +89,7 @@ M2-H2 (the prod statement check, after M2-6 ships to prod).
 - Produces: `class SafeError(Exception)`: base for exceptions whose message holds only ids, codes and counts. Later tasks subclass it (`ConnectorError`, `NormaliseError`, `StageError`).
 - `JsonFormatter.formatException(exc_info) -> str` keeps the standard traceback layout (so Error Reporting still parses it) but every exception in the chain that isn't a `SafeError` prints as `ModuleName.ClassName: <redacted>`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_exception_message_is_redacted(capsys):
@@ -116,30 +116,30 @@ def test_db_error_message_is_redacted(capsys):
     # Assert "CANARY-db" not in the output and "IntegrityError: <redacted>" is.
 ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `uv run pytest tests/test_logging.py -k "redact or safe_error" -v`
 Expected: FAIL (the canary is printed).
 
-- [ ] **Step 3: Implement `SafeError` and the formatter change**
+- [x] **Step 3: Implement `SafeError` and the formatter change**
 
 Build the text with `traceback.TracebackException(..., capture_locals=False)`, and
 replace `exc_str` on each node of the chain (`__cause__`, `__context__`) when the
 original exception isn't a `SafeError`. Existing M1 tests that assert on exception text
 in `stack_trace` change to assert on the type; say why in the commit.
 
-- [ ] **Step 4: Run the logging tests**
+- [x] **Step 4: Run the logging tests**
 
 Run: `uv run pytest tests/test_logging.py -v`
 Expected: PASS
 
-- [ ] **Step 5: Amend architecture §10 and log the decision**
+- [x] **Step 5: Amend architecture §10 and log the decision**
 
 Add to §10: "JSON logs redact exception messages. Our own exceptions subclass
 `spending.errors.SafeError` and carry only ids, codes and counts." Add a
 `docs/decisions.md` row (issue #16) saying why: Postgres errors quote the failing row.
 
-- [ ] **Step 6: Commit** — `Redact exception messages in JSON logs`
+- [x] **Step 6: Commit** — `Redact exception messages in JSON logs`
 
 ### Task 1.2: Expand the schema for M2 and move banks to BankSync
 

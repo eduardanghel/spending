@@ -87,7 +87,7 @@ def test_error_event_is_logged(django_settings: None, capsys: pytest.CaptureFixt
     payload = json.loads(lines[1])
     assert payload["severity"] == "ERROR"
     assert payload["message"] == message
-    assert "RuntimeError: acceptance test error" in payload["stack_trace"]
+    assert "RuntimeError: <redacted>" in payload["stack_trace"]
     assert payload["@type"] == ERROR_EVENT_TYPE
     assert payload["serviceContext"]["version"] == os.environ["APP_VERSION"]
     print(f"ACCEPTANCE_ERROR_MARKER={message}")

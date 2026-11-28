@@ -55,6 +55,6 @@ def test_acceptance_error_line_is_pure_json_on_stdout() -> None:
     assert len(errors) == 1, f"no pure-JSON error line on stdout; lines with marker: {lines}"
     entry = errors[0]
     assert entry["severity"] == "ERROR"
-    assert "RuntimeError: acceptance test error" in entry["stack_trace"]
+    assert "RuntimeError: <redacted>" in entry["stack_trace"]
     assert entry["@type"] == ERROR_EVENT_TYPE
     assert entry["serviceContext"]["version"] == "regress123"

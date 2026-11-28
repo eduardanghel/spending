@@ -221,6 +221,8 @@ gets a 403, even if IAP let it through. There is no password login.
   shows neither merchant nor amount. Keep it that way.
 - Log provider errors by status code and a provider error code. Never log the full response
   body, because it can hold account data.
+- JSON logs redact exception messages. Our own exceptions subclass
+  `spending.errors.SafeError` and carry only ids, codes and counts.
 
 ## 11. Data and migrations
 
