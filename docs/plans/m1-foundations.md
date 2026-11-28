@@ -340,13 +340,13 @@ Contracts:
 - Create: `gunicorn.conf.py` (`bind`, `workers=2`, `threads=4`, `timeout=120`, `accesslog=None`, `logconfig_dict=logging_config(...)`)
 - Test: `tests/test_logging.py`
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_settings_use_json_formatter`.
   - `test_unhandled_view_error_logged_with_stack_trace`: a test-only URLconf (`@override_settings(ROOT_URLCONF="tests.urls_boom")`) has a view that raises. `Client(raise_request_exception=False)` gets a 500, and an ERROR record from `django.request` carries `exc_info`.
   - `test_gunicorn_conf_uses_same_config`: import `gunicorn.conf` as a module and check that `logconfig_dict["formatters"]["json"]["()"]` points to `JsonFormatter`.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_logging.py -q`, then `docker build -t spending:test . && docker run --rm -e DJANGO_SECRET_KEY=x spending:test python -c "import logging,django,os;os.environ['DJANGO_SETTINGS_MODULE']='spending.settings';django.setup();logging.getLogger('x').info('hi')"`. Expected: one JSON line on stdout.
-- [ ] **Step 3: Run `terraform fmt -recursive infra` and the staging plan command from CLAUDE.md.** Expected: only the env var is added to `api` and the jobs.
-- [ ] **Step 4: Commit** ("Use JSON logs in Django, gunicorn and every workload").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_logging.py -q`, then `docker build -t spending:test . && docker run --rm -e DJANGO_SECRET_KEY=x spending:test python -c "import logging,django,os;os.environ['DJANGO_SETTINGS_MODULE']='spending.settings';django.setup();logging.getLogger('x').info('hi')"`. Expected: one JSON line on stdout.
+- [x] **Step 3: Run `terraform fmt -recursive infra` and the staging plan command from CLAUDE.md.** Expected: only the env var is added to `api` and the jobs.
+- [x] **Step 4: Commit** ("Use JSON logs in Django, gunicorn and every workload").
 
 ### Task 2.4: Acceptance tests for logging
 

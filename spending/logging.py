@@ -76,4 +76,11 @@ def logging_config(level: str, fmt: Literal["json", "text"]) -> dict[str, Any]:
             },
         },
         "root": {"handlers": ["console"], "level": level},
+        # Gunicorn merges this dict shallowly over its own defaults, so its loggers must be
+        # redefined here or they keep its text formatter. No handlers: they propagate to root.
+        "loggers": {
+            "gunicorn.error": {"handlers": [], "propagate": True},
+            # Access lines are INFO; TraceMiddleware already logs one line per request.
+            "gunicorn.access": {"handlers": [], "level": "WARNING", "propagate": True},
+        },
     }

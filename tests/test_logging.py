@@ -134,3 +134,97 @@ def test_logging_config_text() -> None:
     assert cfg["handlers"]["console"]["formatter"] == "text"
     assert cfg["root"]["level"] == "DEBUG"
     assert "format" in cfg["formatters"]["text"]
+
+
+def _settings_with_env(monkeypatch: pytest.MonkeyPatch, **env: str) -> Any:
+    import importlib
+
+    import spending.settings as settings_module
+
+    for key in ("ENVIRONMENT", "LOG_FORMAT", "LOG_LEVEL"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    return importlib.reload(settings_module)
+
+
+@pytest.fixture
+def reload_settings() -> Iterator[None]:
+    yield
+    import importlib
+
+    import spending.settings as settings_module
+
+    importlib.reload(settings_module)
+
+
+def test_settings_use_json_formatter() -> None:
+    from django.conf import settings
+
+    assert settings.LOGGING["formatters"]["json"]["()"] == "spending.logging.JsonFormatter"
+    assert settings.LOGGING["handlers"]["console"]["formatter"] == "json"
+
+
+@pytest.mark.usefixtures("reload_settings")
+def test_text_format_honoured_only_locally(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _settings_with_env(monkeypatch, ENVIRONMENT="local", LOG_FORMAT="text")
+    assert s.LOGGING["handlers"]["console"]["formatter"] == "text"
+    s = _settings_with_env(monkeypatch, LOG_FORMAT="text")  # ENVIRONMENT defaults to local
+    assert s.LOGGING["handlers"]["console"]["formatter"] == "text"
+    for env in ("ci", "staging", "prod"):
+        s = _settings_with_env(
+            monkeypatch,
+            ENVIRONMENT=env,
+            LOG_FORMAT="text",
+            DJANGO_SECRET_KEY="x",  # noqa: S106
+        )
+        assert s.LOGGING["handlers"]["console"]["formatter"] == "json"
+
+
+@pytest.mark.usefixtures("reload_settings")
+def test_log_level_from_env_defaults_to_info(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _settings_with_env(monkeypatch).LOGGING["root"]["level"] == "INFO"
+    assert _settings_with_env(monkeypatch, LOG_LEVEL="DEBUG").LOGGING["root"]["level"] == "DEBUG"
+
+
+def test_unhandled_view_error_logged_with_stack_trace(caplog: pytest.LogCaptureFixture) -> None:
+    from django.test import Client, override_settings
+
+    with (
+        override_settings(ROOT_URLCONF="tests.urls_boom"),
+        caplog.at_level(logging.ERROR, logger="django.request"),
+    ):
+        response = Client(raise_request_exception=False).get("/boom/")
+    assert response.status_code == 500
+    records = [r for r in caplog.records if r.name == "django.request" and r.exc_info]
+    assert records
+    assert "stack_trace" in JsonFormatter().format(records[0])
+
+
+def _load_gunicorn_conf() -> Any:
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "gunicorn.conf.py"
+    spec = importlib.util.spec_from_file_location("repo_gunicorn_conf", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_gunicorn_conf_uses_same_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PORT", "9123")
+    conf = _load_gunicorn_conf()
+    assert conf.logconfig_dict["formatters"]["json"]["()"] == "spending.logging.JsonFormatter"
+    assert conf.bind == "0.0.0.0:9123"
+    assert (conf.workers, conf.threads, conf.timeout) == (2, 4, 120)
+    assert conf.accesslog is None
+
+
+def test_gunicorn_loggers_route_to_root_handler() -> None:
+    loggers = logging_config("INFO", "json")["loggers"]
+    for name in ("gunicorn.error", "gunicorn.access"):
+        assert loggers[name]["handlers"] == []
+        assert loggers[name]["propagate"] is True
+    assert loggers["gunicorn.access"]["level"] == "WARNING"
