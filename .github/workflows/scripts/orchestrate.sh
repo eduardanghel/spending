@@ -11,9 +11,13 @@
 #   2. Agent PR: conflicts with staging -> rebase (twice at most, then Eddie)
 #                CI red -> fix | CI green, unreviewed -> review (scoped on re-review)
 #                review rejected -> fix | approved -> merge + deploy staging
+#      A PR labelled eddie-new (he commented) or correction gets a fix run first,
+#      outside the fix-N cap. While Eddie's priority issue is open, hold.py labels the
+#      other agent PRs and partial builds held, and held PRs take no steps.
 #      After 3 fix rounds: an arbiter parks open findings (merge) or orders one
 #      final fix. Eddie is asked only if that fails, or if CI won't go green.
 #   3. Merged plan PR not yet applied                           -> create/rewrite issues
+#      (and Eddie's merged correction: its corrections file, if it has one)
 #   4. Last staging deploy failed                               -> file a bug
 #      (a deploy fix in verification: no deploy since -> redeploy; it failed again -> rebuild)
 #   5. Issue merged + deployed, awaiting verification           -> verify
@@ -23,6 +27,9 @@
 #
 # Labels: ready, in-progress, verifying, agent-pr, kind:plan, kind:chunk, bug,
 #         deploy-failure, needs-human, human-task, hold, draft, release, cooldown,
+#         eddie (he has commented on the PR), eddie-new (not yet handed to a fix run),
+#         priority (Eddie's correction: goes first), held (waiting for it to land),
+#         correction (released after it merged: bring in line with it),
 #         fix-N (rounds on a PR), rebase-N (conflict rebases on a PR), attempt-N (runs on an issue),
 #         try-N (review/verify runs that ended without a result),
 #         wait-N (verify runs that said "not checkable yet"; the time is in a comment),
@@ -110,19 +117,37 @@ deploy_running() {
     --jq '[.[] | select(.status != "completed")] | length'
 }
 
-apply_plan() {  # $1 = plan issue number, $2 = merged PR number
-  local f
-  f=$(gh pr view "$2" -R "$R" --json files --jq '.files[].path | select(endswith(".issues.json"))' | head -1)
-  if [ -z "$f" ]; then
+# $1 = plan issue number, $2 = merged PR number, $3 = keep-open for Eddie's correction: it
+# applies docs/plans/corrections/*.issues.json, leaves the issue open for verification, and
+# closes the open PRs of issues the correction retired.
+apply_plan() {
+  local f files tmp n p
+  if [ "${3:-}" = keep-open ]; then
+    files=$(gh pr view "$2" -R "$R" --json files --jq '.files[].path | select(startswith("docs/plans/corrections/") and endswith(".issues.json"))')
+  else
+    files=$(gh pr view "$2" -R "$R" --json files --jq '.files[].path | select(endswith(".issues.json"))' | head -1)
+  fi
+  if [ -z "$files" ]; then
     act gh issue comment "$1" -R "$R" --body "@$OWNER The plan PR #$2 merged without a \`docs/plans/*.issues.json\` file, so no issues were created. Needs a look."
     act gh issue edit "$1" -R "$R" --add-label needs-human
     asked=true
     return
   fi
-  local tmp; tmp=$(mktemp)
-  gh api "repos/$R/contents/$f?ref=staging" -H "Accept: application/vnd.github.raw" > "$tmp"
-  if [ "$DRY_RUN" = true ]; then log "→ apply $f"; else PLAN_ISSUE="$1" python3 -I "$HERE/apply-plan.py" "$tmp"; fi
-  act gh issue close "$1" -R "$R" --reason completed --comment "Plan merged in #$2 and applied: issues created or rewritten from \`$f\`."
+  for f in $files; do
+    tmp=$(mktemp)
+    gh api "repos/$R/contents/$f?ref=staging" -H "Accept: application/vnd.github.raw" > "$tmp"
+    if [ "$DRY_RUN" = true ]; then log "→ apply $f"; else PLAN_ISSUE="$1" python3 -I "$HERE/apply-plan.py" "$tmp"; fi
+    if [ "${3:-}" != keep-open ]; then
+      act gh issue close "$1" -R "$R" --reason completed --comment "Plan merged in #$2 and applied: issues created or rewritten from \`$f\`."
+      return
+    fi
+    for n in $(jq -r '.retire[]?.issue | tostring | ltrimstr("#")' "$tmp"); do
+      [ "$n" = "$1" ] && continue
+      for p in $(gh pr list -R "$R" --label agent-pr --state open --head "claude/issue-$n" --json number --jq '.[].number'); do
+        act gh pr close "$p" -R "$R" --comment "Closed: #$n was retired by Eddie's correction in #$2. The branch is kept."
+      done
+    done
+  done
 }
 
 # --- 1. Anything in flight? ---------------------------------------------------
@@ -130,10 +155,19 @@ if [ "$(active_runs agent.yml)" -gt 0 ]; then log "agent run in progress; waitin
 if [ "$(deploy_running)" -gt 0 ]; then log "staging deploy in progress; waiting"; exit 0; fi
 
 # --- 2. Agent PRs ---------------------------------------------------------------
+# Hold or release work around Eddie's priority issue first, so the loop below sees the
+# labels it set. It prints what it does, and only prints in a dry run. It also writes the
+# priority issues holding the pipeline, which step 7 reads, and the merged corrections still
+# to apply, which step 3 reads.
+hold_file=$(mktemp); corrections_file=$(mktemp)
+DRY_RUN="$DRY_RUN" HOLD_ACTIVE_FILE="$hold_file" HOLD_CORRECTIONS_FILE="$corrections_file" python3 -I "$HERE/hold.py"
+holding=$(cat "$hold_file")
 busy=false
 parked=false
 for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq '.[].number'); do
   info=$(gh pr view "$pr" -R "$R" --json headRefOid,headRefName,mergeable,labels,title,body)
+  # Held for Eddie's correction: no steps, and it doesn't keep the priority issue waiting.
+  if has_label held <<<"$info"; then log "PR #$pr held for Eddie's priority issue"; continue; fi
   if has_label needs-human <<<"$info" || has_label hold <<<"$info"; then
     log "PR #$pr parked (needs-human/hold)"; parked=true; continue
   fi
@@ -153,6 +187,28 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
     fi
     ask_pr "$pr" "This PR still conflicts with staging after two rebase runs in a row. Their summaries are above. It needs a manual rebase, or closing so the issue can be redone."
     exit $AGAIN
+  fi
+  # Eddie commented on the PR: do what he asked now, whatever CI or the review say. This
+  # isn't a numbered fix round, so it doesn't count towards the cap. The label is removed in
+  # the same pass, or the next pass would dispatch the same fix again.
+  if has_label eddie-new <<<"$info"; then
+    log "PR #$pr: Eddie commented; dispatching a fix for his feedback"
+    # Whatever the fix run does, this head needs a fresh review that reads his points. Without
+    # this, an approved head could merge if the fix run died without pushing.
+    act gh api "repos/$R/statuses/$sha" -f state=pending -f context=agent-review \
+      -f description="Eddie left feedback; re-review needed" --silent
+    dispatch fix "$pr"
+    act gh pr edit "$pr" -R "$R" --remove-label eddie-new
+    exit 0
+  fi
+  # Released after Eddie's correction merged: bring the PR in line with it, also outside the
+  # cap. agent-report.sh removes the label when the fix is done, because the run reads it.
+  # Until then a run that dies is retried here, so it goes through the try-N cap.
+  if has_label correction <<<"$info"; then
+    log "PR #$pr: Eddie's correction merged; dispatching a fix to bring it in line"
+    dispatch_capped fix "$pr" pr
+    [ "$asked" = true ] && exit $AGAIN
+    exit 0
   fi
   ci=$(gh run list -R "$R" --workflow ci.yml --commit "$sha" --json status,conclusion,event,databaseId,startedAt \
         --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0] // empty')
@@ -221,6 +277,19 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
   # CI green + review approved.
   case "$(jq -r .mergeable <<<"$info")" in
     MERGEABLE)
+      # Feedback from Eddie that no review has read yet: it landed after the last review
+      # gathered his comments, before the owner job labelled it, or that job failed. Hand it
+      # to a fix round instead of merging. The labels' own events don't wake us. A comment in
+      # the same second as the review's stamp counts as unread: a spare fix round is cheap.
+      seen=$(gh api "repos/$R/issues/$pr/comments" --paginate --jq '.[].body | select(startswith("<!-- agent-review -->"))' |
+        sed -n 's/^<!-- eddie-gathered: \([^ ]*\) -->$/\1/p' | sort | tail -1)
+      linked=""; [[ "$(jq -r .headRefName <<<"$info")" =~ ^claude/issue-([0-9]+)$ ]] && linked="${BASH_REMATCH[1]}"
+      unread=$("$HERE/owner-feedback.sh" "$pr" "$linked" | jq --arg t "$seen" '[.[] | select(.at >= $t)] | length')
+      if [ "$unread" -gt 0 ]; then
+        log "PR #$pr: Eddie commented since the last review; not merging"
+        act gh pr edit "$pr" -R "$R" --add-label eddie --add-label eddie-new
+        exit $AGAIN
+      fi
       title=$(jq -r .title <<<"$info")
       why=$(jq -r .body <<<"$info" | sed -n 's/^<!-- why: \(.*\) -->$/\1/p' | head -1)
       act gh pr merge "$pr" -R "$R" --merge --delete-branch --match-head-commit "$sha" \
@@ -234,6 +303,7 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
         else
           act gh issue edit "$issue" -R "$R" --add-label verifying --remove-label ready
           act gh issue comment "$issue" -R "$R" --body "Merged in #$pr. It will be verified on staging after the deploy."
+          # A corrections file in Eddie's correction is applied by step 3 on a later pass.
         fi
       fi
       # Docs-only merges (plans, spec amendments) ship nothing, so skip the deploy.
@@ -256,6 +326,22 @@ for n in $(gh issue list -R "$R" --label kind:plan --state open --json number,la
   merged=$(gh pr list -R "$R" --head "claude/issue-$n" --state merged --json number --jq '.[0].number // empty')
   if [ -n "$merged" ]; then apply_plan "$n" "$merged"; exit $AGAIN; fi
 done
+# Eddie's merged correction whose corrections file isn't applied yet (hold.py found it, and
+# keeps the hold up until it is). Retried on every pass until it applies or Eddie is asked.
+# The subshell has set -e on, so any failing step stops it and lands here.
+while read -r n merged; do
+  [ -n "$n" ] || continue
+  log "#$n: applying the corrections file from #$merged"
+  set +e; (set -e; apply_plan "$n" "$merged" keep-open); rc=$?; set -e
+  if [ "$rc" = 0 ]; then
+    act gh issue comment "$n" -R "$R" --body "Applied the corrections file from #$merged: the issues it rewrote or retired are updated.
+<!-- corrections-applied: $merged -->"
+  else
+    act gh issue comment "$n" -R "$R" --body "@$OWNER Eddie's correction #$n merged in #$merged, but its corrections file couldn't be fully applied, so some issue rewrites may not have happened. Needs a look; your reply retries it."
+    act gh issue edit "$n" -R "$R" --add-label needs-human
+  fi
+  exit $AGAIN
+done < "$corrections_file"
 
 # --- 4. Broken staging? -------------------------------------------------------------
 last=$(gh run list -R "$R" --workflow deploy-staging.yml --branch staging --limit 1 \
@@ -356,24 +442,39 @@ done <<<"$milestones"
 
 # --- 7. Next issue -------------------------------------------------------------------
 # Chunks build on each other, so nothing new starts while an agent PR waits on Eddie,
-# except fixing a broken staging deploy.
+# except fixing a broken staging deploy, or Eddie's priority issue while staging isn't
+# broken: a correction is how he unblocks things.
 # Nor while a deploy fix waits for verification: a new chunk's deploy failing would look
 # like that fix failing again.
 if [ "$parked" = false ] && [ "$(gh issue list -R "$R" --label deploy-failure --label verifying --state open --json number --jq length)" != 0 ]; then
   parked=true; log "a deploy fix is waiting for verification"
 fi
-if [ "$parked" = true ]; then log "an agent PR or a deploy fix is waiting; only deploy fixes can start"; fi
+if [ "$parked" = true ]; then log "an agent PR or a deploy fix is waiting; only deploy fixes and priority issues can start"; fi
+if [ -n "$holding" ]; then log "holding for Eddie's priority issue(s) $holding; only they and deploy fixes can start"; fi
 issues=$(gh issue list -R "$R" --label ready --state open --limit 300 --json number,labels,body,milestone)
+deploy_failure_open=$(gh issue list -R "$R" --label deploy-failure --state open --json number --jq 'length > 0')
+# Issues that already have an open agent PR (held, or waiting on Eddie) aren't started again.
+with_pr=$(gh pr list -R "$R" --label agent-pr --state open --json headRefName \
+  --jq '[.[].headRefName | capture("^claude/issue-(?<n>[0-9]+)$").n | tonumber]')
 
 # Release issues whose agent run died without cleaning up (nothing is running now).
 for n in $(jq -r '.[] | select([.labels[].name] | index("in-progress")) | .number' <<<"$issues"); do
   act gh issue edit "$n" -R "$R" --remove-label in-progress
 done
 
-candidates=$(jq -r --argjson parked "$parked" '
-  [ .[] | select([.labels[].name] | (index("needs-human") or index("hold") or index("verifying") or index("human-task")) | not)
-        | select(($parked | not) or ([.labels[].name] | index("deploy-failure"))) ]
-  | sort_by(([.labels[].name] | index("bug") | not), (.milestone.title // "~"), .number)
+# Order: deploy fix, Eddie's priority issue, bugs, Eddie's other issues, then milestone and number.
+candidates=$(jq -r --argjson parked "$parked" --argjson dfopen "$deploy_failure_open" --argjson with_pr "$with_pr" \
+               --argjson holding "$([ -n "$holding" ] && echo true || echo false)" '
+  [ .[] | select([.labels[].name] | (index("needs-human") or index("hold") or index("held") or index("verifying") or index("human-task")) | not)
+        | select(.number as $n | $with_pr | index($n) | not)
+        | select(($holding | not) or ([.labels[].name] | (index("priority") or index("deploy-failure"))))
+        | select(($parked | not) or ([.labels[].name] | index("deploy-failure"))
+                 or (([.labels[].name] | index("priority")) and ($dfopen | not))) ]
+  | sort_by(([.labels[].name] | index("deploy-failure") | not),
+            ([.labels[].name] | index("priority") | not),
+            ([.labels[].name] | index("bug") | not),
+            ([.labels[].name] | index("eddie") | not),
+            (.milestone.title // "~"), .number)
   | .[].number' <<<"$issues")
 
 prev_milestone_open() {  # open non-human issues in the milestone before $1
