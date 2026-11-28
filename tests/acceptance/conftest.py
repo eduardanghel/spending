@@ -1,10 +1,11 @@
 import json
 import os
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
+from django.db.backends.base.base import BaseDatabaseWrapper
 
 Get = Callable[[str], tuple[int, Any]]
 
@@ -31,3 +32,20 @@ def get(api_url: str) -> Get:
                 return resp.status, body
 
     return _get
+
+
+@pytest.fixture(scope="session")
+def db_connection() -> Iterator[BaseDatabaseWrapper]:
+    """The Django database connection for the deployed environment.
+
+    Skips while the acceptance job has no database. Tests using it only read,
+    or delete what they write.
+    """
+    if not os.environ.get("DATABASE_URL"):
+        pytest.skip("acceptance job has no database until M1-3 (#11)")
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "spending.settings")
+    import django
+    from django.db import connection
+
+    django.setup()
+    yield connection

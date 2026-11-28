@@ -277,9 +277,9 @@ Contracts:
 **Interfaces:**
 - Produces fixture `db_connection`. It sets `DJANGO_SETTINGS_MODULE=spending.settings`, calls `django.setup()` once and yields `django.db.connection`. If `DATABASE_URL` is unset it calls `pytest.skip("acceptance job has no database until M1-3 (#11)")`. Later chunks reuse it. Acceptance tests that use it only read, or delete what they write.
 
-- [ ] **Step 1: Write `test_new_constraints_exist_on_staging`.** It selects `conname` from `pg_constraint` and asserts each name from the task 1.4 table is present.
-- [ ] **Step 2: Run it locally against the dev DB.** Run `DATABASE_URL=postgres://spending:spending@localhost:5432/spending API_URL=http://unused uv run --group acceptance pytest -c tests/acceptance/pytest.ini tests/acceptance/test_schema.py` after `uv run python manage.py migrate`. Expected: PASS.
-- [ ] **Step 3: Commit** ("Check the new constraints on staging"), then push and run `make check`.
+- [x] **Step 1: Write `test_new_constraints_exist_on_staging`.** It selects `conname` from `pg_constraint` and asserts each name from the task 1.4 table is present.
+- [x] **Step 2: Run it locally against the dev DB.** Run `DATABASE_URL=postgres://spending:spending@localhost:5432/spending API_URL=http://unused uv run --group acceptance pytest -c tests/acceptance/pytest.ini tests/acceptance/test_schema.py` after `uv run python manage.py migrate`. Expected: PASS.
+- [x] **Step 3: Commit** ("Check the new constraints on staging"), then push and run `make check`.
 
 ---
 
