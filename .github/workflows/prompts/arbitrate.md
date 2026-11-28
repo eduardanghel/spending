@@ -4,7 +4,7 @@ This PR has had three fix rounds, and the independent review still has blocking 
 Rather than parking the work for Eddie, you settle it. Read-only: don't commit or push.
 
 Inputs: `.agent/task.json` (the PR and its linked issue), `.agent/review.diff` (the full
-diff against main), and `.agent/history.md` (every review, fix report and dispute, in order).
+diff against staging), and `.agent/history.md` (every review, fix report and dispute, in order).
 
 For **each open blocking finding** in the latest review, rule on it:
 - **Fix now**, only if it's genuinely blocking by the bar in `review.md`: correctness,

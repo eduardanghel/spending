@@ -36,6 +36,7 @@ You own this milestone's design. Produce three committed artefacts on `{{BRANCH}
      "retire": [{"issue": 18, "reason": "folded into M2-1"}]
    }
    ```
+   - Link files from issue bodies on the `staging` branch (`https://github.com/<owner>/<repo>/blob/staging/<path>`), or give the repo-relative path. `main` is prod and lags behind, so a `blob/main/` link points at a file that may not exist yet.
    - Each chunk is one issue. Reuse an existing issue (`existing`) where it maps, rather than creating a new one.
    - Human tasks are `"human": true`. Make their steps exact and minimal, and say what they unblock.
    - Every open issue in the milestone must be either kept (`existing`) or retired with a reason.

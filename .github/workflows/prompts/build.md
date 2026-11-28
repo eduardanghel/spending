@@ -13,7 +13,7 @@ the fix is a `git commit --fixup=<sha of the commit that introduced it>`, never 
 or rebase**: the skill's review scripts diff from earlier SHAs and refuse rewritten
 ranges. After the final review passes, fold everything once (CLAUDE.md, "No fixup
 commits", step 2, including the empty-diff check). Then run `make check`, and read
-`git log --stat origin/main..HEAD` as a reviewer would before the final push. Each commit
+`git log --stat origin/staging..HEAD` as a reviewer would before the final push. Each commit
 should be one coherent step, and no commit should correct an earlier one.
 
 If the issue is a bug (label `bug`, for example a failed staging deploy or failed acceptance

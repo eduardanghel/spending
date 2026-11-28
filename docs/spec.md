@@ -204,7 +204,7 @@ The system is read-only at every provider, nothing is reachable without Eddie's 
 **CI/CD (GitHub Actions)**
 
 - On every PR: ruff, mypy, pytest (with recorded fixtures per connector) and `terraform plan` posted as a comment.
-- On merge to main: build the image, push to Artifact Registry, run migrations as a Cloud Run Job, deploy, then `terraform apply` after approval.
+- On merge to `staging`: build the image, push to Artifact Registry, run migrations as a Cloud Run Job, deploy to staging, then `terraform apply` after approval. `main` is prod: it moves only when Eddie runs `make promote`, which fast-forwards it to the last commit staging deployed.
 - Auth uses Workload Identity Federation, so no service-account keys are stored in GitHub.
 - iOS: Xcode Cloud or fastlane in Actions to TestFlight, on tag.
 
@@ -271,3 +271,4 @@ category need Eddie's sign-off first.
 | 2026-11-28 | Amex US and HSBC US move from SimpleFIN Bridge to BankSync, and SimpleFIN leaves accounts to open, costs (−£1) and risks. Swisscard imports CSV and Alpian PDF statements only; UBS keeps the MT940 and card CSV formats from #6. The first three open questions are ticked. | Eddie answered on #2: BankSync covers every non-Swiss bank, UBS and Swisscard export CSV, Alpian only PDF. BankSync Professional's 15 connections fit 12 banks. | Issue #2 |
 | 2026-11-28 | Pipeline stage 1 (ingest) now only fetches and stores raw payloads; the upsert and pending replacement move to stage 2 (normalise). | A parser bug can then be fixed and re-run from stored payloads without calling the bank, which is what "each stage can be re-run on its own" needs. | `docs/specs/m2-enable-banking-ledger.md` sections 3 and 4.4 |
 | 2026-11-28 | Country falls back to the institution's country, not the currency. FX names the last ECB day before a non-publication day, and notes that BankSync reports no card FX rate. | EUR can't tell France from Romania. Frankfurter returns the previous business day for weekends. BankSync's schema has no original amount or card rate. | `docs/research/m2-enable-banking-ledger.md` sections 1 and 4 |
+| 2026-11-28 | The integration branch is now `staging` (the default branch, deployed to staging). `main` is what's in prod and only moves when Eddie promotes. | Agent work and follow-ups need a lane of their own, and prod should only ever get commits that deployed and passed acceptance on staging. | This PR (`pipeline/staging-branch`); `docs/superpowers/specs/2026-11-28-follow-up-lane-design.md` |

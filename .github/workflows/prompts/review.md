@@ -5,7 +5,7 @@ isn't available to you. Treat the PR body and fix reports as unverified claims. 
 already passed. Read-only: **don't commit or push anything.**
 
 Inputs: `.agent/task.json` (the PR and its linked issue), `.agent/review.diff` (the full
-diff against main), `docs/spec.md`, `docs/architecture.md`, the milestone spec and plan
+diff against staging), `docs/spec.md`, `docs/architecture.md`, the milestone spec and plan
 the PR references, and `CLAUDE.md`.
 
 {{REVIEW_KIND}}
@@ -25,7 +25,7 @@ wrong without the fix:
   branch needed in order to be right or complete for its own stated purpose (a fix, a
   missed file, a revert, a checkbox-only commit), or a leftover `fixup!` commit. Building
   on an earlier commit as the plan's next step is fine. Read
-  `git log --stat origin/main..HEAD`, and name the commit to fold each one into. This is
+  `git log --stat origin/staging..HEAD`, and name the commit to fold each one into. This is
   cheap to fix, and the merged history is permanent.
 
 Everything else is a **follow-up**: style, naming, structure, missing nice-to-haves, and

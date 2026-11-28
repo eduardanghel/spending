@@ -2,7 +2,7 @@
 # Prepare the brief for one agent run. Writes .agent/* and GITHUB_OUTPUT keys:
 #   branch, checkout, sha, milestone, mslug, model, max_turns
 # Env: MODE (plan|build|review|fix|arbitrate|rebase|verify), NUMBER, GITHUB_REPOSITORY, GH_TOKEN
-# Runs from a main checkout with full history (all branches fetched).
+# Runs from a staging checkout with full history (all branches fetched).
 set -euo pipefail
 R="$GITHUB_REPOSITORY"
 mkdir -p .agent
@@ -17,7 +17,7 @@ case "$MODE" in
     gh issue view "$NUMBER" -R "$R" --json number,title,body,labels,milestone,comments > .agent/task.json
     branch="claude/issue-$NUMBER"
     out branch "$branch"
-    if gh api "repos/$R/branches/$branch" --silent 2>/dev/null; then out checkout "$branch"; else out checkout main; fi
+    if gh api "repos/$R/branches/$branch" --silent 2>/dev/null; then out checkout "$branch"; else out checkout staging; fi
     ms=$(jq -r '.milestone.title // ""' .agent/task.json)
     out milestone "$ms"
     out mslug "$(echo "${ms%% *}" | tr '[:upper:]' '[:lower:]')-$(echo "${ms#* }" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/-$//')"
@@ -59,23 +59,23 @@ case "$MODE" in
           git fetch -q origin "$prev_sha" 2>/dev/null || echo "couldn't fetch reviewed commit $prev_sha" >&2
         fi
         if [ -n "$prev_sha" ] && git cat-file -e "$prev_sha" 2>/dev/null &&
-           [ "$(git merge-base "$prev_sha" origin/main)" != "$(git merge-base "$sha" origin/main)" ]; then
-          # Rebased onto a newer main: a tree diff would include main's own changes, so
+           [ "$(git merge-base "$prev_sha" origin/staging)" != "$(git merge-base "$sha" origin/staging)" ]; then
+          # Rebased onto a newer staging: a tree diff would include staging's own changes, so
           # compare the branch's commits before and after instead.
-          { echo "# The branch was rebased onto a newer main since your last review. This is a"
+          { echo "# The branch was rebased onto a newer staging since your last review. This is a"
             echo "# commit-by-commit comparison of the branch before and after (git range-diff):"
             echo "# lines marked +/- inside a commit are what changed in that commit, including"
-            echo "# conflict resolutions. Main's own changes are not part of this PR."
-            git range-diff --creation-factor=100 "$(git merge-base "$prev_sha" origin/main)..$prev_sha" \
-              "$(git merge-base "$sha" origin/main)..$sha" ||
+            echo "# conflict resolutions. Staging's own changes are not part of this PR."
+            git range-diff --creation-factor=100 "$(git merge-base "$prev_sha" origin/staging)..$prev_sha" \
+              "$(git merge-base "$sha" origin/staging)..$sha" ||
               { echo "# range-diff failed, so this is the WHOLE PR diff instead."; cat .agent/review.diff; }
           } > .agent/fix.diff
           cp .agent/fix.diff .agent/history.range-diff
         elif [ -n "$prev_sha" ] && git cat-file -e "$prev_sha" 2>/dev/null; then
           git diff "$prev_sha" "$sha" > .agent/fix.diff   # trees, so a rewritten history doesn't matter
           # Commit by commit: which commits are new or changed since the last review.
-          git range-diff --creation-factor=100 "$(git merge-base "$prev_sha" origin/main)..$prev_sha" \
-            "$(git merge-base "$sha" origin/main)..$sha" > .agent/history.range-diff 2>/dev/null || true
+          git range-diff --creation-factor=100 "$(git merge-base "$prev_sha" origin/staging)..$prev_sha" \
+            "$(git merge-base "$sha" origin/staging)..$sha" > .agent/history.range-diff 2>/dev/null || true
         else
           { echo "# The previously reviewed commit couldn't be found, so this is the WHOLE PR diff,"
             echo "# not just the changes since the last review. Use fix-report.md to see what changed."
@@ -106,8 +106,8 @@ case "$MODE" in
     ;;
   verify)
     gh issue view "$NUMBER" -R "$R" --json number,title,body,labels,milestone,comments > .agent/task.json
-    out branch main; out checkout main
-    out sha "$(gh run list -R "$R" --workflow deploy-staging.yml --branch main --status success --limit 1 --json headSha --jq '.[0].headSha')"
+    out branch staging; out checkout staging
+    out sha "$(gh run list -R "$R" --workflow deploy-staging.yml --branch staging --status success --limit 1 --json headSha --jq '.[0].headSha')"
     out model claude-opus-5-5; out max_turns 150
     ;;
   *) echo "unknown mode $MODE" >&2; exit 1 ;;

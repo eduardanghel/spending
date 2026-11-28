@@ -7,7 +7,7 @@ run-name: "Agent ${{ inputs.mode }} #${{ inputs.number }}"
 #   review (PR):    independent review; sets the `agent-review` commit status
 #   fix    (PR):    address failing CI and/or review findings on the PR branch
 #   arbitrate (PR): after 3 fix rounds, rule on open findings: park them, or one final fix
-#   rebase (PR):    the PR conflicts with main; rebase it, keeping every commit's intent
+#   rebase (PR):    the PR conflicts with staging; rebase it, keeping every commit's intent
 #   verify (issue): check acceptance criteria on staging after deploy
 # Prompts live in .github/workflows/prompts/ (agents can't edit them).
 # Interactive @claude mentions are in claude-mention.yml.
@@ -60,11 +60,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: main
+          ref: staging
           fetch-depth: 0
-      - name: Control files from main
+      - name: Control files from staging
         run: |
-          # Scripts and prompts always come from main, never from the agent's branch.
+          # Scripts and prompts always come from staging, never from the agent's branch.
           mkdir -p "$RUNNER_TEMP/ctl" && cp -r .github/workflows/scripts .github/workflows/prompts "$RUNNER_TEMP/ctl/"
       - name: Brief
         id: ctx
@@ -76,8 +76,8 @@ jobs:
           BRANCH: ${{ steps.ctx.outputs.branch }}
           CHECKOUT: ${{ steps.ctx.outputs.checkout }}
         run: |
-          if [ "$CHECKOUT" != main ]; then git checkout -B "$CHECKOUT" "origin/$CHECKOUT"; fi
-          if [ "$CHECKOUT" = main ] && [ "$BRANCH" != main ]; then git checkout -b "$BRANCH"; fi
+          if [ "$CHECKOUT" != staging ]; then git checkout -B "$CHECKOUT" "origin/$CHECKOUT"; fi
+          if [ "$CHECKOUT" = staging ] && [ "$BRANCH" != staging ]; then git checkout -b "$BRANCH"; fi
           mv "$RUNNER_TEMP/agent" .agent
           git config core.hooksPath .githooks
 
@@ -178,6 +178,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: gh workflow run orchestrator.yml -R "$GITHUB_REPOSITORY" --ref main -f finished_run="$GITHUB_RUN_ID"
+      - run: gh workflow run orchestrator.yml -R "$GITHUB_REPOSITORY" --ref staging -f finished_run="$GITHUB_RUN_ID"
         env:
           GH_TOKEN: ${{ github.token }}

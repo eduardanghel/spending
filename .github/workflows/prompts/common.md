@@ -14,7 +14,7 @@ partner, so here:
   `needs_approval` with a self-contained question.
 - **Don't create git worktrees.** The CI checkout is already isolated, and you're on your branch.
 - **Skip `finishing-a-development-branch`.** The workflow opens or updates the PR from your branch.
-- **Never merge, and never push to `main`.** Force-push only your own branch, with
+- **Never merge, and never push to `staging` or `main`.** Force-push only your own branch, with
   `git push --force-with-lease origin HEAD:{{BRANCH}}`, after folding fixups into the
   commits they fix (CLAUDE.md, "No fixup commits").
 - Subagents: pick models per the skill's model-selection guidance (haiku/sonnet/opus).
