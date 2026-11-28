@@ -37,6 +37,15 @@ ensure_label() { act gh label create "$1" -R "$R" --color "${2:-EDEDED}" --force
 
 if [ "${AGENTS_PAUSED:-false}" = true ]; then log "paused (repo variable AGENTS_PAUSED=true)"; exit 0; fi
 
+# The run that woke us did so from its last step, so it still shows as in progress.
+# Give it a few minutes to finish, or we'd see it, wait, and nothing would wake us again.
+if [ -n "${FINISHED_RUN:-}" ]; then
+  for _ in $(seq 60); do
+    [ "$(gh run view "$FINISHED_RUN" -R "$R" --json status --jq .status)" = completed ] && break
+    sleep 5
+  done
+fi
+
 # --- 0. Usage-limit cooldown (set by agent-report.sh) ---------------------------------
 cool=$(gh issue list -R "$R" --label cooldown --state open --json number,body --jq '.[0] // empty')
 if [ -n "$cool" ]; then

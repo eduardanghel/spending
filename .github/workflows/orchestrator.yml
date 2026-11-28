@@ -13,6 +13,10 @@ on:
   schedule:
     - cron: "17 */3 * * *" # safety net; events drive it normally
   workflow_dispatch:
+    inputs:
+      finished_run:
+        description: Run that woke the orchestrator from its last step; wait for it to finish
+        required: false
 
 concurrency:
   group: orchestrator
@@ -62,3 +66,4 @@ jobs:
       - run: .github/workflows/scripts/orchestrate.sh
         env:
           AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
+          FINISHED_RUN: ${{ inputs.finished_run }}
