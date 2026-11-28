@@ -7,6 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from ledger.pipeline import Stage, StageContext, StageFailed, StageResult, run_stages
+from ops.locks import job_lock
 from ops.models import JobRun
 
 logger = logging.getLogger(__name__)
@@ -20,7 +21,28 @@ def _entry(result: StageResult) -> dict[str, object]:
     }
 
 
-def run_job(name: str, stages: Sequence[Stage], ctx: StageContext, trigger: str) -> JobRun:
+def run_job(
+    name: str,
+    stages: Sequence[Stage],
+    ctx: StageContext,
+    trigger: str,
+    *,
+    lock_wait: float = 0,
+) -> JobRun:
+    with job_lock(name, wait_seconds=lock_wait) as got:
+        if not got:
+            logger.warning("%s skipped: another run holds the lock", name)
+            return JobRun.objects.create(
+                name=name,
+                trigger=trigger,
+                status=JobRun.Status.SKIPPED,
+                finished_at=timezone.now(),
+                stages=[],
+            )
+        return _run_locked(name, stages, ctx, trigger)
+
+
+def _run_locked(name: str, stages: Sequence[Stage], ctx: StageContext, trigger: str) -> JobRun:
     run = JobRun.objects.create(name=name, trigger=trigger)
     entries: list[dict[str, object]] = []
     status = JobRun.Status.OK

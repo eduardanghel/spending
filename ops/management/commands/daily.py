@@ -13,6 +13,13 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument(
+            "--lock-wait",
+            type=float,
+            default=0,
+            metavar="SECONDS",
+            help="wait this long for another run to finish instead of skipping",
+        )
+        parser.add_argument(
             "--trigger", choices=JobRun.Trigger.values, default=JobRun.Trigger.MANUAL.value
         )
 
@@ -22,6 +29,7 @@ class Command(BaseCommand):
             list(stages.DAILY_TASKS),
             StageContext(),
             options["trigger"],
+            lock_wait=options["lock_wait"],
         )
-        if run.status != JobRun.Status.OK:
+        if run.status == JobRun.Status.FAILED:
             raise CommandError("daily failed", returncode=1)

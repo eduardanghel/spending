@@ -415,11 +415,11 @@ first is `error`, one notification, `StageResult.ok is False`),
   `--lock-wait SECONDS` (default 0) and exit 0 on `skipped`.
 - `sync` also takes `--until YYYY-MM-DD`, passed to `StageContext.until`.
 
-- [ ] **Step 1: Write the failing tests** — `test_second_sync_is_skipped_while_locked` (hold `job_lock("sync")` on a second DB connection, call `sync`: one `JobRun(status="skipped")`, exit 0, no stage ran); `test_lock_wait_gets_the_lock_once_released`; `test_jobrun_pytest_returns_failure_code` (`spending.jobrun` main with `["pytest", <tmp file with a failing test>]` returns 1, with the proxy calls stubbed).
-- [ ] **Step 2: Run them to verify they fail** — `uv run pytest tests/ops tests/test_jobrun.py -v`
-- [ ] **Step 3: Implement.** Also: stop gunicorn's `Control server error: [Errno 13] Permission denied: '/home/app'` (M1 follow-up from #70) by giving the `app` user a writable home (`useradd --create-home`) or disabling the control server in `gunicorn.conf.py`, whichever gunicorn 27's docs support; and add `gha-creds-*.json` to `.gitignore`.
-- [ ] **Step 4: Run** `make check` — expect PASS.
-- [ ] **Step 5: Commit** — `Let only one sync or daily run at a time` (the gunicorn and `.gitignore` lines go in a separate commit, `Quiet gunicorn's control server and ignore CI credentials`).
+- [x] **Step 1: Write the failing tests** — `test_second_sync_is_skipped_while_locked` (hold `job_lock("sync")` on a second DB connection, call `sync`: one `JobRun(status="skipped")`, exit 0, no stage ran); `test_lock_wait_gets_the_lock_once_released`; `test_jobrun_pytest_returns_failure_code` (`spending.jobrun` main with `["pytest", <tmp file with a failing test>]` returns 1, with the proxy calls stubbed).
+- [x] **Step 2: Run them to verify they fail** — `uv run pytest tests/ops tests/test_jobrun.py -v`
+- [x] **Step 3: Implement.** Also: stop gunicorn's `Control server error: [Errno 13] Permission denied: '/home/app'` (M1 follow-up from #70) by giving the `app` user a writable home (`useradd --create-home`) or disabling the control server in `gunicorn.conf.py`, whichever gunicorn 27's docs support; and add `gha-creds-*.json` to `.gitignore`.
+- [x] **Step 4: Run** `make check` — expect PASS.
+- [x] **Step 5: Commit** — `Let only one sync or daily run at a time` (the gunicorn and `.gitignore` lines go in a separate commit, `Quiet gunicorn's control server and ignore CI credentials`).
 
 ### Task 1.6: Acceptance tests for chunk 1
 
