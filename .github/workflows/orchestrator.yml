@@ -35,7 +35,7 @@ env:
 jobs:
   reconcile:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -63,7 +63,7 @@ jobs:
           gh issue edit "$N" -R "$GITHUB_REPOSITORY" "${remove[@]}"
           if [ "$IS_PR" != true ]; then gh issue edit "$N" -R "$GITHUB_REPOSITORY" --add-label ready; fi
 
-      - run: .github/workflows/scripts/orchestrate.sh
+      - run: .github/workflows/scripts/orchestrate-loop.sh
         env:
           AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
           FINISHED_RUN: ${{ inputs.finished_run }}
