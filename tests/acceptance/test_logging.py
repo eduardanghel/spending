@@ -4,6 +4,8 @@ import os
 import secrets
 import sys
 
+import pytest
+
 from spending.logging import ERROR_EVENT_TYPE, JsonFormatter
 from tests.acceptance.conftest import Fetch
 
@@ -30,11 +32,12 @@ def test_traced_request_is_served(fetch: Fetch) -> None:
     print(f"ACCEPTANCE_TRACE_ID={trace_id}")
 
 
-def test_error_event_is_logged(django_settings: None) -> None:
+def test_error_event_is_logged(django_settings: None, capsys: pytest.CaptureFixture[str]) -> None:
     message = f"acceptance-error-{os.environ['APP_VERSION']}"
     formatter = _root_json_formatter()
-    # Pytest captures sys.stdout, and the deployed root handler holds that capture
-    # buffer. Write to the real stdout so Cloud Logging sees the line exactly once.
+    # Pytest captures stdout, and the deployed root handler holds the capture buffer.
+    # Log with capture suspended, to the real stdout, so the line reaches Cloud Logging
+    # once at log time and not again in the -rA reprint.
     handler = logging.StreamHandler(sys.__stdout__)
     handler.setFormatter(formatter)
     seen: list[logging.LogRecord] = []
@@ -49,11 +52,12 @@ def test_error_event_is_logged(django_settings: None) -> None:
     logger.propagate = False
     logger.addHandler(handler)
     try:
-        try:
-            raise RuntimeError("acceptance test error")
-        except RuntimeError:
-            logger.exception(message)
-        handler.flush()
+        with capsys.disabled():
+            try:
+                raise RuntimeError("acceptance test error")
+            except RuntimeError:
+                logger.exception(message)
+            handler.flush()
     finally:
         logger.removeHandler(handler)
         logger.propagate = old_propagate
