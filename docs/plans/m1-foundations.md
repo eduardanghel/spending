@@ -298,7 +298,7 @@ Contracts:
   - `logging_config(level: str, fmt: Literal["json", "text"]) -> dict[str, Any]`, a dictConfig used by settings and gunicorn.
   - Extra fields are opt-in only: `logger.info("msg", extra={"fields": {...}})`. The formatter emits `record.fields`, and no other extras.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_one_json_line_per_record`.
   - `test_severity_mapping` (parametrize DEBUG, INFO, WARNING, ERROR, CRITICAL, each to the same name).
   - `test_exception_has_stack_trace_and_error_type`: `stack_trace` contains "Traceback", `@type == "type.googleapis.com/google.devtools.clouderrorreporting.v1beta1.ReportedErrorEvent"`, and the output line contains no raw `\n`.
@@ -306,10 +306,10 @@ Contracts:
   - `test_no_trace_field_without_project`.
   - `test_service_context`: `K_SERVICE=api` wins, then `CLOUD_RUN_JOB=sync`, else `local`. `version` comes from `APP_VERSION`.
   - `test_only_opt_in_fields_emitted`: `extra={"merchant": "X"}` is absent from the output, while `extra={"fields": {"count": 3}}` is present.
-- [ ] **Step 2: Run them and see them fail.** Run `uv run pytest tests/test_logging.py -q`.
-- [ ] **Step 3: Implement.** Use `json.dumps(..., default=str)`, `time` from `record.created` in RFC 3339 UTC, and `stack_trace` from `self.formatException(record.exc_info)`.
-- [ ] **Step 4: Run them and see them pass.**
-- [ ] **Step 5: Commit** ("Log one JSON line per record for Cloud Logging").
+- [x] **Step 2: Run them and see them fail.** Run `uv run pytest tests/test_logging.py -q`.
+- [x] **Step 3: Implement.** Use `json.dumps(..., default=str)`, `time` from `record.created` in RFC 3339 UTC, and `stack_trace` from `self.formatException(record.exc_info)`.
+- [x] **Step 4: Run them and see them pass.**
+- [x] **Step 5: Commit** ("Log one JSON line per record for Cloud Logging").
 
 ### Task 2.2: Trace and request middleware
 
@@ -323,15 +323,15 @@ Contracts:
   - `parse_cloud_trace_context(value: str) -> TraceContext | None`, for `TRACE/SPAN;o=1`. SPAN is decimal and is converted to 16 lower-case hex.
   - `TraceMiddleware`.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - Parser tests, valid and invalid, for both formats. `traceparent` wins when both headers are present.
   - `test_request_line_logs_route_not_path`: `client.get("/health?q=Tesco")` logs exactly one `request` record from logger `spending.request`. Its `fields` are `{"method": "GET", "route": "health", "status": 200, "duration_ms": <int>}`, and "Tesco" appears nowhere in the formatted line.
   - `test_unmatched_route_logged_as_placeholder`: a 404 logs `route == "<unmatched>"`.
   - `test_trace_context_reset_after_request`.
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.** Add the middleware first in `MIDDLEWARE`. Read `request.resolver_match.route` after the response. Use a `token = current_trace.set(...)` / `reset(token)` pair in `finally`.
-- [ ] **Step 4: Run them and see them pass.**
-- [ ] **Step 5: Commit** ("Correlate logs with request traces and log routes, not paths").
+- [x] **Step 2: Run them and see them fail.**
+- [x] **Step 3: Implement.** Add the middleware first in `MIDDLEWARE`. Read `request.resolver_match.route` after the response. Use a `token = current_trace.set(...)` / `reset(token)` pair in `finally`.
+- [x] **Step 4: Run them and see them pass.**
+- [x] **Step 5: Commit** ("Correlate logs with request traces and log routes, not paths").
 
 ### Task 2.3: Wire logging into Django, gunicorn and Terraform
 
@@ -340,13 +340,13 @@ Contracts:
 - Create: `gunicorn.conf.py` (`bind`, `workers=2`, `threads=4`, `timeout=120`, `accesslog=None`, `logconfig_dict=logging_config(...)`)
 - Test: `tests/test_logging.py`
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_settings_use_json_formatter`.
   - `test_unhandled_view_error_logged_with_stack_trace`: a test-only URLconf (`@override_settings(ROOT_URLCONF="tests.urls_boom")`) has a view that raises. `Client(raise_request_exception=False)` gets a 500, and an ERROR record from `django.request` carries `exc_info`.
   - `test_gunicorn_conf_uses_same_config`: import `gunicorn.conf` as a module and check that `logconfig_dict["formatters"]["json"]["()"]` points to `JsonFormatter`.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_logging.py -q`, then `docker build -t spending:test . && docker run --rm -e DJANGO_SECRET_KEY=x spending:test python -c "import logging,django,os;os.environ['DJANGO_SETTINGS_MODULE']='spending.settings';django.setup();logging.getLogger('x').info('hi')"`. Expected: one JSON line on stdout.
-- [ ] **Step 3: Run `terraform fmt -recursive infra` and the staging plan command from CLAUDE.md.** Expected: only the env var is added to `api` and the jobs.
-- [ ] **Step 4: Commit** ("Use JSON logs in Django, gunicorn and every workload").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_logging.py -q`, then `docker build -t spending:test . && docker run --rm -e DJANGO_SECRET_KEY=x spending:test python -c "import logging,django,os;os.environ['DJANGO_SETTINGS_MODULE']='spending.settings';django.setup();logging.getLogger('x').info('hi')"`. Expected: one JSON line on stdout.
+- [x] **Step 3: Run `terraform fmt -recursive infra` and the staging plan command from CLAUDE.md.** Expected: only the env var is added to `api` and the jobs.
+- [x] **Step 4: Commit** ("Use JSON logs in Django, gunicorn and every workload").
 
 ### Task 2.4: Acceptance tests for logging
 
@@ -354,16 +354,16 @@ Contracts:
 - Modify: `tests/acceptance/conftest.py`. Generalise `get` into `fetch(url_or_path, *, headers=None, follow_redirects=True) -> Response`, where `Response` is a frozen dataclass of `status`, `headers` and `body` (JSON or text). 4xx and 5xx are returned, not raised. Keep `get` as a thin wrapper so `test_deploy.py` keeps working.
 - Create: `tests/acceptance/test_logging.py`
 
-- [ ] **Step 1: Write the tests.**
+- [x] **Step 1: Write the tests.**
   - `test_deployed_logging_is_json`: after `django.setup()`, the root handler's formatter is a `JsonFormatter`, and a formatted record has `serviceContext.version == os.environ["APP_VERSION"]`.
   - `test_traced_request_is_served`: GET `/health` with `traceparent: 00-<random 32 hex>-<random 16 hex>-01` returns 200. Print `ACCEPTANCE_TRACE_ID=<id>`.
   - `test_error_event_is_logged`: `logging.getLogger("acceptance").exception(...)` inside an `except` block, with the message `acceptance-error-<APP_VERSION>`. Print the marker.
-- [ ] **Step 2: Run them locally.** Run `API_URL=http://127.0.0.1:8000 APP_VERSION=dev uv run --group acceptance pytest -c tests/acceptance/pytest.ini tests/acceptance` against `uv run python manage.py runserver`. Expected: PASS.
-- [ ] **Step 3: Write the verifier's checks in the PR description.**
+- [x] **Step 2: Run them locally.** Run `API_URL=http://127.0.0.1:8000 APP_VERSION=dev uv run --group acceptance pytest -c tests/acceptance/pytest.ini tests/acceptance` against `uv run python manage.py runserver`. Expected: PASS.
+- [x] **Step 3: Write the verifier's checks in the PR description.**
   - `gcloud logging read 'jsonPayload.message="request" AND trace="projects/$GCP_STAGING_PROJECT/traces/<id>"' --project $GCP_STAGING_PROJECT --freshness 1h` finds one entry.
   - `gcloud logging read 'jsonPayload.message:"acceptance-error-<version>" AND jsonPayload.stack_trace:*'` finds one.
   - `gcloud beta error-reporting events list --service=acceptance --project $GCP_STAGING_PROJECT` lists it.
-- [ ] **Step 4: Commit** ("Check structured logs and error events on staging") and push.
+- [x] **Step 4: Commit** ("Check structured logs and error events on staging") and push.
 
 ---
 

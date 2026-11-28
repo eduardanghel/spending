@@ -10,4 +10,4 @@ ARG APP_VERSION=dev
 ENV PATH="/app/.venv/bin:$PATH" PORT=8080 APP_VERSION=$APP_VERSION
 RUN useradd --uid 10001 app && chown -R app /app
 USER app
-CMD exec gunicorn spending.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 120
+CMD exec gunicorn -c gunicorn.conf.py spending.wsgi:application

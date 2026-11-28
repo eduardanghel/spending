@@ -19,7 +19,8 @@ provider "google" {
 
 locals {
   common_env = {
-    ENVIRONMENT = var.env
+    ENVIRONMENT          = var.env
+    GOOGLE_CLOUD_PROJECT = var.project_id
   }
 }
 

@@ -2,9 +2,12 @@
 
 import os
 from pathlib import Path
+from typing import Literal
 
 import dj_database_url
 import django_stubs_ext
+
+from spending.logging import logging_config
 
 # Lets `admin.ModelAdmin[Model]` and other stub generics work at runtime.
 django_stubs_ext.monkeypatch()
@@ -39,6 +42,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "spending.middleware.TraceMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -81,10 +85,9 @@ USE_TZ = True
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
-# TODO(M1): switch to structured JSON logs for Cloud Logging (see docs/spec.md, Operations).
-LOGGING = {
-    "version": 1,
-    "disable_existing_loggers": False,
-    "handlers": {"console": {"class": "logging.StreamHandler"}},
-    "root": {"handlers": ["console"], "level": os.environ.get("LOG_LEVEL", "INFO")},
-}
+# `LOG_FORMAT=text` is honoured only locally, so a stray variable can't break Cloud Logging.
+LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
+LOG_FORMAT: Literal["json", "text"] = (
+    "text" if ENVIRONMENT == "local" and os.environ.get("LOG_FORMAT") == "text" else "json"
+)
+LOGGING = logging_config(LOG_LEVEL, LOG_FORMAT)
