@@ -4,7 +4,7 @@ import re
 
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.db.models import F, Q
 
 from ledger.domain.links import Leg, refund_link_errors, transfer_pair_errors
@@ -57,6 +57,19 @@ class Category(models.Model):
             raise ValidationError(
                 {"is_spend": "Change the children's is_spend first; they disagree with this."}
             )
+
+    def set_branch_is_spend(self, is_spend: bool) -> None:
+        """Flip a top-level category and all its children together.
+
+        `clean()` refuses a half-flipped branch from either side, so this is the one way to
+        change it. Children inherit from the parent, so they can't be flipped on their own.
+        """
+        if self.parent_id is not None:
+            raise ValueError("Children inherit is_spend from their parent; flip the parent.")
+        with transaction.atomic():
+            self.children.update(is_spend=is_spend)
+            self.is_spend = is_spend
+            self.save(update_fields=["is_spend"])
 
 
 class Trip(models.Model):

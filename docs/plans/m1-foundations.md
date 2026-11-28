@@ -248,7 +248,7 @@ Constraint names and conditions (write them exactly):
     - `test_parent_is_spend_change_rejected_while_children_disagree`: flipping `is_spend` on a seeded parent that has children, through `full_clean()`, raises `ValidationError` on `is_spend`. The same change on a parent with no children is accepted.
     - `test_seeded_children_match_parent_is_spend`.
 - [x] **Step 2: Run them and see them fail.** Run `uv run pytest tests/ledger/test_links.py tests/test_models.py -q`.
-- [x] **Step 3: Implement.** The functions return human-readable messages. `clean()` raises `ValidationError` with them. `Category.clean` keeps the existing depth check and adds the `is_spend` check from both sides: a child must match its parent, and a saved parent can't change `is_spend` while any child has the old value (`self.children.exclude(is_spend=self.is_spend).exists()`, skipped when `self.pk` is None). To flip a whole branch, change the children first, then the parent. The admin runs `clean()`, so it can't create the drift.
+- [x] **Step 3: Implement.** The functions return human-readable messages. `clean()` raises `ValidationError` with them. `Category.clean` keeps the existing depth check and adds the `is_spend` check from both sides: a child must match its parent, and a saved parent can't change `is_spend` while any child has the old value (`self.children.exclude(is_spend=self.is_spend).exists()`, skipped when `self.pk` is None). A whole branch is flipped with `Category.set_branch_is_spend()`, which updates the parent and its children together. The admin runs `clean()`, so it can't create the drift.
 - [x] **Step 4: Run them and see them pass.**
 - [x] **Step 5: Commit** ("Validate transfer pairs, refunds and category spend-ness").
 
