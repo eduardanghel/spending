@@ -606,13 +606,13 @@ Values, from spec section 4.5:
 **Files:**
 - Create: `tests/acceptance/test_secrets.py`
 
-- [ ] **Step 1: Write the tests.**
+- [x] **Step 1: Write the tests.**
   - `test_probe_secret_round_trip`: write `secrets.token_hex(16)` and read back the same value.
   - `test_at_most_two_live_versions`: after three writes, `list_secret_versions` with `filter="state:ENABLED"` returns at most 2.
   - `test_probe_uses_cmek`: `get_secret(name=ref).replication.user_managed.replicas[0].customer_managed_encryption.kms_key_name` ends with `/keyRings/spending/cryptoKeys/secrets`.
   - Skip all of them with a reason when `SECRET_PROBE_REF` is unset (local runs).
-- [ ] **Step 2: Write the verifier's check in the PR.** `gcloud secrets list --project $GCP_STAGING_PROJECT --format='table(name,replication.userManaged.replicas[0].customerManagedEncryption.kmsKeyName)'` shows the five provider secrets with the key, `gcloud secrets describe enable-banking-key --format='value(versionDestroyTtl)'` prints `86400s`, and `gcloud secrets versions list enable-banking-key` is empty.
-- [ ] **Step 3: Commit** ("Check secret storage and encryption on staging") and push.
+- [x] **Step 2: Write the verifier's check in the PR.** `gcloud secrets list --project $GCP_STAGING_PROJECT --format='table(name,replication.userManaged.replicas[0].customerManagedEncryption.kmsKeyName)'` shows the five provider secrets with the key, `gcloud secrets describe enable-banking-key --format='value(versionDestroyTtl)'` prints `86400s`, and `gcloud secrets versions list enable-banking-key` is empty.
+- [x] **Step 3: Commit** ("Check secret storage and encryption on staging") and push.
 
 ---
 
