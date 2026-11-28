@@ -26,6 +26,16 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def require_env(name: str) -> str:
+    """Return an env var; if unset, fail on staging or prod and skip elsewhere."""
+    value = os.environ.get(name, "")
+    if not value:
+        if os.environ.get("ENVIRONMENT") in ("staging", "prod"):
+            pytest.fail(f"{name} is not set on {os.environ['ENVIRONMENT']}; cannot check")
+        pytest.skip(f"no {name}; run against a database to check")
+    return value
+
+
 @pytest.fixture(scope="session")
 def api_url() -> str:
     url = os.environ.get("API_URL", "")
@@ -88,11 +98,12 @@ def django_settings() -> None:
 def db_connection(django_settings: None) -> Iterator[BaseDatabaseWrapper]:
     """The Django database connection for the deployed environment.
 
-    Skips while the acceptance job has no database. Tests using it only read,
-    or delete what they write.
+    On staging or prod a missing database fails: a silent skip would mark the
+    criterion as passing with no evidence. Elsewhere it skips. Tests using it
+    only read, or delete what they write.
     """
     if not os.environ.get("DATABASE_URL"):
-        pytest.skip("acceptance job has no database until M1-3 (#11)")
+        require_env("DATABASE_URL")
     from django.db import connection
 
     yield connection

@@ -519,7 +519,7 @@ Rules:
 **Files:**
 - Create: `tests/acceptance/test_database.py`, and extend `test_deploy.py`
 
-- [ ] **Step 1: Write the tests.**
+- [x] **Step 1: Write the tests.**
   - `test_ready_reports_db_ok`: `GET /ready` returns 200 `{"status": "ok", "db": "ok"}`.
   - `test_connected_as_jobs_iam_user`: `current_user` starts with `jobs-runtime@` and ends with `.iam`.
   - `test_postgres_16`: `server_version_num // 10000 == 16`.
@@ -528,11 +528,11 @@ Rules:
   - `test_api_does_not_serve_admin`: `fetch("/admin/")` returns 404.
   - `test_api_role_has_dml_not_ddl`: use `os.environ["DB_APP_ROLE"]`, with the same assertions as task 3.3.
   - `test_schema.py` from task 1.7 now runs, because `DATABASE_URL` is set.
-- [ ] **Step 2: Run them locally** against the dev DB with `DB_APP_ROLE` set to a test role, skipping `current_user` with `-k "not iam_user"`. Expected: PASS.
-- [ ] **Step 3: Write the verifier's checks in the PR.**
+- [x] **Step 2: Run them locally** against the dev DB with `DB_APP_ROLE` set to a test role, skipping `current_user` with `-k "not iam_user"`. Expected: PASS.
+- [x] **Step 3: Write the verifier's checks in the PR.**
   - `gcloud sql instances describe spending-pg16 --project $GCP_STAGING_PROJECT --format=json` shows: `databaseVersion=POSTGRES_16`, `settings.ipConfiguration.ipv4Enabled=false`, `sslMode=ENCRYPTED_ONLY`, the `cloudsql.iam_authentication` flag `on`, and `backupConfiguration.enabled` and `pointInTimeRecoveryEnabled` true.
   - `gcloud run jobs executions list --job migrate --region europe-west2 --project $GCP_STAGING_PROJECT --limit 1` shows the execution succeeded.
-- [ ] **Step 4: Commit** ("Check the staging database and its grants after every deploy"), then push and run `make check`.
+- [x] **Step 4: Commit** ("Check the staging database and its grants after every deploy"), then push and run `make check`.
 
 ---
 
