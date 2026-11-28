@@ -3,9 +3,7 @@
 # BRANCH, SHA, RESULT (JSON), OUTCOME (step outcome), RUN_URL, OWNER, GH_TOKEN.
 set -euo pipefail
 R="$GITHUB_REPOSITORY"
-# workflow_run doesn't reliably fire when an orchestrator-dispatched run finishes,
-# so every agent run hands control back explicitly, however it ends.
-trap 'gh workflow run orchestrator.yml -R "$R" -f finished_run="$GITHUB_RUN_ID" >/dev/null 2>&1 || true' EXIT
+# agent.yml hands control back to the orchestrator after this, however it ends.
 json="${RESULT:-}"; [ -n "$json" ] || json='{}'
 field() { jq -r --arg k "$1" '.[$k] // empty' <<<"$json"; }
 status=$(field status); title=$(field title); summary=$(field summary)
@@ -158,7 +156,15 @@ _Parked from #$NUMBER by the arbiter ($run)._" >/dev/null
     gh pr comment "$NUMBER" -R "$R" --body "**Fix round** · $run
 
 $summary" >/dev/null
-    gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
+    head=$(gh api "repos/$R/branches/$BRANCH" --jq .commit.sha)
+    if [ "$head" = "$SHA" ]; then
+      # No new commit: the fix run disputed the findings instead. The review status
+      # is keyed on the commit, so mark it for a re-review or the dispute is never read.
+      gh api "repos/$R/statuses/$SHA" -f state=pending -f context=agent-review \
+        -f description="Findings disputed without new commits; re-review needed" -f target_url="$RUN_URL" >/dev/null
+    else
+      gh workflow run ci.yml -R "$R" --ref "$BRANCH"
+    fi ;;
 
   verify:pass)
     clear_tries issue

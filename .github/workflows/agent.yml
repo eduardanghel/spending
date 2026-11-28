@@ -166,3 +166,17 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: '"$RUNNER_TEMP/ctl/scripts/agent-report.sh"'
+
+  # Runs dispatched with the workflow token don't fire workflow_run reliably, so hand
+  # control back explicitly, however the work job went (a separate job, so this runs
+  # even if that job never got to its steps). The orchestrator waits for this run to
+  # finish before it looks at the state.
+  hand-back:
+    needs: work
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: gh workflow run orchestrator.yml -R "$GITHUB_REPOSITORY" --ref main -f finished_run="$GITHUB_RUN_ID"
+        env:
+          GH_TOKEN: ${{ github.token }}
