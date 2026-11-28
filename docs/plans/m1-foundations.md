@@ -553,14 +553,14 @@ Rules:
   - `get_secret_store() -> SecretStore` (cached, `import_string(settings.SECRET_STORE)()`).
   - `SecretNotFound(LookupError)`.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_round_trip`.
   - `test_read_missing_raises_secret_not_found`.
   - `test_validate_ref_rejects` (parametrize: a version suffix, another project, `""`, `"enable-banking-key"`).
   - `test_repr_has_no_values`.
   - `test_get_secret_store_uses_setting`.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/connections -q`.
-- [ ] **Step 3: Commit** ("Add a typed secret store with an in-memory fake").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/connections -q`.
+- [x] **Step 3: Commit** ("Add a typed secret store with an in-memory fake").
 
 ### Task 4.2: `SecretManagerStore`
 
