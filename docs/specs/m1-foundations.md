@@ -197,9 +197,10 @@ concern); `Notification.payload` contents (an M5 concern).
   service accounts.
 - **Proxy sidecar** (`gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.28.x`, exact tag pinned
   in Terraform) with `--private-ip --auto-iam-authn --health-check --http-address=0.0.0.0
-  --quitquitquit <connection name>`. Its startup probe is `/startup` on the proxy's HTTP
-  port, and the app container `depends_on` it. It's defined once in a local and used by
-  every service and job.
+  --quitquitquit <connection name>`. It's defined once in a local and used by every service
+  and job. On services, the proxy has a startup probe (`/startup` on its HTTP port), and the
+  app container `depends_on` it. Cloud Run jobs may not support probes or container
+  dependencies (plan task 3.0 checks), so jobs rely on `jobrun`'s TCP wait instead.
 - `DATABASE_URL` is `postgres://<iam user, url-encoded>@127.0.0.1:5432/spending`. That isn't a
   secret, so it's a plain env var built in Terraform per service account.
 - Direct VPC egress (`vpc_access.network_interfaces`, `egress = PRIVATE_RANGES_ONLY`) on
@@ -215,6 +216,10 @@ container exits. So the main container never relies on it. Every job runs
 2. runs the management command in-process and captures its exit code;
 3. always POSTs `http://127.0.0.1:9091/quitquitquit` (ignoring errors, 5 s timeout);
 4. exits with the command's code.
+
+`python -m spending.jobrun pytest <args…>` runs `pytest.main()` instead of a management
+command. The `acceptance` job uses that, because it has the sidecar too. A bare `pytest`
+there would leave the proxy running and hang the deploy until the job timeout.
 
 The `migrate` job runs `deploy_migrate`, which is `migrate --noinput` followed by
 `grant_db_access`. That command:
@@ -274,7 +279,9 @@ probe).
   `run.jobs.run`). Two `google_cloud_scheduler_job`s with an HTTP target
   `POST https://run.googleapis.com/v2/projects/<p>/locations/europe-west2/jobs/<job>:run`,
   `oauth_token`, `time_zone = "Europe/London"`, `sync` on `0 */6 * * *` and `daily` on
-  `30 6 * * *`. The job bodies pass `--trigger scheduler` as a container override. The
+  `30 6 * * *`. The scheduler sends an empty body, with no container overrides. The jobs'
+  own args are `sync --trigger scheduler` and `daily --trigger scheduler`. A manual
+  `gcloud run jobs execute` therefore also records `scheduler`, which is accepted. The
   deploy needs no workflow change, because every job takes `var.image`.
 
 ### 4.7 IAP admin (`infra/app/iap.tf`, `spending/iap.py`, `spending/urls.py`)
@@ -306,6 +313,7 @@ probe).
 | Proxy not up when a job starts | `jobrun` waits 60 s, then exits 2 with an ERROR log. The job execution fails visibly. |
 | Proxy not up when the API starts | The container dependency holds the app until the proxy's startup probe passes. `/health` is DB-free anyway. |
 | DB down at request time | `/ready` returns 503. Other views 500 with an ERROR log (Error Reporting). |
+| First deploy of chunk 3: `api` is live before `deploy_migrate` has granted its role | `/ready` may return 503 for about a minute. The deploy smoke only calls `/health`, and the acceptance job runs after `migrate`. |
 | New code live before migrations | Expand-only migrations. M1-1's new constraints hold on an empty DB, and code doesn't depend on them. |
 | `admin_members` empty (#9 unanswered) | IAP admits nobody. The admin service still deploys. Acceptance checks only the denial path. |
 | IAP JWT for an allowed Google account but email not in `ADMIN_EMAILS` | 403 (defence in depth, in case IAM and env drift apart). |
@@ -364,6 +372,7 @@ can't see it. Every V line says why.
 
 **Cloud SQL (chunk 3)**
 - AT: `GET /ready` on `api` returns 200 `{"status":"ok","db":"ok"}`.
+- AT: `GET <api>/admin/` is 404 (role-based routing lands here, Ruling R15).
 - AT: from the acceptance job, `SELECT current_user` is the jobs IAM user (so it logged in
   without a password), `server_version_num` starts with 16, there are no unapplied
   migrations, and there are 19 institutions.
@@ -393,7 +402,6 @@ can't see it. Every V line says why.
   roles the acceptance job doesn't have.)
 
 **Admin (chunk 6)**
-- AT: `GET <api>/admin/` is 404.
 - AT: `GET <admin>/admin/` without credentials (redirects not followed) is 302 to
   `accounts.google.com`, or 401/403, and the body never contains "Django administration".
 - V: `gcloud run services describe admin` shows IAP enabled and no `allUsers` invoker.
@@ -451,6 +459,14 @@ Format: decision - why - cost if wrong.
   if the admin needs to be split later, it's one SA and one grant.
 - **R13.** A request log line records the route pattern, never the raw path or query -
   `?q=` would carry merchant search terms - slightly less detail when debugging.
+- **R15.** Role-based routing (`api` stops serving `/admin`) lands in chunk 3, not 6 - today
+  the public `api` serves `/admin/`, and once Cloud SQL is wired it would be a working
+  password login on a public URL - none.
+- **R16.** `amount_gbp` NULL means "not converted yet". The FX stage (M2) fills it on every
+  row, GBP included (`= amount`). Selectors that total `amount_gbp` also return the count of
+  unconverted rows in their window, and the API shows a total as incomplete when that's
+  above zero. They never `COALESCE` silently - a silently dropped row is a wrong total,
+  which is worse than an incomplete one flagged as such.
 - **R14.** Every M1 chunk depends on chunk 1, and chunks 4–6 depend on chunk 3 - the
   brief says the model fixes go first, and secrets, jobs and admin need the DB or its
   network - less parallelism, which doesn't matter with one agent PR at a time.

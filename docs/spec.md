@@ -110,11 +110,11 @@ One Django codebase deploys as two Cloud Run workloads: a sync job that writes, 
 
 &#91;embedded content: system architecture · 5 sources, 5 GCP components, iPhone\]
 
-File uploads go to the API, which parses them inline. Bank OAuth callbacks also land on the API, then hand off to the sync job. Infrastructure is all Terraform: one GCP project, Artifact Registry, Cloud Run service + 2 jobs, Cloud Scheduler, Cloud SQL (Postgres 16), Secret Manager, KMS, IAP and a serverless NEG behind an HTTPS load balancer for `/admin`.
+File uploads go to the API, which parses them inline. Bank OAuth callbacks also land on the API, then hand off to the sync job. Infrastructure is all Terraform: one GCP project per environment (staging and prod), Artifact Registry, Cloud Run services `api` (public) and `admin` (behind Cloud Run's native IAP), the `sync`, `daily` and `migrate` jobs, Cloud Scheduler, Cloud SQL (Postgres 16), Secret Manager and KMS.
 
 ## Data model
 
-There are 18 Django models in four apps (`connections`, `ledger`, `insights`, `notify`). Money is stored as integer minor units plus an ISO currency, and is never a float.
+There are 19 Django models in five apps (`connections`, `ledger`, `insights`, `notify`, `ops`). Money is stored as integer minor units plus an ISO currency, and is never a float.
 
 | Model | Key fields | Purpose |
 | --- | --- | --- |
@@ -135,6 +135,7 @@ There are 18 Django models in four apps (`connections`, `ledger`, `insights`, `n
 | ManualValuation | account, as\_of, amount | Smart Pension entries |
 | DebtTerms | account, apr, promo\_apr, promo\_ends\_on, min\_payment | Debt payoff view |
 | Device / Notification | apns\_token; type, payload, sent\_at, dedupe\_key | Push delivery, at most once per key |
+| JobRun | name, trigger, started\_at, finished\_at, status, stages | One row per `sync`/`daily` run, with per-stage counts (`ops` app) |
 
 Indexes: `Transaction(account, booked_on)`, `Transaction(needs_review) WHERE true`, unique `(account, external_id)` and unique `(account, dedupe_hash)`.
 
@@ -189,13 +190,13 @@ The system is read-only at every provider, nothing is reachable without Eddie's 
 - Every provider scope is read-only: Trading 212 key with history/account scopes only, and no payment or order endpoints wired.
 - Provider tokens and the Enable Banking RSA key sit in Secret Manager, encrypted with a Cloud KMS key. The database stores only `secret_ref`.
 - Cloud SQL has a private IP only, with the Cloud SQL Auth Proxy connector, IAM database auth and SSL enforced.
-- `/admin` sits behind IAP (Eddie's Google account). `/api` uses Apple-verified JWT; `/callbacks/*` are the only unauthenticated paths, each validating `state` and nonce.
+- `/admin` is served only by the separate `admin` Cloud Run service, which sits behind IAP (Eddie's Google account); the public `api` service returns 404 for it. `/api` uses Apple-verified JWT; `/callbacks/*` are the only unauthenticated paths, each validating `state` and nonce.
 - The LLM call sends only merchant, amount, currency, country and MCC, and runs on Vertex AI in the same project.
 - Separate service accounts for API, sync job and CI, each with least privilege. Cloud Audit Logs are on.
 
 **Operations**
 
-- Cloud SQL automated backups, 7-day point-in-time recovery, plus a weekly `pg_dump` to a locked GCS bucket kept for 90 days.
+- Cloud SQL automated backups, 7-day point-in-time recovery, plus a weekly `pg_dump` to a locked GCS bucket kept for 90 days (built in milestone 6, with the restore drill).
 - Structured JSON logs to Cloud Logging and exceptions to Error Reporting. A failed sync for any connection pushes an alert to the phone.
 - A daily health check: each active connection synced in the last 24 hours, else alert.
 - Two Cloud Run Jobs on Cloud Scheduler: `sync` (every 6 hours) and `daily` (FX rates, balance snapshots, subscriptions, digests, consent reminders).
@@ -216,19 +217,20 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 3. **Remaining connectors:** SimpleFIN (Amex US, HSBC US), Schwab, Trading 212 API + card CSV, file importers for UBS camt.053, Swisscard, Alpian and Robinhood.
 4. **Insights:** categorisation with rules + Vertex AI + review inbox, refunds, subscriptions, trips, budgets, net worth, debt terms.
 5. **iOS app:** auth, five tabs, widget, share extension, push notifications; TestFlight.
-6. **Hardening:** consent-renewal flows, alert tuning, backup restore drill, cost check.
+6. **Hardening:** consent-renewal flows, alert tuning, weekly `pg_dump` to a locked bucket, backup restore drill, cost check.
 
 **Running costs (approximate, monthly)**
 
 | Item | Cost |
 | --- | --- |
-| Cloud SQL Postgres, smallest shared-core instance | £8–12 |
+| Cloud SQL Postgres, smallest shared-core instance (prod) | £8–12 |
+| Cloud SQL Postgres, smallest shared-core instance (staging) | £8–12 |
 | Cloud Run service + jobs, Scheduler, Secret Manager, KMS, logging | £1–3 |
 | Claude on Vertex AI (only uncategorised merchants after rules) | £1–3 |
 | SimpleFIN Bridge ($15/year) | £1 |
 | Apple Developer Program ($99/year) | £6.50 |
 | Enable Banking, Trading 212 and Schwab APIs | £0 |
-| **Total** | **£17–26** |
+| **Total** | **£25–38** |
 
 **Risks**
 
@@ -258,3 +260,7 @@ category need Eddie's sign-off first.
 
 | Date | Change | Why | Source |
 | --- | --- | --- | --- |
+| 2026-11-28 | `/admin` moves from an HTTPS load balancer + serverless NEG + IAP to a separate `admin` Cloud Run service with native IAP. `api` returns 404 for `/admin`. | Native IAP on Cloud Run is GA and works on the run.app URL, so the load balancer (about £15 a month and a certificate domain) buys nothing. | <https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run>; `docs/specs/m1-foundations.md` section 1 |
+| 2026-11-28 | Adds model `JobRun` in a new `ops` app: 19 models in five apps. | The pipeline mixes stages from `ledger` and `insights`, so its orchestration must live above both. A run record makes "last successful sync" a query for the daily health check. | `docs/architecture.md` sections 2 and 5 |
+| 2026-11-28 | The weekly `pg_dump` to a locked bucket moves from M1 to M6. | Locking a bucket retention policy is irreversible and needs Eddie's sign-off. The restore drill that proves the dumps work is in M6, and no real data exists before M2. | <https://cloud.google.com/storage/docs/bucket-lock> |
+| 2026-11-28 | Running costs list the staging Cloud SQL instance. The total goes from £17–26 to £25–38. Also states one project per environment. | Staging is a separate project (decisions log, setup) and needs a real database for acceptance tests. Issue #11 asks for it. | `docs/decisions.md` (setup); issue #11; <https://cloud.google.com/sql/pricing> |

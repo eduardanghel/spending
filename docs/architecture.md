@@ -88,6 +88,10 @@ Money is always an `int` of minor units plus an ISO 4217 code. Never `float`.
   It computes `minor × rate × 10^(2 − exponent)` in `Decimal` and rounds once, with
   `ROUND_HALF_EVEN`, to whole pence. Nothing else multiplies money by a rate. Totals add up
   already-rounded `amount_gbp` values, so a total always equals the sum of its rows.
+- `amount_gbp` NULL means "not converted yet". The FX stage fills it on every row, GBP
+  included (where it equals `amount`). A selector that totals `amount_gbp` also returns how
+  many rows in its window are still unconverted. It never treats NULL as zero, and it never
+  falls back to `amount`.
 - `float` is banned in `spending/money.py`, every `domain/` package and every money column. A
   unit test scans those modules' AST for `float` and float literals.
 
@@ -135,6 +139,7 @@ class Connector(Protocol):
     def list_accounts(self) -> list[RawPayload]: ...
     def fetch_balances(self) -> list[RawPayload]: ...
     def fetch_transactions(self, since: date) -> list[RawPayload]: ...
+
 
 class FileImporter(Protocol):
     def detect(self, filename: str, head: bytes) -> bool: ...
