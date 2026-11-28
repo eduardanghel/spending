@@ -16,7 +16,7 @@ class ConnectorType(models.TextChoices):
 
 
 class Institution(models.Model):
-    """One per provider (19 rows, seeded by migration)."""
+    """One per provider. Rows are data: created by discovery or in the admin, never seeded."""
 
     name = models.CharField(max_length=100, unique=True)
     country = models.CharField(max_length=2, help_text="ISO 3166-1 alpha-2")

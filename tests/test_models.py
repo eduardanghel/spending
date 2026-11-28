@@ -261,7 +261,7 @@ def test_identical_raw_payload_stored_once(account: Account) -> None:
 
 def test_institution_in_use_cannot_be_deleted(account: Account) -> None:
     with pytest.raises(Exception, match="protected"), transaction.atomic():
-        Institution.objects.get(name="Lloyds").delete()
+        account.connection.institution.delete()
 
 
 # --- ledger reference data ----------------------------------------------------------
@@ -388,17 +388,10 @@ def test_notification_dedupe_key_is_unique() -> None:
 # --- seed data ----------------------------------------------------------------------
 
 
-def test_19_institutions_seeded() -> None:
-    assert Institution.objects.count() == 19
-    assert set(Institution.objects.values_list("country", flat=True)) == {
-        "GB",
-        "FR",
-        "RO",
-        "US",
-        "CH",
-    }
-    assert Institution.objects.filter(connector_type="enable_banking").count() == 10
-    assert Institution.objects.get(name="Smart Pension").connector_type == "manual"
+def test_no_providers_are_seeded() -> None:
+    # Providers are data (issue #91): a fresh database holds no institutions, so no
+    # code path can depend on a particular provider being there.
+    assert not Institution.objects.exists()
 
 
 def test_category_tree_seeded_two_levels() -> None:
@@ -510,10 +503,6 @@ def test_institution_country_must_be_two_letters() -> None:
     rejects(
         lambda: Institution.objects.create(name="Nowhere", country="gb", connector_type="manual")
     )
-
-
-def test_seeded_rows_satisfy_new_constraints() -> None:
-    assert not Institution.objects.exclude(country__regex=r"^[A-Z]{2}$").exists()
 
 
 # --- cross-row validators -----------------------------------------------------------
