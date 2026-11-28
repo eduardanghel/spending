@@ -35,11 +35,12 @@ resource "google_kms_crypto_key_iam_member" "secretmanager" {
 }
 
 locals {
-  provider_secret_ids = ["enable-banking-key", "simplefin-access-url", "schwab-tokens", "trading212-api-key", "apns-key"]
+  provider_secret_ids = ["enable-banking-key", "banksync-api-key", "simplefin-access-url", "schwab-tokens", "trading212-api-key", "apns-key"]
   provider_secrets    = var.env == "staging" ? concat(local.provider_secret_ids, ["acceptance-probe"]) : local.provider_secret_ids
 
   # jobs-runtime refreshes tokens, so it reads and writes versions. api-runtime
-  # gets nothing until M2 decides how the Enable Banking callback stores its token.
+  # gets nothing. enable-banking-key is unused since the move to BankSync; the
+  # M2 plan removes it once nothing refers to it.
   provider_secret_roles = ["roles/secretmanager.secretAccessor", "roles/secretmanager.secretVersionManager"]
   provider_secret_iam = merge(
     {
