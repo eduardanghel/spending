@@ -509,8 +509,9 @@ def other_account(account: Account) -> Account:
 def test_transfer_pair_clean_rejects_same_account(make_txn: MakeTxn) -> None:
     out, into = make_txn(amount=-5000), make_txn(amount=5000)
     pair = TransferPair(out_txn=out, in_txn=into, confidence=Decimal("0.9"), method="auto")
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as exc:
         pair.full_clean()
+    assert exc.value.messages == ["A transfer's two legs must be on different accounts."]
 
 
 def test_transfer_pair_clean_accepts_valid_pair(make_txn: MakeTxn, other_account: Account) -> None:
@@ -527,8 +528,14 @@ def test_transfer_pair_clean_with_missing_leg_reports_field(make_txn: MakeTxn) -
 
 
 def test_refund_link_clean_rejects_wrong_signs(make_txn: MakeTxn) -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as exc:
         RefundLink(refund_txn=make_txn(amount=-500), original_txn=make_txn()).full_clean()
+    assert exc.value.messages == ["A refund must be a credit (positive amount)."]
+    with pytest.raises(ValidationError) as exc:
+        RefundLink(refund_txn=make_txn(amount=500), original_txn=make_txn(amount=2000)).full_clean()
+    assert exc.value.messages == [
+        "The original purchase of a refund must be a debit (negative amount)."
+    ]
     RefundLink(refund_txn=make_txn(amount=500), original_txn=make_txn()).full_clean()
 
 
