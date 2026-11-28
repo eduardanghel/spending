@@ -298,7 +298,7 @@ Contracts:
   - `logging_config(level: str, fmt: Literal["json", "text"]) -> dict[str, Any]`, a dictConfig used by settings and gunicorn.
   - Extra fields are opt-in only: `logger.info("msg", extra={"fields": {...}})`. The formatter emits `record.fields`, and no other extras.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_one_json_line_per_record`.
   - `test_severity_mapping` (parametrize DEBUG, INFO, WARNING, ERROR, CRITICAL, each to the same name).
   - `test_exception_has_stack_trace_and_error_type`: `stack_trace` contains "Traceback", `@type == "type.googleapis.com/google.devtools.clouderrorreporting.v1beta1.ReportedErrorEvent"`, and the output line contains no raw `\n`.
@@ -306,10 +306,10 @@ Contracts:
   - `test_no_trace_field_without_project`.
   - `test_service_context`: `K_SERVICE=api` wins, then `CLOUD_RUN_JOB=sync`, else `local`. `version` comes from `APP_VERSION`.
   - `test_only_opt_in_fields_emitted`: `extra={"merchant": "X"}` is absent from the output, while `extra={"fields": {"count": 3}}` is present.
-- [ ] **Step 2: Run them and see them fail.** Run `uv run pytest tests/test_logging.py -q`.
-- [ ] **Step 3: Implement.** Use `json.dumps(..., default=str)`, `time` from `record.created` in RFC 3339 UTC, and `stack_trace` from `self.formatException(record.exc_info)`.
-- [ ] **Step 4: Run them and see them pass.**
-- [ ] **Step 5: Commit** ("Log one JSON line per record for Cloud Logging").
+- [x] **Step 2: Run them and see them fail.** Run `uv run pytest tests/test_logging.py -q`.
+- [x] **Step 3: Implement.** Use `json.dumps(..., default=str)`, `time` from `record.created` in RFC 3339 UTC, and `stack_trace` from `self.formatException(record.exc_info)`.
+- [x] **Step 4: Run them and see them pass.**
+- [x] **Step 5: Commit** ("Log one JSON line per record for Cloud Logging").
 
 ### Task 2.2: Trace and request middleware
 
