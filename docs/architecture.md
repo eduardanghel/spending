@@ -1,0 +1,243 @@
+# Architecture
+
+This document is binding. Every PR is reviewed against it. To change it, add a decision
+record to `docs/decisions.md` in the same PR that edits this file.
+
+`docs/spec.md` says *what* the system does. This file says *where code goes* and *which
+rules it follows*, so that six milestones of unattended agents build one coherent codebase
+instead of six.
+
+## 1. Shape of the system
+
+One Django codebase, one container image, four ways to run it:
+
+| Workload | Cloud Run kind | `SERVICE_ROLE` | Serves / does |
+| --- | --- | --- | --- |
+| `api` | service, public | `api` | `/health`, `/ready`, `/api/v1/*`, `/callbacks/*`. Never `/admin`. |
+| `admin` | service, IAP-protected | `admin` | `/admin/*`, `/health`, `/ready`. Nothing else. |
+| `sync`, `daily`, `migrate` | jobs | `job` | Management commands. No HTTP. |
+| `acceptance` | job, staging only | `job` | `pytest tests/acceptance` against the deployed services. |
+
+`spending/urls.py` builds its URL list from `settings.SERVICE_ROLE`. A route that isn't in
+the list for a role returns Django's 404, so the public `api` service can't serve the
+admin even if someone finds a way to reach it. `SERVICE_ROLE` defaults to `api` (the least
+privileged web role) when unset.
+
+All workloads share one Cloud SQL Postgres 16 instance on a private IP. Services and jobs
+reach it through the Cloud SQL Auth Proxy sidecar with IAM database authentication, so no
+database password exists anywhere.
+
+## 2. Module boundaries
+
+```
+spending/      project glue: settings, urls, money, logging, health, IAP auth. No domain logic.
+connections/   providers, links, accounts, balances, raw payloads, connectors, secrets
+ledger/        transactions, categories, rules, FX, transfers, refunds, trips, the pipeline
+insights/      budgets, subscriptions, valuations, debt terms, net worth, summaries
+notify/        devices and push delivery
+ops/           job runs, the `sync` and `daily` commands, and the ordered stage lists
+```
+
+**Dependency direction is one way:** `spending` ← `connections` ← `ledger` ← `insights` ←
+`ops`. `notify` may be imported by `ledger`, `insights` and `ops`, and imports no other
+app. Nothing imports "upwards" (`connections` never imports `ledger`). Model FKs follow the
+same direction. `ops` sits at the top because the pipeline mixes stages from `ledger` and
+`insights`, so only an app above both can list them in order. This is enforced by
+`import-linter` contracts in `pyproject.toml`, run by `make check`.
+
+`spending/` may be imported by every app. It must not import any app, except
+`spending/urls.py` and `spending/settings.py`, which wire them together.
+
+## 3. Inside an app
+
+Each app uses the same layout. Create a file only when something goes in it.
+
+| File / package | Holds | May import |
+| --- | --- | --- |
+| `models.py` | Schema and database-level invariants (constraints, `clean()` for single-row rules). No business workflows. | Django, `spending.money` |
+| `domain/` | **Pure** domain logic: plain functions and frozen dataclasses. Transfer matching, FX conversion, rule evaluation, trip detection and so on live here. | stdlib, `spending.money`, other `domain/` packages lower in the dependency order. **Never** Django, the ORM, settings or network clients. |
+| `services.py` (or `services/`) | Use cases. Load rows, call `domain/`, write rows, inside `transaction.atomic()`. The only place that writes models outside migrations and admin. | models, `domain/`, adapters |
+| `selectors.py` | Read queries returned as dataclasses or querysets for the API and admin. Totals are computed here or in `domain/`, never in serializers or views. | models, `domain/` |
+| `api/` | DRF views, serializers and URL patterns for `/api/v1`. Thin: validate input, call a service or selector, serialise the result. | services, selectors |
+| `admin.py` | Django admin registrations. | models, services |
+| `management/commands/` | Thin wrappers that parse arguments and call a service. | services |
+| `connectors/` (`connections` only) | One module per provider. Each maps the provider's HTTP API or file format to raw payloads. | `connections.domain`, HTTP clients, `connections.secrets` |
+
+Why this split: the numbers in the app (spend totals, transfer matches, GBP conversions)
+are decided by pure functions that can be tested exhaustively and adversarially without a
+database. The ORM layer is then just plumbing, tested with a smaller number of DB tests.
+
+## 4. Money
+
+Money is always an `int` of minor units plus an ISO 4217 code. Never `float`.
+
+- **In the database:** a `BigIntegerField` of minor units (signed, negative means money
+  out) next to a `CharField(max_length=3)` currency with the `currency_check()` constraint
+  from `spending/money.py`. GBP columns are named `*_gbp` and hold pence.
+- **In Python:** `spending.money.Money`, a frozen dataclass `Money(minor: int, currency: str)`.
+  Its constructor rejects non-`int` amounts (including `bool` and `float`) and codes that
+  aren't three upper-case letters. Adding or comparing two `Money` values with different
+  currencies raises `CurrencyMismatch`.
+- **Minor-unit exponents** come from `spending.money.minor_exponent(currency)`, backed by a
+  small hard-coded ISO 4217 table: 0 for JPY, KRW, ISK, CLP, VND and the like, 3 for BHD,
+  KWD, JOD, OMR, TND, LYD, IQD, and 2 for everything else. A `Transaction.amount` in JPY is
+  whole yen.
+- **FX rates** are `Decimal`, stored as `DecimalField(20, 10)`. `rate_to_gbp` means "GBP for
+  one *major* unit of the currency".
+- **Conversion** happens in exactly one function: `spending.money.to_gbp(money, rate) -> int`.
+  It computes `minor × rate × 10^(2 − exponent)` in `Decimal` and rounds once, with
+  `ROUND_HALF_EVEN`, to whole pence. Nothing else multiplies money by a rate. Totals add up
+  already-rounded `amount_gbp` values, so a total always equals the sum of its rows.
+- `float` is banned in `spending/money.py`, every `domain/` package and every money column. A
+  unit test scans those modules' AST for `float` and float literals.
+
+## 5. The sync pipeline
+
+The spec's ten stages (ingest → normalise → FX → transfers → flow kind → categorise →
+refunds → subscriptions → trips → budgets and alerts) run through the generic runner in
+`ledger/pipeline.py`. The ordered lists live in `ops/stages.py` (`SYNC_STAGES`,
+`DAILY_TASKS`), and each stage's code lives in the app that owns its data.
+
+- A stage is an object with a `name` and a `run(ctx: StageContext) -> StageResult`
+  method. `StageContext` carries the connection ids and the date window (`since`, `until`)
+  that the stage should (re)process. `StageResult` carries counts only, never transaction
+  contents, so it's safe to log.
+- `STAGES` is the ordered list. The `sync` command runs them in order, and
+  `manage.py sync --stage <name> --since YYYY-MM-DD` re-runs a single stage. That's how
+  "each stage can be re-run on its own" from the spec is met.
+- **Every stage is idempotent.** Running it twice over the same window leaves the same rows.
+  Stages derive from stored data (raw records, earlier stages' columns), never from the
+  network, except ingest (connectors) and FX (rate fetch, cached in `FxRate`).
+- Each stage commits per connection in its own `transaction.atomic()`. One connection
+  failing (an expired consent, a provider 500) marks that `Connection` as `error` with a
+  non-sensitive `last_error`, logs at ERROR (which reaches Error Reporting), queues a
+  `sync_issue` notification, and the run moves on to the next connection. The job exits 1
+  if any connection failed, so the failure is visible in Cloud Run job history too.
+- Every `sync` or `daily` run writes an `ops.JobRun` row with per-stage counts, so
+  "when did this last succeed" is a query, not a log search.
+- Jobs run as `python -m spending.jobrun <command>`, which waits for the Cloud SQL proxy
+  sidecar, runs the command, then tells the sidecar to quit, so the job always finishes.
+- The `daily` command runs its own list of tasks (FX fetch, balance snapshots,
+  subscription refresh, digests, consent reminders, the 24-hour health check) with the
+  same isolation rule.
+
+M1 ships the runner, the command wiring and an empty stage list. Each later milestone
+adds stages.
+
+## 6. Connectors
+
+A connector maps one provider's API or file format to raw payloads. It knows nothing
+about transactions as the ledger sees them.
+
+```python
+# connections/connectors/base.py
+class Connector(Protocol):
+    def list_accounts(self) -> list[RawPayload]: ...
+    def fetch_balances(self) -> list[RawPayload]: ...
+    def fetch_transactions(self, since: date) -> list[RawPayload]: ...
+
+class FileImporter(Protocol):
+    def detect(self, filename: str, head: bytes) -> bool: ...
+    def parse(self, data: bytes) -> list[RawPayload]: ...
+```
+
+- `RawPayload` is a frozen dataclass: `kind` (a `RawRecord.Kind`), `payload` (JSON-safe
+  `dict`), `fetched_at`. Ingest stores each one as a `RawRecord` **before** anything is
+  normalised.
+- Normalisation from raw payload to a typed `NormalisedTransaction` is a pure function per
+  provider in `connections/domain/normalise_<provider>.py`. It's tested against synthetic
+  fixtures in `tests/fixtures/<connector>/`.
+- Connectors get credentials from `connections.secrets.SecretStore` using the connection's
+  `secret_ref`. They never read environment variables or Secret Manager directly.
+- Connectors are **read-only**. They never call payment, transfer or order endpoints, and
+  they never request write scopes. Reviewers reject any URL or scope that could move money.
+- Unit tests never touch the network. Each connector takes an injected HTTP client
+  (`httpx.Client`), and tests pass one backed by `httpx.MockTransport` and fixtures.
+
+## 7. Secrets
+
+`connections/secrets.py` defines `SecretStore` (`read(ref) -> str`, `write(ref, value) -> None`)
+with two implementations: `SecretManagerStore` (Google Secret Manager, CMEK-encrypted) and
+`InMemorySecretStore` for tests and local runs. `settings.SECRET_STORE` picks one. The
+database only ever holds `secret_ref`, which is the secret's resource name.
+
+Secret *containers* are Terraform resources. Secret *values* never go in Terraform, code,
+fixtures or logs.
+
+## 8. HTTP API
+
+- DRF under `/api/v1/`. Each app's routes live in `<app>/api/urls.py`. `spending/api_urls.py`
+  includes them.
+- Views are thin (see section 3). The server computes every total. Serializers format
+  values that selectors and services have already computed.
+- Every response that shows money shows both `amount_gbp` (pence) and the original
+  `amount` + `currency` in minor units. Clients format it, the API never sends float money.
+- The OpenAPI schema comes from drf-spectacular and is the contract for the Swift client.
+- Auth is Apple-verified JWT (milestone 5). Until then `/api/v1` doesn't exist on any
+  deployed environment.
+- `/callbacks/*` are the only unauthenticated routes. Each validates `state` and nonce.
+
+## 9. Admin
+
+The Django admin runs only on the `admin` service, which is behind Google IAP. Django
+trusts identity only from a **verified** IAP JWT (`X-Goog-IAP-JWT-Assertion`: signature,
+issuer and audience). It never trusts the plain email header. An email that's in
+`settings.ADMIN_EMAILS` is mapped to a Django superuser automatically. Any other identity
+gets a 403, even if IAP let it through. There is no password login.
+
+## 10. Logging and errors
+
+- `spending/logging.py` formats every log record as one JSON line on stdout that Cloud
+  Logging understands: `severity`, `message`, `logger`, the trace field when there's a
+  request trace header, and `stack_trace` for exceptions so Error Reporting groups them.
+- **Never log transaction contents** (merchant, amount, description, counterparty, IBAN,
+  account numbers) at INFO or above. Log ids and counts. `Transaction.__str__` deliberately
+  shows neither merchant nor amount. Keep it that way.
+- Log provider errors by status code and a provider error code. Never log the full response
+  body, because it can hold account data.
+
+## 11. Data and migrations
+
+- Database invariants go in Postgres (check and unique constraints) when they can, so a
+  buggy stage fails loudly instead of writing a wrong number.
+- Migrations are **expand, then contract**. New code goes live about a minute before its
+  migrations finish, and prod lags staging. So a migration must work with the code from
+  the previous release: add a nullable column first, backfill, then tighten in a later PR.
+- Data migrations are idempotent (`update_or_create`) and have a reverse.
+- `migrate` runs as the `jobs-runtime` IAM user, which owns the tables. The other runtime
+  roles get only the privileges they need (section 13).
+
+## 12. Typing, style and dependencies
+
+- `mypy --strict` passes. `Any` is allowed only at I/O boundaries (raw JSON payloads, DRF
+  internals). Every `# type: ignore[code]` names its code and has a reason comment.
+- Domain dataclasses are `frozen=True, slots=True`. Enums are `StrEnum` or Django
+  `TextChoices`.
+- Dates of transactions (`booked_on`, `value_on`) are `date`, the provider's booking date,
+  not converted. Datetimes are timezone-aware and stored in UTC. "Today" and month
+  boundaries are computed in `Europe/London`.
+- Prefer the standard library. A new runtime dependency needs a Ruling in the PR summary
+  (why, alternatives, maintenance status) and goes in `uv.lock`. Google client libraries
+  are imported only by adapters (`connections/secrets.py`, `spending/iap.py` and similar),
+  never by `domain/`.
+- HTTP clients are `httpx` with explicit timeouts. No `requests`.
+
+## 13. Infrastructure
+
+- `infra/app/` is split by concern: `main.tf` (providers, locals), `iam.tf` (service
+  accounts), `network.tf`, `sql.tf`, `secrets.tf`, `run.tf` (services and jobs),
+  `scheduler.tf`, `iap.tf`. Shared container settings (env, proxy sidecar, secret env)
+  are defined once in `locals` and reused, so the services and jobs can't drift.
+- Service accounts and what they can reach:
+
+  | Identity | Used by | Database | Secrets |
+  | --- | --- | --- | --- |
+  | `api-runtime` | `api`, `admin` services | DML on app tables | Django key; provider secrets only where a callback writes them |
+  | `jobs-runtime` | `migrate`, `sync`, `daily`, `acceptance` | owner (DDL + DML) | Django key; provider secrets (read + add version) |
+  | `scheduler` | Cloud Scheduler | none | none. Can only start the `sync` and `daily` jobs. |
+  | `ci-deployer` / `ci-reader` | GitHub Actions | none | none (bootstrap layer) |
+
+- Every image change goes through `terraform apply -var image=…`, so a service and its
+  config roll out together. All jobs use `var.image`, so a deploy updates them all.
+- Staging and prod are separate projects with the same Terraform and different tfvars.
+  Anything that differs between them is a variable, never a fork in the code.
