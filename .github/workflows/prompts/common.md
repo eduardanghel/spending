@@ -16,6 +16,12 @@ partner, so here:
 - **Skip `finishing-a-development-branch`.** The workflow opens or updates the PR from your branch.
 - **Never merge, never push to `main`, never force-push.**
 - Subagents: pick models per the skill's model-selection guidance (haiku/sonnet/opus).
+  They run in the foreground. Wait for each result before you continue, and never end
+  your turn while one is running: your final message ends the whole run.
+- **If you can't finish in this run** (time, turns, or a task bigger than expected), push
+  what's done and return `incomplete`, saying where the next run should resume. The
+  orchestrator re-dispatches you, and Eddie isn't bothered. `blocked` is only for things
+  that only Eddie can do.
 
 ## Ground rules
 
