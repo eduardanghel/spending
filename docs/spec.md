@@ -69,7 +69,7 @@ Five connectors cover all 19 providers: one aggregator handles 10, two native AP
 | Schwab | US | Broker | Schwab Trader API | OAuth; weekly re-login |
 | Amex US | US | Card | SimpleFIN Bridge | Confirm coverage before paying |
 | HSBC US | US | Current | SimpleFIN Bridge | Confirm coverage before paying |
-| UBS | CH | Current | File: camt.053 | No individual access to bLink |
+| UBS | CH | Current + card | File: MT940 (current), CSV (card) | No individual access to bLink |
 | Swisscard | CH | Card | File: CSV/PDF |  |
 | Alpian | CH | Current | File: CSV/PDF |  |
 | Robinhood | UK | Broker | File: statement | No public API |
@@ -177,7 +177,7 @@ The app is SwiftUI with Swift Charts, targets iOS 17+, and has five tabs, a widg
 | Budgets & more | Budgets, subscriptions, trips, connection health with re-link | Set budgets, rename trips, dismiss subscriptions |
 
 - **Widget (WidgetKit):** small and medium sizes showing month-to-date spend, budget % and the top 3 categories. It refreshes from `/widget` through a timeline every 30 minutes, plus a silent push after each sync.
-- **Share extension:** shows up for CSV, XML (camt.053) and PDF files, then uploads to `/imports` and shows rows parsed and duplicates skipped.
+- **Share extension:** shows up for CSV, MT940 and PDF files, then uploads to `/imports` and shows rows parsed and duplicates skipped.
 - **Push (APNs, token-based .p8 key):** five types, each with a deep link: budget threshold, large transaction, sync/consent issue, weekly digest (Sunday 18:00), month-end recap (1st, 09:00).
 - **Security:** Face ID on launch and after 5 minutes in the background. Tokens live in the Keychain (this-device-only). No transaction data is cached outside the app's protected container.
 
@@ -214,7 +214,7 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 
 1. **Foundations:** repo, Django apps, models, Terraform for GCP, CI/CD, IAP-protected admin.
 2. **BankSync + core ledger:** 10 UK/EU providers, ingest, normalise, FX, transfer matching, 12-month backfill. *Exit: the month's spend total reconciles with statements to within £5.*
-3. **Remaining connectors:** SimpleFIN (Amex US, HSBC US), Schwab, Trading 212 API + card CSV, file importers for UBS camt.053, Swisscard, Alpian and Robinhood.
+3. **Remaining connectors:** SimpleFIN (Amex US, HSBC US), Schwab, Trading 212 API + card CSV, file importers for UBS (MT940 current account, CSV card), Swisscard, Alpian and Robinhood.
 4. **Insights:** categorisation with rules + Vertex AI + review inbox, refunds, subscriptions, trips, budgets, net worth, debt terms.
 5. **iOS app:** auth, five tabs, widget, share extension, push notifications; TestFlight.
 6. **Hardening:** consent-renewal flows, alert tuning, weekly `pg_dump` to a locked bucket, backup restore drill, cost check.
@@ -269,3 +269,4 @@ category need Eddie's sign-off first.
 | 2026-11-28 | Running costs list the staging Cloud SQL instance. The total goes from £17–26 to £25–38. Also states one project per environment. | Staging is a separate project (decisions log, setup) and needs a real database for acceptance tests. Issue #11 asks for it. | `docs/decisions.md` (setup); issue #11; <https://cloud.google.com/sql/pricing> |
 | 2026-11-28 | The 10 UK/EU banks move from Enable Banking to BankSync. Accounts to open, security, milestone 2, running costs (+£13), risks and open questions are updated to match. | Eddie chose BankSync on issue #1 and has created an API key. BankSync is a paid service (Standard $6/month for 5 connections, Professional $16/month for 15), has no sandbox, returns amounts as JSON numbers, and supports read-only key scopes. | Issue #1; <https://banksync.io/docs/api/reference>; <https://banksync.io/pricing> |
 | 2026-11-28 | Staging may hold a read-only BankSync key that sees one low-traffic real account. The plan is BankSync Professional. | BankSync has no sandbox, and Eddie approved limited real data on staging so the connector can be tested against the live API. | Issue #1 |
+| 2026-11-28 | UBS imports MT940 for the current account and CSV for the UBS credit card, instead of camt.053. The share extension accepts MT940 instead of camt.053 XML. | UBS e-banking doesn't give Eddie camt.053, and he exported MT940 and a card CSV as samples. MT940 carries opening and closing balances, so imports can still be checked against the bank's balance. | Issue #6 |
