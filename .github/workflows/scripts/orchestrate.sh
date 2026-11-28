@@ -86,7 +86,7 @@ apply_plan() {  # $1 = plan issue number, $2 = merged PR number
   fi
   local tmp; tmp=$(mktemp)
   gh api "repos/$R/contents/$f?ref=main" -H "Accept: application/vnd.github.raw" > "$tmp"
-  if [ "$DRY_RUN" = true ]; then log "→ apply $f"; else python3 -I "$HERE/apply-plan.py" "$tmp"; fi
+  if [ "$DRY_RUN" = true ]; then log "→ apply $f"; else PLAN_ISSUE="$1" python3 -I "$HERE/apply-plan.py" "$tmp"; fi
   act gh issue close "$1" -R "$R" --reason completed --comment "Plan merged in #$2 and applied: issues created or rewritten from \`$f\`."
 }
 
@@ -177,7 +177,12 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
           act gh issue comment "$issue" -R "$R" --body "Merged in #$pr. It will be verified on staging after the deploy."
         fi
       fi
-      act gh workflow run deploy-staging.yml -R "$R" --ref main
+      # Docs-only merges (plans, spec amendments) ship nothing, so skip the deploy.
+      if gh pr view "$pr" -R "$R" --json files --jq '.files[].path' | grep -qvE '^docs/|\.md$'; then
+        act gh workflow run deploy-staging.yml -R "$R" --ref main
+      else
+        log "PR #$pr changed docs only; no deploy needed"
+      fi
       exit 0 ;;
     CONFLICTING)
       act gh pr edit "$pr" -R "$R" --add-label needs-human

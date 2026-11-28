@@ -127,8 +127,11 @@ def main(path: str) -> None:
         gh("issue", "close", n, "-R", R, "--reason", "completed")
         print(f"#{n} tracker triaged")
 
+    plan_issue = os.environ.get("PLAN_ISSUE", "")
     for r in plan.get("retire", []):
         n = str(r["issue"])
+        if n == plan_issue:
+            continue  # the plan issue is closed as completed by the orchestrator
         gh(
             "issue",
             "comment",
