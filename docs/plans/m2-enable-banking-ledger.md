@@ -567,11 +567,11 @@ def discover(client: BankSyncClient, *, secret_ref: str) -> DiscoveryResult: ...
   connection. When `IngestStage` was built with an explicit `factory_for` (the
   acceptance scenario and tests), it reads no key and runs no discovery.
 
-- [ ] **Step 1: Write the failing tests** — `test_unknown_bank_gets_an_institution_and_is_synced` (a name the code has never seen; blank country), `test_same_name_different_institution_ids_get_two_institutions` (with the second name suffixed), `test_blank_id_institution_with_same_name_is_adopted`, `test_rediscovery_creates_nothing`, `test_missing_institution_id_falls_back_to_name`, `test_taken_name_without_institution_id_gets_bank_id_suffix`, `test_disconnected_bank_marks_error_with_code`, `test_missing_bank_is_revoked_then_restored`, `test_missing_key_skips_cleanly`, `test_explicit_connection_ids_skip_discovery`.
-- [ ] **Step 2: Run them to verify they fail**
-- [ ] **Step 3: Implement**
-- [ ] **Step 4: Run** `make check` — expect PASS.
-- [ ] **Step 5: Commit** — `Discover BankSync banks and sync them on schedule`
+- [x] **Step 1: Write the failing tests** — `test_unknown_bank_gets_an_institution_and_is_synced` (a name the code has never seen; blank country), `test_same_name_different_institution_ids_get_two_institutions` (with the second name suffixed), `test_blank_id_institution_with_same_name_is_adopted`, `test_rediscovery_creates_nothing`, `test_missing_institution_id_falls_back_to_name`, `test_taken_name_without_institution_id_gets_bank_id_suffix`, `test_disconnected_bank_marks_error_with_code`, `test_missing_bank_is_revoked_then_restored`, `test_missing_key_skips_cleanly`, `test_explicit_connection_ids_skip_discovery`.
+- [x] **Step 2: Run them to verify they fail**
+- [x] **Step 3: Implement**
+- [x] **Step 4: Run** `make check` — expect PASS.
+- [x] **Step 5: Commit** — `Discover BankSync banks and sync them on schedule`
 
 ### Task 2.4: Acceptance tests for chunk 2
 

@@ -19,15 +19,32 @@ class Institution(models.Model):
     """One per provider. Rows are data: created by discovery or in the admin, never seeded."""
 
     name = models.CharField(max_length=100, unique=True)
-    country = models.CharField(max_length=2, help_text="ISO 3166-1 alpha-2")
+    country = models.CharField(
+        max_length=2, blank=True, help_text="ISO 3166-1 alpha-2; blank until set in the admin"
+    )
     connector_type = models.CharField(max_length=20, choices=ConnectorType.choices)
+    external_id = models.CharField(
+        max_length=255,
+        blank=True,
+        db_default="",
+        help_text="Provider's id for the institution, e.g. BankSync institutionId",
+    )
+    is_investing = models.BooleanField(
+        default=False, db_default=False, help_text="Money sent here is investing, not spend"
+    )
     notes = models.TextField(blank=True)
 
     class Meta:
         ordering = ["name"]
         constraints = [
             models.CheckConstraint(
-                condition=Q(country__regex=r"^[A-Z]{2}$"), name="institution_country_iso3166"
+                condition=Q(country="") | Q(country__regex=r"^[A-Z]{2}$"),
+                name="institution_country_iso3166",
+            ),
+            models.UniqueConstraint(
+                fields=["connector_type", "external_id"],
+                condition=~Q(external_id=""),
+                name="institution_unique_external_id",
             ),
         ]
 

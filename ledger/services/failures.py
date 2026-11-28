@@ -10,13 +10,21 @@ from notify.models import Notification
 REAUTH_REQUIRED = "reauth_required"
 
 
-def record_connection_failure(connection_id: int, code: str, *, today: date) -> None:
-    """Mark the connection failed and queue at most one notification per code and day."""
+def record_connection_failure(
+    connection_id: int, code: str, *, today: date, status: str | None = None
+) -> None:
+    """Mark the connection failed and queue at most one notification per code and day.
+
+    `status` overrides the status the code implies (`expired` for `reauth_required`, else
+    `error`), for a caller that already knows it, such as BankSync's own connection status.
+    """
     with transaction.atomic():
         connection = Connection.objects.select_related("institution").get(id=connection_id)
-        connection.status = (
-            Connection.Status.EXPIRED if code == REAUTH_REQUIRED else Connection.Status.ERROR
-        )
+        if status is None:
+            status = (
+                Connection.Status.EXPIRED if code == REAUTH_REQUIRED else Connection.Status.ERROR
+            )
+        connection.status = status
         connection.last_error = code[:64]
         connection.save(update_fields=["status", "last_error", "updated_at"])
         Notification.objects.get_or_create(

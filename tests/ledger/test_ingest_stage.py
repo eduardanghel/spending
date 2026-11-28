@@ -80,6 +80,22 @@ def test_one_connection_failing_does_not_stop_the_next(
     assert errors == [f"connection {broken.id} failed: provider_unavailable"]
 
 
+def test_failures_are_counted_by_code() -> None:
+    limited, down, fine = (_connection(f"Synthetic Bank {n}") for n in "ABC")
+    fakes: dict[int, Connector] = {
+        limited.id: FakeConnector(
+            errors={("list_accounts",): ConnectorError("rate_limited", status=429)}
+        ),
+        down.id: FakeConnector(errors={("list_accounts",): ValueError("synthetic")}),
+        fine.id: _healthy(),
+    }
+    counts = IngestStage(_by_id(fakes)).run(StageContext()).counts
+    assert counts["failed_rate_limited"] == 1
+    assert counts["failed_internal_error"] == 1
+    assert counts["connections_failed"] == 2
+    assert "failed_provider_unavailable" not in counts
+
+
 def test_all_connections_ok_gives_ok_result() -> None:
     a, b = _connection("Synthetic Bank A"), _connection("Synthetic Bank B")
     result = IngestStage(_by_id({a.id: _healthy(), b.id: _healthy()})).run(StageContext())
@@ -162,6 +178,16 @@ def test_record_connection_failure_cuts_last_error_to_64() -> None:
     record_connection_failure(conn.id, "x" * 100, today=TODAY)
     conn.refresh_from_db()
     assert conn.last_error == "x" * 64
+
+
+def test_record_connection_failure_status_overrides_the_codes_default() -> None:
+    conn = _connection("Synthetic Bank A")
+    record_connection_failure(conn.id, "banksync:login_required", today=TODAY, status="expired")
+    conn.refresh_from_db()
+    assert (conn.status, conn.last_error) == ("expired", "banksync:login_required")
+    record_connection_failure(conn.id, "banksync:outage", today=TODAY)
+    conn.refresh_from_db()
+    assert conn.status == "error"
 
 
 def test_record_connection_ok_sets_last_synced_at() -> None:
