@@ -408,15 +408,15 @@ Result (2026-11-28): 2.28.1 is the newest 2.28.x tag and lists all seven flags (
 
   `urlpatterns = build_urlpatterns(settings.SERVICE_ROLE)`.
 
-- [ ] **Step 1: Write the failing tests.** Use `override_settings(ROOT_URLCONF=...)` with tiny modules under `tests/urlconfs/` that call `build_urlpatterns("api")` and `build_urlpatterns("admin")`.
+- [x] **Step 1: Write the failing tests.** Use `override_settings(ROOT_URLCONF=...)` with tiny modules under `tests/urlconfs/` that call `build_urlpatterns("api")` and `build_urlpatterns("admin")`.
   - `test_api_role_404s_admin`.
   - `test_api_role_serves_health_and_ready`.
   - `test_admin_role_serves_admin`.
   - `test_job_role_has_no_routes`.
   - `test_bad_role_rejected` (call the settings helper `resolve_service_role(env: Mapping[str, str]) -> str` directly).
   - `test_admin_without_audience_refused_in_staging`.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_urls.py -q && make check`.
-- [ ] **Step 3: Commit** ("Stop serving the admin from the public API service").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_urls.py -q && make check`.
+- [x] **Step 3: Commit** ("Stop serving the admin from the public API service").
 
 This lands in chunk 3, before the database exists, because today the public `api` serves `/admin/`. Once Cloud SQL is wired up, that would become a working password login on a public URL. Task 3.5 sets `SERVICE_ROLE=api` on `api` and `SERVICE_ROLE=job` on the jobs.
 
