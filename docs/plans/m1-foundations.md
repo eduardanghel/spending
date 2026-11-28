@@ -786,11 +786,11 @@ Values, from spec section 4.7:
 **Files:**
 - Create: `tests/acceptance/test_admin.py`
 
-- [ ] **Step 1: Write the tests.**
+- [x] **Step 1: Write the tests.**
   - `test_admin_requires_iap`: `fetch(os.environ["ADMIN_URL"] + "/admin/", follow_redirects=False)` returns 302 with `Location` containing `accounts.google.com`, or 401/403. Either way the body doesn't contain "Django administration".
   - `test_admin_url_set`: fails with a clear message if `ADMIN_URL` is missing.
-- [ ] **Step 2: Write the verifier's check in the PR.** `gcloud run services describe admin --region europe-west2 --project $GCP_STAGING_PROJECT --format=json` shows IAP enabled, and `gcloud run services get-iam-policy admin` has no `allUsers`.
-- [ ] **Step 3: Commit** ("Check on staging that only IAP reaches the admin") and push. Comment on #9 with the admin URL, so Eddie can do the final login check.
+- [x] **Step 2: Write the verifier's check in the PR.** `gcloud run services describe admin --region europe-west2 --project $GCP_STAGING_PROJECT --format=json` shows IAP enabled, and `gcloud run services get-iam-policy admin` has no `allUsers`.
+- [x] **Step 3: Commit** ("Check on staging that only IAP reaches the admin") and push. Comment on #9 with the admin URL, so Eddie can do the final login check.
 
 ---
 
