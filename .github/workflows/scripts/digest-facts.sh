@@ -32,7 +32,7 @@ mkdir -p .agent
     --jq '.[] | select([.labels[].name] | (index("in-progress") or index("verifying"))) | "- #\(.number) \(.title) [\([.labels[].name] | join(", "))]"'
   gh pr list -R "$R" --label agent-pr --state open --json number,title,labels --jq '.[] | "- PR #\(.number) \(.title) [\([.labels[].name] | join(", "))]"'
   echo
-  echo "## Decision log and spec changes (git, main)"
+  echo "## Decision log and spec changes (git, staging)"
   git log --since="$since" --format='- %h %s' -- docs/decisions.md docs/spec.md docs/architecture.md || true
   echo
   echo "## Workflow runs"

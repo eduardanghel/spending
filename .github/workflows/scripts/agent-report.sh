@@ -95,7 +95,7 @@ Issue: #$NUMBER · $run
     if [ -n "$existing" ]; then
       gh pr edit "$existing" -R "$R" --title "$title" --body "$body" "${labels[@]/--label/--add-label}" >/dev/null
     else
-      gh pr create -R "$R" --base main --head "$BRANCH" --title "$title" --body "$body" "${labels[@]}" >/dev/null
+      gh pr create -R "$R" --base staging --head "$BRANCH" --title "$title" --body "$body" "${labels[@]}" >/dev/null
     fi
     gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
 
@@ -135,7 +135,7 @@ $summary" >/dev/null
 $summary" >/dev/null
     else
       # "Fix round" so the scoped re-review reads it as what changed since the last review.
-      gh pr comment "$NUMBER" -R "$R" --body "**Fix round** (rebased onto main) · $run
+      gh pr comment "$NUMBER" -R "$R" --body "**Fix round** (rebased onto staging) · $run
 
 $summary" >/dev/null
       # Statuses are per commit. An arbiter's ruling still stands after a rebase, so

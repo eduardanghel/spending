@@ -14,7 +14,7 @@ again=0; errors=0
 
 handover() {
   echo "orchestrator: $1; handing over to a fresh run"
-  [ "${DRY_RUN:-false}" = true ] || gh workflow run orchestrator.yml -R "$GITHUB_REPOSITORY" --ref main
+  [ "${DRY_RUN:-false}" = true ] || gh workflow run orchestrator.yml -R "$GITHUB_REPOSITORY" --ref staging
   exit 0
 }
 

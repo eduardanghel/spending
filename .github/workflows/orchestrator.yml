@@ -41,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: main
+          ref: staging
           sparse-checkout: .github/workflows/scripts
 
       # Eddie replied on something waiting for him: clear the block and re-queue it.

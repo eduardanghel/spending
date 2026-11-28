@@ -1,4 +1,4 @@
-.PHONY: check lint type test db fmt hooks
+.PHONY: check lint type test db fmt hooks promote
 
 check: lint type test   ## everything CI runs for Python
 
@@ -22,3 +22,6 @@ db:   ## local Postgres 16 on :5432
 
 hooks:   ## enable the repo's commit-msg hook
 	git config core.hooksPath .githooks
+
+promote:   ## fast-forward main to the last staging deploy and deploy prod
+	.github/workflows/scripts/promote.sh

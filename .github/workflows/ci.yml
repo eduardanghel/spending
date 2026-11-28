@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # What changed against main decides which jobs run. Jobs are skipped, not the
+  # What changed against staging decides which jobs run. Jobs are skipped, not the
   # workflow, so every push still gets a (green) CI run for the orchestrator to see.
   changes:
     runs-on: ubuntu-latest
@@ -40,7 +40,7 @@ jobs:
   # Fixes belong in the commit they fix (CLAUDE.md, "No fixup commits"). This catches the
   # mechanical leftovers. The reviewer judges the rest of the history.
   history:
-    if: github.ref != 'refs/heads/main'
+    if: github.ref != 'refs/heads/staging' && github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -49,9 +49,9 @@ jobs:
           fetch-depth: 0
       - name: No unsquashed fixup commits
         run: |
-          bad=$(git log --format='%h %s' origin/main..HEAD | grep -E '^[0-9a-f]+ (fixup|squash|amend)! ' || true)
+          bad=$(git log --format='%h %s' origin/staging..HEAD | grep -E '^[0-9a-f]+ (fixup|squash|amend)! ' || true)
           if [ -n "$bad" ]; then
-            echo "::error::Fold these into the commits they fix, keeping the base: git rebase --autosquash \"\$(git merge-base HEAD origin/main)\" (CLAUDE.md, No fixup commits)"
+            echo "::error::Fold these into the commits they fix, keeping the base: git rebase --autosquash \"\$(git merge-base HEAD origin/staging)\" (CLAUDE.md, No fixup commits)"
             echo "$bad"
             exit 1
           fi
@@ -101,7 +101,7 @@ jobs:
 
   terraform:
     needs: changes
-    if: needs.changes.outputs.infra == 'true' && vars.GCP_STAGING_PROJECT != '' && github.ref != 'refs/heads/main'
+    if: needs.changes.outputs.infra == 'true' && vars.GCP_STAGING_PROJECT != '' && github.ref != 'refs/heads/staging' && github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -20,6 +20,8 @@ build PR ──► CI ──► independent review ──► merge ──► sta
    └── fix ◄──┴────────────┘                                   └──────── bug issue ◄──────────┘ (on failure)
 ```
 
+Work lands on `staging`, the default branch, and staging deploys from it. `main` is what's in prod. It only moves when Eddie runs `make promote`, which fast-forwards it to the last commit that deployed to staging.
+
 - **Plan** (superpowers:brainstorming → writing-plans). It starts once the previous milestone
   is finished. You may research and amend `docs/spec.md`, and you must rewrite the
   milestone's existing issues from what you learn.
@@ -32,8 +34,8 @@ build PR ──► CI ──► independent review ──► merge ──► sta
 - **Arbiter.** After 3 fix rounds, an arbiter rules on whatever is still open. It either
   parks it as a Ruling (plus a follow-up issue if it's worth doing) and merges, or orders
   one final fix. Eddie is asked only if that fails.
-- **Conflicts.** If main moves under an open PR and they conflict, a rebase run rebases the
-  branch onto main, keeping each commit's intent. The re-review then checks the result.
+- **Conflicts.** If `staging` moves under an open PR and they conflict, a rebase run rebases the
+  branch onto `staging`, keeping each commit's intent. The re-review then checks the result.
 - **Verify.** After the staging deploy, a separate agent checks every acceptance criterion
   against evidence from staging. **An issue is done only when it's verified, not when it's
   merged.**
@@ -123,7 +125,7 @@ specs and summaries.
      title, so keep titles on a branch unique;
   2. once the work is done, run `git update-ref refs/pre-fold HEAD` (a local ref, so it
      survives between shell calls and is never pushed), then
-     `git rebase --autosquash "$(git merge-base HEAD origin/main)"`. That keeps the base
+     `git rebase --autosquash "$(git merge-base HEAD origin/staging)"`. That keeps the base
      where it is, and `git diff refs/pre-fold HEAD` must then be empty, which proves
      nothing was lost;
   3. `git push --force-with-lease origin HEAD:<branch>`.
@@ -133,7 +135,7 @@ specs and summaries.
 **PR descriptions** open with a short paragraph on why the PR exists. Then come the
 sections your mode asks for, written in prose where you can. **History is kept**: PRs merge
 with a merge commit, never squashed, so each commit has to stand on its own. Rewriting is
-only for your own unmerged branch. Never rewrite `main` or anything already merged.
+only for your own unmerged branch. Never rewrite `staging`, `main` or anything already merged.
 
 ## Commands
 

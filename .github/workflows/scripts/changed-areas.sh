@@ -8,10 +8,10 @@
 set -euo pipefail
 out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; echo "$1=$2"; }
 
-if [ "${GITHUB_REF:-}" = refs/heads/main ]; then
+if [ "${GITHUB_REF:-}" = refs/heads/staging ] || [ "${GITHUB_REF:-}" = refs/heads/main ]; then
   base="${BEFORE:-}"
 else
-  base=$(git merge-base origin/main HEAD 2>/dev/null || true)
+  base=$(git merge-base origin/staging HEAD 2>/dev/null || true)
 fi
 if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$base" 2>/dev/null; then
   out app true; out infra true; exit 0

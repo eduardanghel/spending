@@ -1,10 +1,10 @@
 name: Deploy staging
 
-# Push to main (human merges) or dispatch (the orchestrator merges with
+# Push to staging (human merges) or dispatch (the orchestrator merges with
 # GITHUB_TOKEN, which doesn't fire push events, so it dispatches this).
 on:
   push:
-    branches: [main]
+    branches: [staging]
     paths-ignore: ["docs/**", "**.md"]   # nothing ships from docs-only changes
   workflow_dispatch:
 
@@ -64,6 +64,6 @@ jobs:
       actions: write
       contents: read
     steps:
-      - run: gh workflow run orchestrator.yml -R "$GITHUB_REPOSITORY" --ref main -f finished_run="$GITHUB_RUN_ID"
+      - run: gh workflow run orchestrator.yml -R "$GITHUB_REPOSITORY" --ref staging -f finished_run="$GITHUB_RUN_ID"
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,5 +1,5 @@
 # App layer: applied by CI (ci-deployer). Staging applies on every merge to
-# main; prod applies only via a human-started "Deploy prod" run.
+# staging; prod applies only via a human-started "Deploy prod" run on main.
 #
 # The image is a variable so code and config always roll out together in one
 # revision. Deploys pass the new image; CI plans pass the currently live one.

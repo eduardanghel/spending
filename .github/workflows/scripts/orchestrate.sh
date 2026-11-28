@@ -8,7 +8,7 @@
 #   11 = waiting on something short that can't wake us: look again soon.
 #
 #   1. Something running (agent run or staging deploy)        -> wait
-#   2. Agent PR: conflicts with main -> rebase (twice at most, then Eddie)
+#   2. Agent PR: conflicts with staging -> rebase (twice at most, then Eddie)
 #                CI red -> fix | CI green, unreviewed -> review (scoped on re-review)
 #                review rejected -> fix | approved -> merge + deploy staging
 #      After 3 fix rounds: an arbiter parks open findings (merge) or orders one
@@ -55,8 +55,8 @@ await_run() {  # $1 = workflow file
   done
   log "warning: the $1 run didn't show up within a minute"
 }
-dispatch() { act gh workflow run agent.yml -R "$R" --ref main -f mode="$1" -f number="$2"; await_run agent.yml; }
-deploy() { act gh workflow run deploy-staging.yml -R "$R" --ref main; await_run deploy-staging.yml; }
+dispatch() { act gh workflow run agent.yml -R "$R" --ref staging -f mode="$1" -f number="$2"; await_run agent.yml; }
+deploy() { act gh workflow run deploy-staging.yml -R "$R" --ref staging; await_run deploy-staging.yml; }
 ensure_label() { act gh label create "$1" -R "$R" --color "${2:-EDEDED}" --force >/dev/null; }
 
 if [ "${AGENTS_PAUSED:-false}" = true ]; then log "paused (repo variable AGENTS_PAUSED=true)"; exit 0; fi
@@ -120,7 +120,7 @@ apply_plan() {  # $1 = plan issue number, $2 = merged PR number
     return
   fi
   local tmp; tmp=$(mktemp)
-  gh api "repos/$R/contents/$f?ref=main" -H "Accept: application/vnd.github.raw" > "$tmp"
+  gh api "repos/$R/contents/$f?ref=staging" -H "Accept: application/vnd.github.raw" > "$tmp"
   if [ "$DRY_RUN" = true ]; then log "→ apply $f"; else PLAN_ISSUE="$1" python3 -I "$HERE/apply-plan.py" "$tmp"; fi
   act gh issue close "$1" -R "$R" --reason completed --comment "Plan merged in #$2 and applied: issues created or rewritten from \`$f\`."
 }
@@ -140,18 +140,18 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
   busy=true
   sha=$(jq -r .headRefOid <<<"$info")
 
-  # Main moved on and the PR conflicts: rebase it first. CI and review on a conflicting
+  # Staging moved on and the PR conflicts: rebase it first. CI and review on a conflicting
   # head would be wasted, because the rebase makes a new head that needs both again.
   if [ "$(jq -r .mergeable <<<"$info")" = CONFLICTING ]; then
     n=$(count_labels rebase- <<<"$info")
     if [ "$n" -lt 2 ]; then
-      log "PR #$pr conflicts with main; dispatching a rebase"
+      log "PR #$pr conflicts with staging; dispatching a rebase"
       ensure_label "rebase-$((n + 1))" BFD4F2
       act gh pr edit "$pr" -R "$R" --add-label "rebase-$((n + 1))"
       dispatch rebase "$pr"
       exit 0
     fi
-    ask_pr "$pr" "This PR still conflicts with main after two rebase runs in a row. Their summaries are above. It needs a manual rebase, or closing so the issue can be redone."
+    ask_pr "$pr" "This PR still conflicts with staging after two rebase runs in a row. Their summaries are above. It needs a manual rebase, or closing so the issue can be redone."
     exit $AGAIN
   fi
   ci=$(gh run list -R "$R" --workflow ci.yml --commit "$sha" --json status,conclusion,event,databaseId,startedAt \
@@ -258,7 +258,7 @@ for n in $(gh issue list -R "$R" --label kind:plan --state open --json number,la
 done
 
 # --- 4. Broken staging? -------------------------------------------------------------
-last=$(gh run list -R "$R" --workflow deploy-staging.yml --branch main --limit 1 \
+last=$(gh run list -R "$R" --workflow deploy-staging.yml --branch staging --limit 1 \
         --json conclusion,headSha,databaseId,url,createdAt --jq '.[0] // empty')
 last_ok=false
 if [ -n "$last" ] && [ "$(jq -r .conclusion <<<"$last")" = success ]; then last_ok=true; fi
@@ -330,13 +330,23 @@ while IFS= read -r ms; do
   if [ "$open_work" = 0 ] && [ "$done_chunks" -gt 0 ]; then
     if [ "$(gh issue list -R "$R" --label release --state all --limit 100 --json title | jq --arg t "Release ${ms%% *} to prod" '[.[] | select(.title == $t)] | length')" = 0 ]; then
       list=$(gh issue list -R "$R" --milestone "$ms" --state closed --label kind:chunk --limit 200 --json number,title --jq '.[] | "- #\(.number) \(.title)"')
+      staging_sha=$(gh run list -R "$R" --workflow deploy-staging.yml --branch staging --status success --limit 1 --json headSha --jq '.[0].headSha // empty') || staging_sha=""
+      everything="(couldn't list what a promotion would take)"
+      if [ -n "$staging_sha" ]; then
+        if listed=$(GITHUB_REPOSITORY="$R" "$HERE/release-contents.sh" "$staging_sha"); then
+          everything="${listed:-(nothing new since main)}"
+        fi
+      fi
       ensure_label release 1D76DB
       act gh issue create -R "$R" --label release --milestone "$ms" --title "Release ${ms%% *} to prod" --body "@$OWNER **$ms** is complete and verified on staging. You can promote it to prod whenever you like.
 
-**Deploy:** Actions → *Deploy prod* → *Run workflow* (leave the commit blank to promote the last staging deploy): https://github.com/$R/actions/workflows/deploy-prod.yml
+**Deploy:** run \`make promote\` in the repo. It shows exactly what goes, asks you to confirm, fast-forwards \`main\` and starts *Deploy prod*.
 
 **What's in it**
 $list
+
+**Everything a promotion would take right now**
+$everything
 
 Close this issue once it's deployed."
       exit $AGAIN

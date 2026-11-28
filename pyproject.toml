@@ -35,6 +35,10 @@ select = ["E", "F", "W", "I", "B", "UP", "DJ", "S", "SIM", "RUF"]
 # RUF012 fights Django idioms (Meta.ordering, Migration.operations, admin options).
 ignore = ["S101", "RUF012"]
 
+# These tests run git and bash on purpose, in temp repos.
+[tool.ruff.lint.per-file-ignores]
+"tests/pipeline/*" = ["S603", "S607"]
+
 [tool.mypy]
 python_version = "3.13"
 strict = true
