@@ -17,3 +17,5 @@ Choices made where `docs/spec.md` was silent. Newest last. Agents append here.
 | 2026-11-27 | setup | An issue is done when it's verified on staging, not when it's merged. | Merged code that doesn't meet its acceptance criteria shouldn't count as progress. |
 | 2026-11-27 | setup | PRs merge with a merge commit, and commits follow CLAUDE.md "Writing" (enforced by `.githooks/commit-msg`). | Eddie wants readable history that tells the story of each change. |
 | 2026-11-27 | setup | Agent prompts, orchestrator scripts and deploy logic live under `.github/workflows/`. | The agents' GitHub App can't write there, so agents can't loosen their own review or deploy gates. |
+| 2026-11-28 | setup | A usage-limit failure pauses the pipeline (a `cooldown` issue) until the limit resets, and doesn't count as an attempt. Review and verify runs get a 3-try cap. | Without this, one limit hit made a burst of failed retries and marked a run of issues as needing Eddie. |
+| 2026-11-28 | setup | A £40/month GCP budget across both projects, alerting at 50%, 90%, 100% and forecast 100%. | Expected spend is about £20, so the alerts catch a runaway resource early. |
