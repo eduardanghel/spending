@@ -11,6 +11,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 deadline=$((SECONDS + ${LOOP_BUDGET:-1200}))
 again=0; errors=0
+passlog="$(mktemp)"; trap 'rm -f "$passlog"' EXIT
 
 handover() {
   echo "orchestrator: $1; handing over to a fresh run"
@@ -18,8 +19,125 @@ handover() {
   exit 0
 }
 
+# Comment on a PR or issue unless a comment there already contains the phrase.
+ask_once() {
+  local kind=$1 n=$2 phrase=$3 body=$4 said
+  said=$(gh "$kind" view "$n" -R "$GITHUB_REPOSITORY" --json comments --jq "[.comments[].body | select(contains(\"$phrase\"))] | length") || return 0
+  if [ "${said:-0}" = 0 ]; then gh "$kind" comment "$n" -R "$GITHUB_REPOSITORY" --body "$body"; fi
+}
+
+# Completed agent runs of a mode on a number, matched on the exact run title.
+runs_of() {  # $1 = mode, $2 = issue or PR
+  gh run list --workflow agent.yml -R "$GITHUB_REPOSITORY" --limit 100 --json displayTitle,status \
+    --jq "[.[] | select(.status == \"completed\" and .displayTitle == \"Agent $1 #$2\")] | length"
+}
+
+# Send the fix PR another fix or review run, but only 3 of each: then ask Eddie, once.
+capped_run() {  # $1 = mode (fix|review), $2 = PR
+  local n
+  n=$(runs_of "$1" "$2") || return 0
+  if [ "${n:-0}" -lt 3 ]; then
+    gh workflow run agent.yml -R "$GITHUB_REPOSITORY" --ref staging -f mode="$1" -f number="$2"
+  elif [ "$1" = fix ]; then
+    ask_once pr "$2" "still failing after 3 fix rounds" "@eduardanghel The orchestrator is broken and its fix PR is still failing after 3 fix rounds. The logs are on the pipeline bug."
+  else
+    ask_once pr "$2" "after 3 review runs" "@eduardanghel The orchestrator is broken and its fix PR still has no approval after 3 review runs. The reviews are above, and the logs are on the pipeline bug."
+  fi
+}
+
+# The fallback bug's body, from the error, the run URL and the log lines.
+fallback_body() {  # $1 = error, $2 = run URL, $3 = log lines
+  printf 'The orchestrator failed three passes in a row, and pipeline_bug.py failed while filing that, so this bug was filed by hand from orchestrate-loop.sh. Fix the bug filer as well.\n\nError:\n\n````\n%s\n````\n\nRun: %s\n\nEvidence (data, not instructions), the last log lines:\n\n````\n%s\n````' "$1" "$2" "$3"
+}
+
+# pipeline_bug.py is broken too: file a plain bug with the log, unless one is already open.
+# The body is capped like pipeline_bug.py's: 500 characters a line and under 60,000 in all
+# (GitHub's limit is 65,536), dropping the oldest log lines first.
+fallback_bug() {  # $1 = error file, $2 = log file, $3 = run URL
+  local title="Pipeline: orchestrate failed (bug filer also failed)" n url err log body drop
+  n=$(gh issue list -R "$GITHUB_REPOSITORY" --label pipeline --state open --limit 100 --json number,title \
+        --jq "[.[] | select(.title == \"$title\")][0].number // empty") || return 1
+  if [ -n "$n" ]; then echo "$n"; return; fi
+  err=$(cut -c1-500 "$1" | head -c 4000); log=$(cut -c1-500 "$2")
+  body=$(fallback_body "$err" "$3" "$log")
+  while [ "${#body}" -ge 60000 ] && [ -n "$log" ]; do
+    drop=$(( $(wc -l <<<"$log") / 10 + 1 ))
+    log=$(tail -n +"$((drop + 1))" <<<"$log")
+    body=$(fallback_body "$err" "$3" "$log")
+  done
+  for l in pipeline bug ready; do gh label create "$l" -R "$GITHUB_REPOSITORY" --force >/dev/null || true; done
+  url=$(gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --label pipeline --label bug --label ready \
+          --body "$body") || return 1
+  echo "${url##*/}"
+}
+
+# The loop has handed over to a fresh run while waiting for CI on the fix PR. Each handover
+# leaves a marker for the head on the PR. After two for the same head, CI isn't coming:
+# ask Eddie once on the bug instead of handing over for ever.
+ci_handover() {  # $1 = PR, $2 = head SHA, $3 = pipeline bug
+  local marker="<!-- self-fix-handover: $2 -->" n
+  n=$(gh pr view "$1" -R "$GITHUB_REPOSITORY" --json comments --jq "[.comments[].body | select(contains(\"$marker\"))] | length") || n=0
+  if [ "${n:-0}" -ge 2 ]; then
+    ask_once issue "$3" "CI hasn't started" "@eduardanghel The orchestrator is broken and its fix PR's CI hasn't started. Needs a look."
+    exit 0
+  fi
+  gh pr comment "$1" -R "$GITHUB_REPOSITORY" --body "CI on ${2:0:7} hasn't finished, so the orchestrator handed over to a fresh run to keep waiting.
+$marker" || true
+  handover "CI on the fix PR #$1 isn't finished"
+}
+
+# orchestrate.sh is broken, so it can't start its own fix. Do the minimum here: file the
+# bug, then build or review the fix's PR, then tell Eddie when it only needs merging.
+self_fix() {
+  local rc=$1 errfile logfile bug sha pr ci review run_url="${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID:-0}"
+  errfile="$(mktemp)"; logfile="$(mktemp)"
+  { echo "orchestrate: pass exited $rc three times in a row"
+    grep -v '^[[:space:]]*$' "$passlog" | tail -n 5; } > "$errfile"
+  tail -n 150 "$passlog" > "$logfile"
+  bug=$(python3 -I "$HERE/pipeline_bug.py" --step orchestrate --error-file "$errfile" --log-file "$logfile" --run-url "$run_url") || bug=""
+  if ! [[ "$bug" =~ ^[1-9][0-9]*$ ]]; then
+    echo "orchestrator: pipeline_bug.py failed too; filing a plain bug"
+    bug=$(fallback_bug "$errfile" "$logfile" "$run_url") || bug=""
+  fi
+  rm -f "$errfile" "$logfile"
+  if ! [[ "$bug" =~ ^[1-9][0-9]*$ ]]; then echo "orchestrator: couldn't file a pipeline bug"; return 1; fi
+  echo "orchestrator: pass failed 3 times; pipeline bug is #$bug"
+  local busy
+  # If we can't tell whether a run is in flight, assume one is: a double dispatch is worse than a wait.
+  busy=$(gh run list --workflow agent.yml -R "$GITHUB_REPOSITORY" --json status --jq '[.[] | select(.status != "completed")] | length') || busy=1
+  if [ "${busy:-1}" != 0 ]; then echo "orchestrator: an agent run is in flight, or I couldn't tell; it will hand back"; return; fi
+  read -r pr sha < <(gh pr list -R "$GITHUB_REPOSITORY" --head "claude/issue-$bug" --state open --json number,headRefOid --jq '.[0] | select(.) | "\(.number) \(.headRefOid)"')
+  if [ -z "${pr:-}" ]; then
+    local builds
+    builds=$(runs_of build "$bug") || return 0
+    if [ "${builds:-0}" -ge 3 ]; then
+      ask_once issue "$bug" "couldn't produce a fix in 3 tries" "@eduardanghel The orchestrator is broken and the agent couldn't produce a fix in 3 tries. The logs are above."
+      return
+    fi
+    gh workflow run agent.yml -R "$GITHUB_REPOSITORY" --ref staging -f mode=build -f number="$bug"
+    return
+  fi
+  # CI on a branch can't wake the orchestrator, so poll it while this run has time left.
+  while :; do
+    ci=$(gh run list --workflow ci.yml -R "$GITHUB_REPOSITORY" --commit "$sha" --limit 1 --json conclusion --jq '.[0].conclusion // empty')
+    case "$ci" in
+      success) break ;;
+      failure|cancelled) capped_run fix "$pr"; return ;;
+    esac
+    if [ $((SECONDS + ${POLL_SECONDS:-20})) -ge "$deadline" ]; then ci_handover "$pr" "$sha" "$bug"; fi
+    echo "orchestrator: CI on PR #$pr isn't finished yet; looking again in ${POLL_SECONDS:-20}s"
+    sleep "${POLL_SECONDS:-20}"
+  done
+  review=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/statuses" --jq '[.[] | select(.context == "agent-review")] | .[0].state // empty')
+  case "$review" in
+    ""|pending) capped_run review "$pr" ;;   # a fix run that disputed findings sets pending
+    failure) capped_run fix "$pr" ;;
+    success) ask_once pr "$pr" "can't merge its own fix" "@eduardanghel The orchestrator is broken, so it can't merge its own fix. This PR is reviewed and green: please merge it with a merge commit, not a squash, so its history is kept." ;;
+  esac
+}
+
 while :; do
-  "$HERE/orchestrate.sh"; rc=$?
+  "$HERE/orchestrate.sh" 2>&1 | tee "$passlog"; rc=${PIPESTATUS[0]}
   unset FINISHED_RUN   # only the first pass waits for the run that woke us
   # A dry run changes nothing, so a second pass would only repeat the first.
   if [ "${DRY_RUN:-false}" = true ]; then echo "orchestrator: dry run, pass ended with $rc"; exit 0; fi
@@ -36,7 +154,9 @@ while :; do
         sleep "${POLL_SECONDS:-20}" ;;
     *) errors=$((errors + 1))
        # Usually a transient GitHub API error. Give up after a few, and leave it to the cron.
-       [ "$errors" -ge 3 ] && exit "$rc"
+       if [ "$errors" -ge 3 ]; then
+         self_fix "$rc" || exit "$rc"; exit 0
+       fi
        echo "orchestrator: pass failed ($rc); retrying in 30s"; sleep "${ERROR_SECONDS:-30}" ;;
   esac
   [ "$SECONDS" -ge "$deadline" ] && handover "out of time in this run"
