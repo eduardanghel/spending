@@ -435,14 +435,14 @@ This lands in chunk 3, before the database exists, because today the public `api
 - Proxy handling runs only when `CLOUD_SQL_PROXY=1`. Then `main` waits for `127.0.0.1:5432` (60 s, exit 2 with an ERROR log on timeout) and always calls `quit_sidecar(os.environ.get("CLOUD_SQL_PROXY_QUIT_URL", "http://127.0.0.1:9091/quitquitquit"))` in `finally`.
 - Entry point: `if __name__ == "__main__": sys.exit(main(sys.argv[1:]))`.
 
-- [ ] **Step 1: Write the failing tests.** Use real local sockets and `http.server` on ephemeral ports. No external network.
+- [x] **Step 1: Write the failing tests.** Use real local sockets and `http.server` on ephemeral ports. No external network.
   - `test_wait_for_port_true_when_listening`; `test_wait_for_port_false_after_timeout` (timeout 0.3).
   - `test_exit_code_passthrough`: `main(["check"])` returns 0. A management command that raises `CommandError(returncode=3)` returns 3.
   - `test_sidecar_quit_called_on_success_and_failure`: the HTTP server records POSTs, and both paths POST once.
   - `test_proxy_never_up_exits_2_and_still_quits`.
   - `test_no_proxy_mode_skips_wait_and_quit`.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_jobrun.py -q`. Expected: PASS.
-- [ ] **Step 3: Commit** ("Run jobs through a wrapper that always stops the proxy sidecar").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_jobrun.py -q`. Expected: PASS.
+- [x] **Step 3: Commit** ("Run jobs through a wrapper that always stops the proxy sidecar").
 
 ### Task 3.3: The `ops` app and `grant_db_access`
 
