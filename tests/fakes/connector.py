@@ -60,7 +60,13 @@ class FakeConnector:
             return config[min(index, len(config) - 1)]
         return RawPayload(
             kind=RawRecord.Kind.TRANSACTIONS,
-            payload={"transactions": []},
+            payload={
+                "source": "fake",
+                "account_id": account_external_id,
+                "from": since.isoformat(),
+                "to": until.isoformat(),
+                "pages": [],
+            },
             fetched_at=datetime.now(UTC),
             account_external_id=account_external_id,
         )

@@ -150,12 +150,33 @@ class RawRecord(models.Model):
     kind = models.CharField(max_length=20, choices=Kind.choices)
     payload = models.JSONField()
     fetched_at = models.DateTimeField()
-    hash = models.CharField(max_length=64, help_text="SHA-256 of the canonical payload")
+    account_external_id = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        db_default="",
+        help_text="Provider's account id; blank for connection-level payloads",
+    )
+    content_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        db_default="",
+        help_text="SHA-256 of the canonical payload without cache metadata",
+    )
+    hash = models.CharField(
+        max_length=64, help_text="SHA-256 of account id, content_hash and fetched_at"
+    )
     normalised_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-fetched_at"]
-        indexes = [models.Index(fields=["kind", "normalised_at"], name="rawrecord_kind_normalised")]
+        indexes = [
+            models.Index(fields=["kind", "normalised_at"], name="rawrecord_kind_normalised"),
+            models.Index(
+                fields=["connection", "kind", "account_external_id", "fetched_at"],
+                name="rawrecord_latest_read",
+            ),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=["connection", "kind", "hash"], name="rawrecord_unique_payload"

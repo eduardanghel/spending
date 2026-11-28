@@ -25,6 +25,7 @@ class AccountInfo:
     name: str
     currency: str
     type: str | None  # an Account.Type value, or None when unknown
+    raw_type: str = ""  # the provider's own type label, for the unknown-type warning
 
 
 class ConnectorError(SafeError):

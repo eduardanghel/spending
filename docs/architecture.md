@@ -117,18 +117,24 @@ refunds → subscriptions → trips → budgets and alerts) run through the gene
 - **Every stage is idempotent.** Running it twice over the same window leaves the same rows.
   Stages derive from stored data (raw records, earlier stages' columns), never from the
   network, except ingest (connectors) and FX (rate fetch, cached in `FxRate`).
-- Each stage commits per connection in its own `transaction.atomic()`. One connection
-  failing (an expired consent, a provider 500) marks that `Connection` as `error` with a
-  non-sensitive `last_error`, logs at ERROR (which reaches Error Reporting), queues a
-  `sync_issue` notification, and the run moves on to the next connection. The job exits 1
-  if any connection failed, so the failure is visible in Cloud Run job history too.
+- Ingest commits per connection, step by step: the account list, each transaction
+  window and each balance get their own `transaction.atomic()`, so a long backfill keeps
+  what it fetched when a later step fails. One connection failing (an expired consent, a
+  provider 500) marks that `Connection` `error` (or `expired` for `reauth_required`) with
+  a non-sensitive `last_error`, logs at ERROR (which reaches Error Reporting), queues a
+  `sync_issue` notification, and the run moves on to the next connection. The stage then
+  returns `ok=False`, so the job exits 1 and the failure shows in Cloud Run job history.
+- Stages that work across accounts (FX, transfers, flow kind) run in one
+  `transaction.atomic()` each, and a failure there stops the run, because it's a bug, not
+  a bank outage. A normalise rejection of one connection's payload still marks that
+  connection, as ingest does (decision #16).
 - Every `sync` or `daily` run writes an `ops.JobRun` row with per-stage counts, so
   "when did this last succeed" is a query, not a log search.
 - Jobs run as `python -m spending.jobrun <command>`, which waits for the Cloud SQL proxy
   sidecar, runs the command, then tells the sidecar to quit, so the job always finishes.
-- The `daily` command runs its own list of tasks (FX fetch, balance snapshots,
-  subscription refresh, digests, consent reminders, the 24-hour health check) with the
-  same isolation rule.
+- The `daily` command runs its own list of tasks (FX fetch, subscription refresh,
+  digests, consent reminders, the 24-hour health check). Balance snapshots are the
+  `balances` sync stage, made from the balance reads ingest stores.
 
 M1 ships the runner, the command wiring and an empty stage list. Each later milestone
 adds stages.

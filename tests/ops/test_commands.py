@@ -27,7 +27,8 @@ class FakeStage:
         return StageResult(self.name, self.ok, self.counts)
 
 
-def test_sync_with_no_stages_records_ok_run() -> None:
+def test_sync_with_no_stages_records_ok_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(stages, "SYNC_STAGES", [])
     call_command("sync")
     run = JobRun.objects.get()
     assert (run.name, run.trigger, run.status) == ("sync", "manual", "ok")

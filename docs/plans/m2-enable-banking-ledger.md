@@ -354,7 +354,7 @@ def store_raw(connection: Connection, raw: RawPayload) -> bool: ...  # True if s
   `balances`, `fx`, `transfers`, `flow_kind` until their chunks replace them.
 - `ops/stages.py`: `SYNC_STAGES = [IngestStage(), PlaceholderStage("normalise"), ...]` in S§4.1 order.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_plan_windows_incremental_only_when_backfilled():
@@ -384,10 +384,10 @@ and the next run starts from there), `test_one_connection_failing_does_not_stop_
 first is `error`, one notification, `StageResult.ok is False`),
 `test_notification_once_per_day_per_code`, `test_reauth_required_marks_expired`.
 
-- [ ] **Step 2: Run them to verify they fail** — `uv run pytest tests/connections/test_windows.py tests/connections/test_ingest.py tests/ledger/test_ingest_stage.py -v`
-- [ ] **Step 3: Implement the above**
-- [ ] **Step 4: Run** the same command plus `uv run pytest tests/ops -v` — expect PASS.
-- [ ] **Step 5: Amend architecture §5 and log the decision.** Replace the "Each stage
+- [x] **Step 2: Run them to verify they fail** — `uv run pytest tests/connections/test_windows.py tests/connections/test_ingest.py tests/ledger/test_ingest_stage.py -v`
+- [x] **Step 3: Implement the above**
+- [x] **Step 4: Run** the same command plus `uv run pytest tests/ops -v` — expect PASS.
+- [x] **Step 5: Amend architecture §5 and log the decision.** Replace the "Each stage
   commits per connection" bullet with S§4.1's isolation rule: ingest commits per
   connection, step by step (accounts, each window, each balance), and a failure marks
   that `Connection` and the run moves on; stages that work across accounts (FX,
@@ -396,7 +396,7 @@ first is `error`, one notification, `StageResult.ok is False`),
   payload still marks that connection. Also move balance snapshots from the `daily` list
   to the `balances` sync stage. Add a `docs/decisions.md` row (#16) saying why: transfer
   matching pairs legs across connections, so it can't commit per connection.
-- [ ] **Step 6: Commit** — `Ingest raw payloads one connection at a time`
+- [x] **Step 6: Commit** — `Ingest raw payloads one connection at a time`
 
 ### Task 1.5: One sync at a time, and smaller M1 loose ends
 
