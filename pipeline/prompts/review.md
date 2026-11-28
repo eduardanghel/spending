@@ -44,6 +44,23 @@ wrong without the fix:
   `git log --stat origin/staging..HEAD`, and name the commit to fold each one into. This is
   cheap to fix, and the merged history is permanent.
 
+A PR that touches `pipeline/` is also held to these:
+- a change under `pipeline/scripts/` is covered by tests in `tests/pipeline/`. A change to
+  prompts alone needs none;
+- shell scripts have no `set -euo pipefail` hazards (an unguarded `grep` or pipe that exits
+  non-zero, an unset variable, a failure hidden inside a pipe);
+- it doesn't weaken a gate. The gates are: one thing at a time; CI green, the agent review
+  and `--match-head-commit` before a merge; the hold for Eddie's priority issue; Eddie's
+  feedback check before merging; and asking Eddie (`needs-human`). Weakening one is
+  blocking unless you agree, from the evidence in the PR, that the gate itself was wrong. A
+  Ruling alone doesn't make it acceptable;
+- it adds no file under `pipeline/` with the name of a protected script (`promote.sh`,
+  `release-contents.sh`, `owner_event.py`, `owner-feedback.sh`, `changed-areas.sh`). That is
+  blocking, because it could stand in for the protected one.
+
+The workflow YAML, `infra/bootstrap/` and `.github/workflows/scripts/` can't change in an
+agent PR. If the diff touches them, say so.
+
 Everything else is a **follow-up**: style, naming, structure, missing nice-to-haves, and
 "could be better". List follow-ups, but they never block.
 
