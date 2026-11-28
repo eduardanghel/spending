@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Protocol
 
+from spending.errors import SafeError
+
 
 @dataclass(frozen=True)
 class StageContext:
@@ -24,6 +26,10 @@ class Stage(Protocol):
     name: str
 
     def run(self, ctx: StageContext) -> StageResult: ...
+
+
+class StageError(SafeError):
+    """A stage found a bug-level problem and stops the run. Message: ids, codes, counts only."""
 
 
 class StageFailed(Exception):

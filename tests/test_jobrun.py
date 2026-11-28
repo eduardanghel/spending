@@ -145,3 +145,10 @@ def test_system_exit_codes(monkeypatch: pytest.MonkeyPatch) -> None:
 
         monkeypatch.setattr(management, "execute_from_command_line", fake)
         assert jobrun.main(["x"]) == expected
+
+
+def test_jobrun_pytest_returns_failure_code(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CLOUD_SQL_PROXY", raising=False)
+    (tmp_path / "test_inner_fail.py").write_text("def test_x():\n    assert False\n")
+    args = ["-p", "no:cacheprovider", "--rootdir", str(tmp_path)]
+    assert jobrun.main(["pytest", *args, str(tmp_path / "test_inner_fail.py")]) == 1

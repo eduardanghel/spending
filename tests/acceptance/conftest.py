@@ -1,13 +1,19 @@
+import io
 import json
+import logging
 import os
+import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TextIO
 
 import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
+
+from spending.logging import JsonFormatter
 
 
 @dataclass(frozen=True)
@@ -107,3 +113,56 @@ def db_connection(django_settings: None) -> Iterator[BaseDatabaseWrapper]:
     from django.db import connection
 
     yield connection
+
+
+class Recorder(io.TextIOBase):
+    """Writes through to a stream and keeps a copy of exactly what was written."""
+
+    def __init__(self, stream: TextIO) -> None:
+        self.stream = stream
+        self.written = io.StringIO()
+
+    def write(self, text: str) -> int:
+        self.written.write(text)
+        return self.stream.write(text)
+
+    def flush(self) -> None:
+        self.stream.flush()
+
+
+def root_json_formatter() -> JsonFormatter:
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler.formatter, JsonFormatter):
+            return handler.formatter
+    raise AssertionError("no root handler uses JsonFormatter")
+
+
+@contextmanager
+def logging_to_real_stdout(
+    logger_name: str, capsys: pytest.CaptureFixture[str]
+) -> Iterator[tuple[logging.Logger, Recorder]]:
+    """Let `logger_name` write JSON log lines to the real stdout, and record them.
+
+    Pytest captures stdout, and the deployed root handler holds the capture buffer.
+    Log with capture suspended, to the real stdout, so the line reaches Cloud Logging
+    once at log time and not again in the -rA reprint. Pytest's -q progress dots
+    share that stdout and leave the line open, and Cloud Logging only parses a line
+    that is pure JSON, so end the open line first. The recorder then holds a leading
+    newline and one JSON line per record.
+    """
+    assert sys.__stdout__ is not None
+    out = Recorder(sys.__stdout__)
+    handler = logging.StreamHandler(out)
+    handler.setFormatter(root_json_formatter())
+    logger = logging.getLogger(logger_name)
+    old_propagate = logger.propagate
+    logger.propagate = False
+    logger.addHandler(handler)
+    try:
+        with capsys.disabled():
+            out.write("\n")
+            yield logger, out
+            out.flush()
+    finally:
+        logger.removeHandler(handler)
+        logger.propagate = old_propagate

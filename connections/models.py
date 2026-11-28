@@ -7,7 +7,7 @@ from spending.constraints import currency_check
 
 
 class ConnectorType(models.TextChoices):
-    ENABLE_BANKING = "enable_banking", "Enable Banking"
+    BANKSYNC = "banksync", "BankSync"
     TRADING212 = "trading212", "Trading 212 API + CSV"
     SCHWAB = "schwab", "Schwab Trader API"
     SIMPLEFIN = "simplefin", "SimpleFIN Bridge"
@@ -50,6 +50,12 @@ class Connection(models.Model):
     )
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
     consent_expires_at = models.DateTimeField(null=True, blank=True)
+    external_id = models.CharField(
+        max_length=255,
+        blank=True,
+        db_default="",
+        help_text="Provider's id for the bank, e.g. BankSync bid",
+    )
     secret_ref = models.CharField(
         max_length=255, blank=True, help_text="Secret Manager resource name, never the secret"
     )
@@ -57,6 +63,15 @@ class Connection(models.Model):
     last_error = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["institution", "external_id"],
+                condition=~Q(external_id=""),
+                name="connection_unique_external_id",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"{self.institution} ({self.get_status_display()})"
@@ -79,6 +94,9 @@ class Account(models.Model):
     type = models.CharField(max_length=20, choices=Type.choices)
     currency = models.CharField(max_length=3)
     is_active = models.BooleanField(default=True)
+    history_start = models.DateField(
+        null=True, blank=True, help_text="Earliest date ingest has fully fetched"
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -132,10 +150,33 @@ class RawRecord(models.Model):
     kind = models.CharField(max_length=20, choices=Kind.choices)
     payload = models.JSONField()
     fetched_at = models.DateTimeField()
-    hash = models.CharField(max_length=64, help_text="SHA-256 of the canonical payload")
+    account_external_id = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        db_default="",
+        help_text="Provider's account id; blank for connection-level payloads",
+    )
+    content_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        db_default="",
+        help_text="SHA-256 of the canonical payload without cache metadata",
+    )
+    hash = models.CharField(
+        max_length=64, help_text="SHA-256 of account id, content_hash and fetched_at"
+    )
+    normalised_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-fetched_at"]
+        indexes = [
+            models.Index(fields=["kind", "normalised_at"], name="rawrecord_kind_normalised"),
+            models.Index(
+                fields=["connection", "kind", "account_external_id", "fetched_at"],
+                name="rawrecord_latest_read",
+            ),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=["connection", "kind", "hash"], name="rawrecord_unique_payload"

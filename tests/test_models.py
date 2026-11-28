@@ -11,9 +11,10 @@ from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.db.models import BigIntegerField, DecimalField, FloatField, Model
-from django.test import Client
+from django.test import Client, RequestFactory
 
-from connections.models import Account, BalanceSnapshot, Institution, RawRecord
+from connections.admin import AccountAdmin, ConnectionAdmin
+from connections.models import Account, BalanceSnapshot, Connection, Institution, RawRecord
 from insights.models import Budget, DebtTerms, ManualValuation, Subscription
 from ledger.models import Category, FxRate, RefundLink, Rule, Transaction, TransferPair, Trip
 from notify.models import Notification
@@ -605,3 +606,77 @@ def test_seeded_children_match_parent_is_spend() -> None:
         assert child.parent is not None
         assert child.is_spend == child.parent.is_spend, str(child)
         child.full_clean()
+
+
+# --- M2 schema ----------------------------------------------------------------------
+
+
+def test_connection_external_id_unique_per_institution() -> None:
+    bank_a = Institution.objects.create(name="Synthetic A", country="GB", connector_type="banksync")
+    bank_b = Institution.objects.create(name="Synthetic B", country="GB", connector_type="banksync")
+    Connection.objects.create(institution=bank_a)
+    Connection.objects.create(institution=bank_a)  # blanks never clash
+    Connection.objects.create(institution=bank_a, external_id="b-1")
+    rejects(lambda: Connection.objects.create(institution=bank_a, external_id="b-1"))
+    Connection.objects.create(institution=bank_b, external_id="b-1")
+
+
+def test_review_reason_defaults_blank_and_flow_kind_unlocked(make_txn: MakeTxn) -> None:
+    txn = make_txn()
+    assert txn.review_reason == ""
+    assert txn.flow_kind_locked is False
+    assert Transaction.ReviewReason.TRANSFER_AMBIGUOUS.value == "transfer_ambiguous"
+    assert Transaction.ReviewReason.TRANSFER_UNMATCHED.value == "transfer_unmatched"
+
+
+def test_new_nullable_columns_default_to_null(account: Account) -> None:
+    assert account.history_start is None
+    raw = RawRecord.objects.create(
+        connection=account.connection,
+        kind="accounts",
+        payload={},
+        fetched_at=dt.datetime(2026, 11, 1, tzinfo=dt.UTC),
+        hash="h",
+    )
+    assert raw.normalised_at is None
+
+
+def test_jobrun_can_be_skipped() -> None:
+    run = JobRun.objects.create(
+        name=JobRun.Name.SYNC, trigger=JobRun.Trigger.MANUAL, status=JobRun.Status.SKIPPED
+    )
+    assert run.status == "skipped"
+
+
+def test_admin_edits_connection_external_id_and_account_type(rf: RequestFactory) -> None:
+    request = rf.get("/")
+    request.user = User.objects.create_superuser("root", password="x")  # noqa: S106
+    conn = ConnectionAdmin(Connection, admin.site)
+    assert "external_id" in conn.get_fields(request)
+    assert "external_id" in conn.list_display
+    assert "external_id" not in conn.get_readonly_fields(request)
+    acct = AccountAdmin(Account, admin.site)
+    assert {"type", "is_active"} <= set(acct.get_fields(request))
+    assert not {"type", "is_active"} & set(acct.get_readonly_fields(request))
+
+
+def test_old_release_inserts_without_new_columns(account: Account) -> None:
+    """New code goes live before migrations finish, so old-code INSERTs must still work."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO connections_connection (institution_id, status, consent_expires_at,"
+            " secret_ref, last_synced_at, last_error, created_at, updated_at)"
+            " SELECT id, 'pending', NULL, '', NULL, '', now(), now()"
+            " FROM connections_institution LIMIT 1"
+        )
+        cursor.execute(
+            "INSERT INTO ledger_transaction (account_id, dedupe_hash, booked_on, amount, currency,"
+            " fx_source, merchant, description, country, mcc, status, flow_kind, needs_review,"
+            " created_at, updated_at)"
+            " VALUES (%s, 'raw-1', '2026-11-01', -100, 'GBP', '', '', '', '', '', 'booked', '',"
+            " false, now(), now())",
+            [account.pk],
+        )
+    txn = Transaction.objects.get(dedupe_hash="raw-1")
+    assert (txn.review_reason, txn.flow_kind_locked) == ("", False)
+    assert Connection.objects.filter(external_id="").exists()

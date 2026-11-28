@@ -1,7 +1,11 @@
+import threading
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date
 
+import psycopg
 import pytest
+from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
@@ -27,7 +31,8 @@ class FakeStage:
         return StageResult(self.name, self.ok, self.counts)
 
 
-def test_sync_with_no_stages_records_ok_run() -> None:
+def test_sync_with_no_stages_records_ok_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(stages, "SYNC_STAGES", [])
     call_command("sync")
     run = JobRun.objects.get()
     assert (run.name, run.trigger, run.status) == ("sync", "manual", "ok")
@@ -102,3 +107,81 @@ def test_daily_records_run(monkeypatch: pytest.MonkeyPatch) -> None:
     run = JobRun.objects.get()
     assert (run.name, run.trigger, run.status) == ("daily", "scheduler", "ok")
     assert run.stages == [{"name": "fx", "ok": True, "counts": {"rows": 3}}]
+
+
+@pytest.fixture
+def held_sync_lock() -> Iterator[None]:
+    db = settings.DATABASES["default"]
+    conn = psycopg.connect(
+        dbname=db["NAME"],
+        user=db["USER"],
+        password=db["PASSWORD"],
+        host=db["HOST"],
+        port=db["PORT"] or None,
+        autocommit=True,
+    )
+    conn.execute("select pg_advisory_lock(hashtext('job:' || %s))", ("sync",))
+    yield
+    conn.close()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_second_sync_is_skipped_while_locked(
+    monkeypatch: pytest.MonkeyPatch, held_sync_lock: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    stage = FakeStage("a")
+    monkeypatch.setattr(stages, "SYNC_STAGES", [stage])
+    with caplog.at_level("WARNING"):
+        call_command("sync")  # exits 0: no CommandError
+    run = JobRun.objects.get()
+    assert (run.name, run.status, run.stages) == ("sync", "skipped", [])
+    assert run.finished_at is not None
+    assert stage.seen == []
+    assert "sync skipped: another run holds the lock" in caplog.text
+
+
+@pytest.mark.django_db(transaction=True)
+def test_daily_is_skipped_while_its_lock_is_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    task = FakeStage("t")
+    monkeypatch.setattr(stages, "DAILY_TASKS", [task])
+    db = settings.DATABASES["default"]
+    with psycopg.connect(
+        dbname=db["NAME"],
+        user=db["USER"],
+        password=db["PASSWORD"],
+        host=db["HOST"],
+        port=db["PORT"] or None,
+        autocommit=True,
+    ) as other:
+        other.execute("select pg_advisory_lock(hashtext('job:' || %s))", ("daily",))
+        call_command("daily")  # exits 0: no CommandError
+    run = JobRun.objects.get()
+    assert (run.name, run.status, run.stages) == ("daily", "skipped", [])
+    assert task.seen == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_lock_wait_gets_the_lock_once_released(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage = FakeStage("a")
+    monkeypatch.setattr(stages, "SYNC_STAGES", [stage])
+    db = settings.DATABASES["default"]
+    other = psycopg.connect(
+        dbname=db["NAME"],
+        user=db["USER"],
+        password=db["PASSWORD"],
+        host=db["HOST"],
+        port=db["PORT"] or None,
+        autocommit=True,
+    )
+    other.execute("select pg_advisory_lock(hashtext('job:' || %s))", ("sync",))
+    threading.Timer(0.5, other.close).start()
+    call_command("sync", "--lock-wait", "10")
+    assert JobRun.objects.get().status == "ok"
+    assert len(stage.seen) == 1
+
+
+def test_sync_passes_until_to_the_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage = FakeStage("a")
+    monkeypatch.setattr(stages, "SYNC_STAGES", [stage])
+    call_command("sync", "--until", "2026-03-31")
+    assert stage.seen[0].until == date(2026, 3, 31)

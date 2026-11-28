@@ -1,12 +1,20 @@
+import datetime as dt
+import io
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
+from django.db import IntegrityError, transaction
 
+from connections.models import Account
+from ledger.models import Transaction
+from spending.errors import SafeError
 from spending.logging import JsonFormatter, TraceContext, current_trace, logging_config
 
+# Built at runtime so the canary never appears in the source lines a traceback prints.
+CANARY = "CANARY" + "-7f3a"
 ERROR_TYPE = "type.googleapis.com/google.devtools.clouderrorreporting.v1beta1.ReportedErrorEvent"
 
 
@@ -59,6 +67,7 @@ def test_exception_has_stack_trace_and_error_type() -> None:
         record = make_record(level=logging.ERROR, exc_info=sys.exc_info())
     data = fmt(record)
     assert "Traceback" in data["stack_trace"]
+    assert "ValueError: <redacted>" in data["stack_trace"]
     assert data["@type"] == ERROR_TYPE
 
 
@@ -228,3 +237,109 @@ def test_gunicorn_loggers_route_to_root_handler() -> None:
         assert loggers[name]["handlers"] == []
         assert loggers[name]["propagate"] is True
     assert loggers["gunicorn.access"]["level"] == "WARNING"
+
+
+@pytest.fixture
+def logged() -> Iterator[Callable[[], dict[str, Any]]]:
+    """Attach a JSON handler to a test logger and return a reader for its one line."""
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(JsonFormatter())
+    logger = logging.getLogger("tests.redact")
+    logger.addHandler(handler)
+    logger.propagate = False
+
+    def read() -> dict[str, Any]:
+        parsed: dict[str, Any] = json.loads(stream.getvalue().strip().splitlines()[-1])
+        return parsed
+
+    yield read
+    logger.removeHandler(handler)
+    logger.propagate = True
+
+
+def test_exception_message_is_redacted(logged: Callable[[], dict[str, Any]]) -> None:
+    try:
+        raise ValueError(CANARY + " merchant text")
+    except ValueError:
+        logging.getLogger("tests.redact").exception("boom")
+    record = logged()
+    assert CANARY not in json.dumps(record)
+    assert "ValueError: <redacted>" in record["stack_trace"]
+    assert record["stack_trace"].startswith("Traceback (most recent call last):")
+
+
+def test_safe_error_keeps_its_message(logged: Callable[[], dict[str, Any]]) -> None:
+    try:
+        raise SafeError("connection 4: auth_failed")
+    except SafeError:
+        logging.getLogger("tests.redact").exception("boom")
+    assert "SafeError: connection 4: auth_failed" in logged()["stack_trace"]
+
+
+def test_chained_cause_is_redacted_too(logged: Callable[[], dict[str, Any]]) -> None:
+    try:
+        try:
+            raise ValueError(CANARY)
+        except ValueError as exc:
+            raise SafeError("connection 4: sync_failed") from exc
+    except SafeError:
+        logging.getLogger("tests.redact").exception("boom")
+    record = logged()
+    assert CANARY not in json.dumps(record)
+    assert "ValueError: <redacted>" in record["stack_trace"]
+    assert "connection 4: sync_failed" in record["stack_trace"]
+
+
+def test_chained_context_is_redacted_too(logged: Callable[[], dict[str, Any]]) -> None:
+    try:
+        try:
+            raise ValueError(CANARY)
+        except ValueError:
+            raise SafeError("connection 4: sync_failed") from None
+    except SafeError:
+        logging.getLogger("tests.redact").exception("boom")
+    assert CANARY not in json.dumps(logged())
+
+    try:
+        try:
+            raise KeyError(CANARY)
+        except KeyError:
+            raise SafeError("connection 4: sync_failed")  # noqa: B904
+    except SafeError:
+        logging.getLogger("tests.redact").exception("boom")
+    record = logged()
+    assert CANARY not in json.dumps(record)
+    assert "KeyError: <redacted>" in record["stack_trace"]
+
+
+@pytest.mark.django_db
+def test_db_error_message_is_redacted(
+    account: Account, logged: Callable[[], dict[str, Any]]
+) -> None:
+    try:
+        with transaction.atomic():
+            Transaction.objects.create(
+                account=account,
+                dedupe_hash="h",
+                booked_on=dt.date(2026, 11, 1),
+                amount=-100,
+                currency="gbp",
+                merchant=CANARY,
+            )
+    except IntegrityError:
+        logging.getLogger("tests.redact").exception("boom")
+    record = logged()
+    assert CANARY not in json.dumps(record)
+    assert "IntegrityError: <redacted>" in record["stack_trace"]
+
+
+def test_exception_group_members_are_redacted(logged: Callable[[], dict[str, Any]]) -> None:
+    try:
+        raise ExceptionGroup("g", [ValueError(CANARY), SafeError("connection 4: auth_failed")])
+    except ExceptionGroup:
+        logging.getLogger("tests.redact").exception("boom")
+    record = logged()
+    assert CANARY not in json.dumps(record)
+    assert "ValueError: <redacted>" in record["stack_trace"]
+    assert "connection 4: auth_failed" in record["stack_trace"]

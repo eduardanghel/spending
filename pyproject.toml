@@ -11,6 +11,7 @@ dependencies = [
     "google-auth[cryptography]>=2.63.1",
     "google-cloud-secret-manager>=2.32.0",
     "gunicorn>=27.0.1",
+    "httpx>=0.28.1,<0.30",
     "psycopg[binary]>=3.3.9",
 ]
 
@@ -92,5 +93,6 @@ forbidden_modules = ["notify"]
 [[tool.importlinter.contracts]]
 name = "Pure domain code does not import Django"
 type = "forbidden"
-source_modules = ["ledger.domain", "spending.money"]
+# Every new `*/domain` package must be added here.
+source_modules = ["connections.domain", "ledger.domain", "spending.money"]
 forbidden_modules = ["django"]

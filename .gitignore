@@ -10,3 +10,4 @@ staticfiles/
 *.tfstate*
 .DS_Store
 .agent/
+gha-creds-*.json

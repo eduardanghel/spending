@@ -89,7 +89,7 @@ M2-H2 (the prod statement check, after M2-6 ships to prod).
 - Produces: `class SafeError(Exception)`: base for exceptions whose message holds only ids, codes and counts. Later tasks subclass it (`ConnectorError`, `NormaliseError`, `StageError`).
 - `JsonFormatter.formatException(exc_info) -> str` keeps the standard traceback layout (so Error Reporting still parses it) but every exception in the chain that isn't a `SafeError` prints as `ModuleName.ClassName: <redacted>`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_exception_message_is_redacted(capsys):
@@ -116,30 +116,30 @@ def test_db_error_message_is_redacted(capsys):
     # Assert "CANARY-db" not in the output and "IntegrityError: <redacted>" is.
 ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `uv run pytest tests/test_logging.py -k "redact or safe_error" -v`
 Expected: FAIL (the canary is printed).
 
-- [ ] **Step 3: Implement `SafeError` and the formatter change**
+- [x] **Step 3: Implement `SafeError` and the formatter change**
 
 Build the text with `traceback.TracebackException(..., capture_locals=False)`, and
 replace `exc_str` on each node of the chain (`__cause__`, `__context__`) when the
 original exception isn't a `SafeError`. Existing M1 tests that assert on exception text
 in `stack_trace` change to assert on the type; say why in the commit.
 
-- [ ] **Step 4: Run the logging tests**
+- [x] **Step 4: Run the logging tests**
 
 Run: `uv run pytest tests/test_logging.py -v`
 Expected: PASS
 
-- [ ] **Step 5: Amend architecture §10 and log the decision**
+- [x] **Step 5: Amend architecture §10 and log the decision**
 
 Add to §10: "JSON logs redact exception messages. Our own exceptions subclass
 `spending.errors.SafeError` and carry only ids, codes and counts." Add a
 `docs/decisions.md` row (issue #16) saying why: Postgres errors quote the failing row.
 
-- [ ] **Step 6: Commit** — `Redact exception messages in JSON logs`
+- [x] **Step 6: Commit** — `Redact exception messages in JSON logs`
 
 ### Task 1.2: Expand the schema for M2 and move banks to BankSync
 
@@ -170,7 +170,7 @@ Add to §10: "JSON logs redact exception messages. Our own exceptions subclass
 - The `Connection` admin shows and edits `external_id`, so Eddie can attach a bank that
   discovery couldn't match (S§4.3). The `Account` admin can edit `type` and `is_active`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 @pytest.mark.django_db
@@ -188,23 +188,23 @@ Also a migration round-trip test with `MigrationExecutor`: migrate to `0004`, cr
 synthetic `enable_banking` institution, migrate to `0005`, then back, and check its
 `connector_type` each way.
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `uv run pytest tests/test_models.py tests/connections/test_banksync_migration.py -v`
 Expected: FAIL
 
-- [ ] **Step 3: Edit the models, run `uv run python manage.py makemigrations`, write the data migration, update the admin**
+- [x] **Step 3: Edit the models, run `uv run python manage.py makemigrations`, write the data migration, update the admin**
 
 The old seed migration `0002_seed_institutions.py` is a no-op since #91 and stays so.
 Replace every remaining `ENABLE_BANKING` / `enable_banking` reference in code (not in
 old migrations). The Terraform `enable-banking-key` container stays (S Ruling 16).
 
-- [ ] **Step 4: Run the tests and `makemigrations --check`**
+- [x] **Step 4: Run the tests and `makemigrations --check`**
 
 Run: `uv run pytest tests/test_models.py tests/connections -v && uv run python manage.py makemigrations --check --dry-run`
 Expected: PASS, "No changes detected"
 
-- [ ] **Step 5: Commit** — `Expand the schema for BankSync and the M2 stages`
+- [x] **Step 5: Commit** — `Expand the schema for BankSync and the M2 stages`
 
 ### Task 1.3: Connector contract and registry
 
@@ -268,11 +268,11 @@ class Connector(Protocol):
   `ledger.domain`, with a comment that every new `*/domain` package must be added (M1
   follow-up). `tests/test_no_floats.py` scans `connections/domain` too.
 
-- [ ] **Step 1: Write the failing tests** — `test_register_and_get`, `test_unknown_type_raises_keyerror`, `test_connector_error_message_is_code_and_status_only` (`str(ConnectorError("auth_failed", status=401, reference="r-1")) == "auth_failed (status 401, ref r-1)"`).
-- [ ] **Step 2: Run them to verify they fail** — `uv run pytest tests/connections/test_registry.py -v`, expect FAIL.
-- [ ] **Step 3: Implement; `uv add "httpx>=0.28.1,<0.30"`; update import-linter and the float scanner.**
-- [ ] **Step 4: Run** `uv run pytest tests/connections tests/test_no_floats.py -v && uv run lint-imports` — expect PASS and "Contracts: N kept, 0 broken".
-- [ ] **Step 5: Commit** — `Define the connector contract and registry`
+- [x] **Step 1: Write the failing tests** — `test_register_and_get`, `test_unknown_type_raises_keyerror`, `test_connector_error_message_is_code_and_status_only` (`str(ConnectorError("auth_failed", status=401, reference="r-1")) == "auth_failed (status 401, ref r-1)"`).
+- [x] **Step 2: Run them to verify they fail** — `uv run pytest tests/connections/test_registry.py -v`, expect FAIL.
+- [x] **Step 3: Implement; `uv add "httpx>=0.28.1,<0.30"`; update import-linter and the float scanner.**
+- [x] **Step 4: Run** `uv run pytest tests/connections tests/test_no_floats.py -v && uv run lint-imports` — expect PASS and "Contracts: N kept, 0 broken".
+- [x] **Step 5: Commit** — `Define the connector contract and registry`
 
 Ruling for the PR: `httpx` is the client architecture §12 already names; it's maintained
 by Encode, and `MockTransport` removes the need for `respx`.
@@ -354,7 +354,7 @@ def store_raw(connection: Connection, raw: RawPayload) -> bool: ...  # True if s
   `balances`, `fx`, `transfers`, `flow_kind` until their chunks replace them.
 - `ops/stages.py`: `SYNC_STAGES = [IngestStage(), PlaceholderStage("normalise"), ...]` in S§4.1 order.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_plan_windows_incremental_only_when_backfilled():
@@ -384,10 +384,10 @@ and the next run starts from there), `test_one_connection_failing_does_not_stop_
 first is `error`, one notification, `StageResult.ok is False`),
 `test_notification_once_per_day_per_code`, `test_reauth_required_marks_expired`.
 
-- [ ] **Step 2: Run them to verify they fail** — `uv run pytest tests/connections/test_windows.py tests/connections/test_ingest.py tests/ledger/test_ingest_stage.py -v`
-- [ ] **Step 3: Implement the above**
-- [ ] **Step 4: Run** the same command plus `uv run pytest tests/ops -v` — expect PASS.
-- [ ] **Step 5: Amend architecture §5 and log the decision.** Replace the "Each stage
+- [x] **Step 2: Run them to verify they fail** — `uv run pytest tests/connections/test_windows.py tests/connections/test_ingest.py tests/ledger/test_ingest_stage.py -v`
+- [x] **Step 3: Implement the above**
+- [x] **Step 4: Run** the same command plus `uv run pytest tests/ops -v` — expect PASS.
+- [x] **Step 5: Amend architecture §5 and log the decision.** Replace the "Each stage
   commits per connection" bullet with S§4.1's isolation rule: ingest commits per
   connection, step by step (accounts, each window, each balance), and a failure marks
   that `Connection` and the run moves on; stages that work across accounts (FX,
@@ -396,7 +396,7 @@ first is `error`, one notification, `StageResult.ok is False`),
   payload still marks that connection. Also move balance snapshots from the `daily` list
   to the `balances` sync stage. Add a `docs/decisions.md` row (#16) saying why: transfer
   matching pairs legs across connections, so it can't commit per connection.
-- [ ] **Step 6: Commit** — `Ingest raw payloads one connection at a time`
+- [x] **Step 6: Commit** — `Ingest raw payloads one connection at a time`
 
 ### Task 1.5: One sync at a time, and smaller M1 loose ends
 
@@ -415,11 +415,11 @@ first is `error`, one notification, `StageResult.ok is False`),
   `--lock-wait SECONDS` (default 0) and exit 0 on `skipped`.
 - `sync` also takes `--until YYYY-MM-DD`, passed to `StageContext.until`.
 
-- [ ] **Step 1: Write the failing tests** — `test_second_sync_is_skipped_while_locked` (hold `job_lock("sync")` on a second DB connection, call `sync`: one `JobRun(status="skipped")`, exit 0, no stage ran); `test_lock_wait_gets_the_lock_once_released`; `test_jobrun_pytest_returns_failure_code` (`spending.jobrun` main with `["pytest", <tmp file with a failing test>]` returns 1, with the proxy calls stubbed).
-- [ ] **Step 2: Run them to verify they fail** — `uv run pytest tests/ops tests/test_jobrun.py -v`
-- [ ] **Step 3: Implement.** Also: stop gunicorn's `Control server error: [Errno 13] Permission denied: '/home/app'` (M1 follow-up from #70) by giving the `app` user a writable home (`useradd --create-home`) or disabling the control server in `gunicorn.conf.py`, whichever gunicorn 27's docs support; and add `gha-creds-*.json` to `.gitignore`.
-- [ ] **Step 4: Run** `make check` — expect PASS.
-- [ ] **Step 5: Commit** — `Let only one sync or daily run at a time` (the gunicorn and `.gitignore` lines go in a separate commit, `Quiet gunicorn's control server and ignore CI credentials`).
+- [x] **Step 1: Write the failing tests** — `test_second_sync_is_skipped_while_locked` (hold `job_lock("sync")` on a second DB connection, call `sync`: one `JobRun(status="skipped")`, exit 0, no stage ran); `test_lock_wait_gets_the_lock_once_released`; `test_jobrun_pytest_returns_failure_code` (`spending.jobrun` main with `["pytest", <tmp file with a failing test>]` returns 1, with the proxy calls stubbed).
+- [x] **Step 2: Run them to verify they fail** — `uv run pytest tests/ops tests/test_jobrun.py -v`
+- [x] **Step 3: Implement.** Also: stop gunicorn's `Control server error: [Errno 13] Permission denied: '/home/app'` (M1 follow-up from #70) by giving the `app` user a writable home (`useradd --create-home`) or disabling the control server in `gunicorn.conf.py`, whichever gunicorn 27's docs support; and add `gha-creds-*.json` to `.gitignore`.
+- [x] **Step 4: Run** `make check` — expect PASS.
+- [x] **Step 5: Commit** — `Let only one sync or daily run at a time` (the gunicorn and `.gitignore` lines go in a separate commit, `Quiet gunicorn's control server and ignore CI credentials`).
 
 ### Task 1.6: Acceptance tests for chunk 1
 
@@ -427,14 +427,14 @@ first is `error`, one notification, `StageResult.ok is False`),
 - Create: `tests/acceptance/test_pipeline.py`
 - Modify: `tests/acceptance/test_jobs.py` (pass `--lock-wait 600` so a scheduled run can't make it flaky)
 
-- [ ] **Step 1: Write the tests**
+- [x] **Step 1: Write the tests**
   - `test_sync_stage_order`: `[s.name for s in ops.stages.SYNC_STAGES] == ["ingest", "normalise", "balances", "fx", "transfers", "flow_kind"]`.
   - `test_no_old_connector_types`: no institution has `connector_type` `enable_banking`
     or `simplefin`. It names no provider.
   - `test_lock_skips_a_second_run`: hold `job_lock("sync")` on a separate connection, run `sync --trigger acceptance`, assert one `skipped` JobRun, then delete it.
   - `test_redacted_exception_reaches_the_log`: generate `token = "ZZCANARY" + uuid4().hex`, raise and `logger.exception` a `ValueError(token)`, and print `canary(reversed)=` + `token[::-1]` so the verifier can search for the token without the test itself writing it.
-- [ ] **Step 2: Run locally against the dev DB** — `uv run pytest -c tests/acceptance/pytest.ini tests/acceptance/test_pipeline.py` with `API_URL` and `DATABASE_URL` set. Expected: PASS.
-- [ ] **Step 3: Commit** — `Check the stage list, the lock and log redaction on staging`
+- [x] **Step 2: Run locally against the dev DB** — `uv run pytest -c tests/acceptance/pytest.ini tests/acceptance/test_pipeline.py` with `API_URL` and `DATABASE_URL` set. Expected: PASS.
+- [x] **Step 3: Commit** — `Check the stage list, the lock and log redaction on staging`
 
 The verifier then runs `gcloud logging read` for the reversed-back token (expect zero
 entries) and for the `<redacted>` entry (expect one, with `stack_trace`).

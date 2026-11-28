@@ -253,19 +253,22 @@ One record per complete window is what lets normalise sweep vanished pending row
 **When a read is stored.** `content_hash` is the SHA-256 of the canonical JSON (sorted
 keys, no spaces) of everything except `cache` and `age`. A new record is stored unless
 its `content_hash` equals that of the newest record of the same kind for the same
-account fetched on the same London day. `RawRecord.hash` is the SHA-256 of
-`content_hash` plus `fetched_at`, so the unique constraint never blocks a legitimate
-repeat. This keeps storage to changes (and at most one unchanged record per account per
-day), gives an unchanged balance its daily snapshot, and still records the sequence A, B,
+account and, for transactions, the same window (the envelope's `from` and `to`), fetched
+on the same London day. `RawRecord.hash` is the SHA-256 of the account id, `content_hash`
+and `fetched_at`, so the unique constraint never blocks a legitimate repeat. This keeps
+storage to changes (and at most one unchanged record per account and window per day),
+gives an unchanged balance its daily snapshot, and still records the sequence A, B,
 A in order, so the newest state always wins.
 
 - **Incremental:** one window, `[max(today − 14, history_start or today − 14), today]`.
 - **Backfill:** while `history_start` is NULL or later than `today − 365 days`, fetch
   90-day windows going backwards from `history_start` (or today), and set `history_start`
   to each window's `from` after it's stored. A timeout or failure resumes from there on
-  the next run. A window that comes back empty, and is older than the oldest row so far,
-  stops the backfill and records `history_start` at the target anyway, with the count
-  `history_short=1`, because the bank has no more to give.
+  the next run. A window that comes back empty, once a row has been seen for the account
+  (in this run or in any stored read), is older than the oldest row. It stops the
+  backfill and records `history_start` at the target anyway, with the count
+  `history_short=1`, because the bank has no more to give. An account with no rows yet
+  keeps walking back to the target.
 - **`--since D`:** one window `[D, today]`, regardless of `history_start`.
 
 **Balances.** `GET .../balances` per active account, stored as `RawRecord(kind=balances)`.

@@ -12,7 +12,7 @@ class InstitutionAdmin(admin.ModelAdmin[Institution]):
 
 @admin.register(Connection)
 class ConnectionAdmin(admin.ModelAdmin[Connection]):
-    list_display = ("institution", "status", "consent_expires_at", "last_synced_at")
+    list_display = ("institution", "external_id", "status", "consent_expires_at", "last_synced_at")
     list_filter = ("status", "institution__connector_type", "institution")
     readonly_fields = ("created_at", "updated_at")
 

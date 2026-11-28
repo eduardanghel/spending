@@ -27,3 +27,8 @@ def test_no_float_in_money_or_domain_code() -> None:
     for path in files:
         hits += find_floats(path.read_text(), str(path.relative_to(ROOT)))
     assert hits == []
+
+
+def test_float_scan_covers_every_domain_package() -> None:
+    domains = {p.parent.parent.name for p in ROOT.glob("*/domain/__init__.py")}
+    assert {"connections", "ledger"} <= domains

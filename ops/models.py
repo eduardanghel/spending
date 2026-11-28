@@ -20,6 +20,7 @@ class JobRun(models.Model):
         RUNNING = "running", "Running"
         OK = "ok", "OK"
         FAILED = "failed", "Failed"
+        SKIPPED = "skipped", "Skipped"
 
     name = models.CharField(max_length=20, choices=Name.choices)
     trigger = models.CharField(max_length=20, choices=Trigger.choices)
