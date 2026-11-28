@@ -26,5 +26,10 @@ def test_admin_requires_iap(fetch: Fetch, admin_url: str) -> None:
     if resp.status == 302:
         assert "accounts.google.com" in headers.get("location", "")
     else:
-        assert resp.status in (401, 403), f"unexpected status {resp.status}"
+        # IAP answers misconfiguration itself (a 502 with this header when the
+        # project has no OAuth client), so show its body to name the cause.
+        source = "IAP" if headers.get("x-goog-iap-generated-response") else "the service"
+        assert resp.status in (401, 403), (
+            f"unexpected status {resp.status} from {source}: {str(resp.body)[:200]}"
+        )
     assert "Django administration" not in str(resp.body)
