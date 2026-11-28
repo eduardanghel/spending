@@ -632,14 +632,14 @@ Values, from spec section 4.5:
   - `StageFailed(Exception)`, with `.stage: str` and `.results: list[StageResult]`.
   - `run_stages(stages: Sequence[Stage], ctx: StageContext) -> list[StageResult]`: runs in order. On an exception it raises `StageFailed` from the original error.
 
-- [ ] **Step 1: Check the role.** Run `gcloud iam roles describe roles/run.invoker --format=json | jq -r '.includedPermissions[]' | grep -x run.jobs.run`. Expected: `run.jobs.run`. If it's absent, task 5.4 uses `roles/run.developer` on the two jobs. Record a Ruling.
-- [ ] **Step 2: Write the failing tests.**
+- [x] **Step 1: Check the role.** Run `gcloud iam roles describe roles/run.invoker --format=json | jq -r '.includedPermissions[]' | grep -x run.jobs.run`. Expected: `run.jobs.run`. If it's absent, task 5.4 uses `roles/run.developer` on the two jobs. Record a Ruling.
+- [x] **Step 2: Write the failing tests.**
   - `test_runs_in_order`.
   - `test_empty_list_returns_empty`.
   - `test_stops_at_first_failure_with_results_so_far` (`.results` has the stages that finished, and `__cause__` is the original).
   - `test_ctx_passed_through`.
-- [ ] **Step 3: Run them, implement, and run them again.** Run `uv run pytest tests/ledger/test_pipeline.py -q`.
-- [ ] **Step 4: Commit** ("Add the pipeline runner that later stages plug into").
+- [x] **Step 3: Run them, implement, and run them again.** Run `uv run pytest tests/ledger/test_pipeline.py -q`.
+- [x] **Step 4: Commit** ("Add the pipeline runner that later stages plug into").
 
 ### Task 5.2: The `JobRun` model
 
