@@ -263,10 +263,10 @@ Contracts:
 3. `forbidden`: `connections` must not import `notify`.
 4. `forbidden`: `ledger.domain` and `spending.money` must not import `django`. import-linter only sees third-party packages such as `django` when the root `[tool.importlinter]` table sets `include_external_packages = true`, so set it. This contract holds only because task 1.1 moved `currency_check()` out of `spending/money.py`.
 
-- [ ] **Step 1: Add the config, then run `uv add --dev import-linter && uv run lint-imports`.** Expected: "Contracts: 4 kept, 0 broken."
-- [ ] **Step 2: Check that it bites.** Temporarily add `import ledger.models` to `connections/models.py`, run `uv run lint-imports`, and confirm it reports broken. Do the same with `import django` in `ledger/domain/dedupe.py`. Then revert both.
-- [ ] **Step 3: Run `make check`.** Expected: PASS.
-- [ ] **Step 4: Commit** ("Enforce the app dependency order with import-linter").
+- [x] **Step 1: Add the config, then run `uv add --dev import-linter && uv run lint-imports`.** Expected: "Contracts: 4 kept, 0 broken."
+- [x] **Step 2: Check that it bites.** Temporarily add `import ledger.models` to `connections/models.py`, run `uv run lint-imports`, and confirm it reports broken. Do the same with `import django` in `ledger/domain/dedupe.py`. Then revert both.
+- [x] **Step 3: Run `make check`.** Expected: PASS.
+- [x] **Step 4: Commit** ("Enforce the app dependency order with import-linter").
 
 ### Task 1.7: Acceptance test for the schema
 
