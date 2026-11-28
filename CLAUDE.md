@@ -126,7 +126,10 @@ uv run python manage.py makemigrations   # CI fails if models and migrations dri
 - `infra/app/`: everything the app needs. CI applies it on every staging deploy, and on
   Eddie's prod deploys. Secret *containers* go in Terraform. Secret *values* never do:
   return `blocked` with the exact `gcloud secrets versions add` command.
-- `infra/bootstrap/`: WIF, CI identities, registry and APIs. Human-only (approval category 6).
+- **New Google APIs** go in `infra/app/apis.tf`, with a `depends_on` from the resource that
+  needs them. No approval needed.
+- `infra/bootstrap/`: WIF, CI identities, the prod gate, the registry and the budget.
+  Human-only (approval category 6).
 - The image is the Terraform variable `image`, so code and config roll out together.
   Deploy order: build, then `terraform apply -var image=…`, then the `migrate` job, then
   `/health` smoke, then the `acceptance` job (staging only). Plan by hand with the live
