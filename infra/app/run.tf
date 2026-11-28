@@ -197,6 +197,10 @@ resource "google_cloud_run_v2_job" "acceptance" {
           name  = "ADMIN_URL"
           value = google_cloud_run_v2_service.admin.uri
         }
+        env {
+          name  = "SECRET_PROBE_REF"
+          value = google_secret_manager_secret.provider["acceptance-probe"].id
+        }
         dynamic "env" {
           for_each = local.job_env
           content {
@@ -230,6 +234,7 @@ resource "google_cloud_run_v2_job" "acceptance" {
   depends_on = [
     google_project_iam_member.sql,
     google_secret_manager_secret_iam_member.django_secret_key,
+    google_secret_manager_secret_iam_member.provider,
     google_sql_database.spending,
     google_sql_user.api,
     google_sql_user.jobs,

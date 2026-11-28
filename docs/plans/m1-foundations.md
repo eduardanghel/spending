@@ -598,8 +598,8 @@ Values, from spec section 4.5:
 - `jobs-runtime` gets `secretAccessor` and `secretVersionManager` on each. On `acceptance-probe` only, it also gets `secretmanager.viewer`.
 - The acceptance job gets env `SECRET_PROBE_REF = <probe secret id>`.
 
-- [ ] **Step 1: Write it, then run `fmt`, `validate`, and the staging plan.** Expected: only adds, plus an env update on the `api` service and the jobs. `django-secret-key` is unchanged.
-- [ ] **Step 2: Commit** ("Add a KMS key and CMEK secret containers for provider credentials").
+- [x] **Step 1: Write it, then run `fmt`, `validate`, and the staging plan.** Expected: only adds, plus an env update on the `api` service and the jobs. `django-secret-key` is unchanged.
+- [x] **Step 2: Commit** ("Add a KMS key and CMEK secret containers for provider credentials").
 
 ### Task 4.4: Acceptance tests for secrets
 
