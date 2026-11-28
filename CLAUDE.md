@@ -24,8 +24,14 @@ build PR ──► CI ──► independent review ──► merge ──► sta
   is finished. You may research and amend `docs/spec.md`, and you must rewrite the
   milestone's existing issues from what you learn.
 - **Build** (superpowers:subagent-driven-development + TDD). One plan chunk per PR.
-- **Review.** A separate agent with fresh context and no access to your reasoning. It
-  approves, or requests changes that go to a fix run, up to 3 rounds before Eddie is asked.
+- **Review.** A separate agent with fresh context and no access to your reasoning. Only
+  *blocking* findings stop a merge (correctness, money, security, invariants, architecture
+  rules, acceptance criteria, hollow tests). Everything else is a follow-up. Re-reviews are
+  scoped: they check the previous findings and the fix diff, and don't widen the target. In
+  a fix run you may dispute a finding with evidence.
+- **Arbiter.** After 3 fix rounds, an arbiter rules on whatever is still open. It either
+  parks it as a Ruling (plus a follow-up issue if it's worth doing) and merges, or orders
+  one final fix. Eddie is asked only if that fails.
 - **Verify.** After the staging deploy, a separate agent checks every acceptance criterion
   against evidence from staging. **An issue is done only when it's verified, not when it's
   merged.**
