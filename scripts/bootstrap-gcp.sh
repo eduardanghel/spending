@@ -14,7 +14,9 @@ cd "$(dirname "$0")/.."
 if ! gcloud projects describe "$PROJECT" >/dev/null 2>&1; then
   gcloud projects create "$PROJECT" --name "spending-$ENV"
 fi
-gcloud billing projects link "$PROJECT" --billing-account "$BILLING" >/dev/null
+if [ "$(gcloud billing projects describe "$PROJECT" --format 'value(billingAccountName)')" != "billingAccounts/$BILLING" ]; then
+  gcloud billing projects link "$PROJECT" --billing-account "$BILLING" >/dev/null
+fi
 gcloud services enable storage.googleapis.com serviceusage.googleapis.com \
   cloudresourcemanager.googleapis.com secretmanager.googleapis.com --project "$PROJECT"
 
