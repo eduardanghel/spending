@@ -1,7 +1,7 @@
 """Providers, bank links, accounts, balances and untouched source payloads."""
 
 from django.db import models
-from django.db.models import Q
+from django.db.models import F, Q
 
 from spending.constraints import currency_check
 
@@ -25,6 +25,11 @@ class Institution(models.Model):
 
     class Meta:
         ordering = ["name"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(country__regex=r"^[A-Z]{2}$"), name="institution_country_iso3166"
+            ),
+        ]
 
     def __str__(self) -> str:
         return self.name
@@ -102,6 +107,12 @@ class BalanceSnapshot(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["account", "as_of"], name="balance_one_per_day"),
             currency_check("balancesnapshot"),
+            models.CheckConstraint(
+                condition=~Q(currency="GBP")
+                | Q(amount_gbp__isnull=True)
+                | Q(amount_gbp=F("amount")),
+                name="balancesnapshot_gbp_amount_matches",
+            ),
         ]
 
     def __str__(self) -> str:

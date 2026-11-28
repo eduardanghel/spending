@@ -158,6 +158,36 @@ class Transaction(models.Model):
                 condition=Q(fx_rate__isnull=True) | Q(fx_rate__gt=0), name="txn_fx_rate_positive"
             ),
             currency_check("transaction"),
+            models.CheckConstraint(
+                condition=~Q(currency="GBP")
+                | (
+                    (Q(amount_gbp__isnull=True) | Q(amount_gbp=F("amount")))
+                    & Q(fx_source__in=["", "none"])
+                    & Q(fx_rate__isnull=True)
+                ),
+                name="txn_gbp_amount_matches",
+            ),
+            models.CheckConstraint(
+                condition=~Q(fx_source="none") | Q(currency="GBP"),
+                name="txn_fx_source_none_is_gbp",
+            ),
+            models.CheckConstraint(
+                condition=Q(currency="GBP")
+                | Q(amount_gbp__isnull=True)
+                | (Q(fx_rate__isnull=False) & Q(fx_source__in=["ecb", "card"])),
+                name="txn_converted_has_rate",
+            ),
+            models.CheckConstraint(
+                condition=Q(amount_gbp__isnull=True)
+                | Q(amount_gbp=0)
+                | (Q(amount__gt=0) & Q(amount_gbp__gt=0))
+                | (Q(amount__lt=0) & Q(amount_gbp__lt=0)),
+                name="txn_gbp_sign_matches",
+            ),
+            models.CheckConstraint(
+                condition=Q(country="") | Q(country__regex=r"^[A-Z]{2}$"),
+                name="txn_country_iso3166",
+            ),
         ]
 
     def __str__(self) -> str:

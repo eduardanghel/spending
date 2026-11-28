@@ -211,7 +211,7 @@ Constraint names and conditions (write them exactly):
 | `balancesnapshot_gbp_amount_matches` | `~Q(currency="GBP") \| Q(amount_gbp__isnull=True) \| Q(amount_gbp=F("amount"))` |
 | `institution_country_iso3166` | `Q(country__regex=r"^[A-Z]{2}$")` |
 
-- [ ] **Step 1: Write the failing tests** (use the existing `rejects()` helper and `make_txn`):
+- [x] **Step 1: Write the failing tests** (use the existing `rejects()` helper and `make_txn`):
   - `test_gbp_txn_amount_gbp_must_equal_amount`: GBP, amount -500, amount_gbp -499 is rejected.
   - `test_gbp_txn_cannot_have_fx_rate`: GBP with fx_rate 1.1 is rejected.
   - `test_fx_source_none_only_for_gbp`: EUR with `fx_source="none"` is rejected.
@@ -220,10 +220,10 @@ Constraint names and conditions (write them exactly):
   - `test_txn_country_must_be_two_letters` (parametrize "gb", "GBR"); `test_txn_country_blank_allowed`.
   - `test_gbp_balance_amount_gbp_must_equal_amount`; `test_institution_country_must_be_two_letters`.
   - `test_seeded_rows_satisfy_new_constraints`: no seeded institution violates. (The migration would fail anyway, so this is a cheap readability guard.)
-- [ ] **Step 2: Run them and see them fail.** Run `uv run pytest tests/test_models.py -q -k "gbp or country or fx_source or converted"`. Expected: the reject tests FAIL.
-- [ ] **Step 3: Add the constraints and run `uv run python manage.py makemigrations ledger connections`.**
-- [ ] **Step 4: Run them and see them pass.** Run `uv run pytest -q && uv run python manage.py makemigrations --check --dry-run`. Expected: PASS and "No changes detected".
-- [ ] **Step 5: Commit** ("Make the database refuse inconsistent GBP amounts").
+- [x] **Step 2: Run them and see them fail.** Run `uv run pytest tests/test_models.py -q -k "gbp or country or fx_source or converted"`. Expected: the reject tests FAIL.
+- [x] **Step 3: Add the constraints and run `uv run python manage.py makemigrations ledger connections`.**
+- [x] **Step 4: Run them and see them pass.** Run `uv run pytest -q && uv run python manage.py makemigrations --check --dry-run`. Expected: PASS and "No changes detected".
+- [x] **Step 5: Commit** ("Make the database refuse inconsistent GBP amounts").
 
 ### Task 1.5: Cross-row validators for categories, transfers and refunds
 

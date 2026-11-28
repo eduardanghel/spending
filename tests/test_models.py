@@ -426,3 +426,67 @@ def test_every_admin_changelist_renders(client: Client, make_txn: MakeTxn) -> No
     for model in our_models():
         url = f"/admin/{model._meta.app_label}/{model._meta.model_name}/"
         assert client.get(url).status_code == 200, url
+
+
+# --- GBP amount consistency ---------------------------------------------------------
+
+
+def test_gbp_txn_amount_gbp_must_equal_amount(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(currency="GBP", amount=-500, amount_gbp=-499))
+    make_txn(currency="GBP", amount=-500, amount_gbp=-500)
+
+
+def test_gbp_txn_cannot_have_fx_rate(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(currency="GBP", amount=-500, fx_rate=Decimal("1.1")))
+
+
+def test_fx_source_none_only_for_gbp(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(currency="EUR", amount=-500, fx_source="none"))
+    make_txn(currency="GBP", amount=-500, amount_gbp=-500, fx_source="none")
+
+
+def test_converted_txn_needs_rate_and_source(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(currency="EUR", amount=-500, amount_gbp=-420))
+    rejects(lambda: make_txn(currency="EUR", amount=-500, amount_gbp=-420, fx_rate=Decimal("0.84")))
+    make_txn(currency="EUR", amount=-500, amount_gbp=-420, fx_rate=Decimal("0.84"), fx_source="ecb")
+
+
+def test_gbp_sign_must_match(make_txn: MakeTxn) -> None:
+    rejects(
+        lambda: make_txn(
+            currency="EUR", amount=-500, amount_gbp=420, fx_rate=Decimal("0.84"), fx_source="ecb"
+        )
+    )
+    make_txn(currency="EUR", amount=-1, amount_gbp=0, fx_rate=Decimal("0.84"), fx_source="ecb")
+
+
+@pytest.mark.parametrize("country", ["gb", "G", "1A", " B"])
+def test_txn_country_must_be_two_letters(make_txn: MakeTxn, country: str) -> None:
+    rejects(lambda: make_txn(country=country))
+
+
+def test_txn_country_blank_allowed(make_txn: MakeTxn) -> None:
+    make_txn(country="")
+    make_txn(country="GB")
+
+
+def test_gbp_balance_amount_gbp_must_equal_amount(account: Account) -> None:
+    day = dt.date(2026, 11, 1)
+    rejects(
+        lambda: BalanceSnapshot.objects.create(
+            account=account, as_of=day, amount=100, currency="GBP", amount_gbp=99
+        )
+    )
+
+
+def test_institution_country_must_be_two_letters() -> None:
+    rejects(
+        lambda: Institution.objects.create(name="Nowhere", country="G1", connector_type="manual")
+    )
+    rejects(
+        lambda: Institution.objects.create(name="Nowhere", country="gb", connector_type="manual")
+    )
+
+
+def test_seeded_rows_satisfy_new_constraints() -> None:
+    assert not Institution.objects.exclude(country__regex=r"^[A-Z]{2}$").exists()
