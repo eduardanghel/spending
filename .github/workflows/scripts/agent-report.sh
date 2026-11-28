@@ -17,6 +17,8 @@ clear_tries() {  # $1 = pr|issue: a completed review/verify resets its retry cou
   done
 }
 
+has_correction() { jq -e '[.labels[].name] | index("correction") != null' >/dev/null; }
+
 clear_waits() {  # verify "not yet" rounds on this issue
   local l
   for l in $(gh issue view "$NUMBER" -R "$R" --json labels --jq '.labels[].name | select(startswith("wait-"))'); do
@@ -55,7 +57,10 @@ if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress ${last:+--remove-label "$last"} >/dev/null || true
   else
     case "$MODE" in rebase) prefix=rebase- ;; fix) prefix=fix- ;; *) prefix=try- ;; esac
-    last=$(gh pr view "$NUMBER" -R "$R" --json labels | jq -r --arg p "$prefix" '[.labels[].name | select(startswith($p))] | sort | last // empty')
+    labels=$(gh pr view "$NUMBER" -R "$R" --json labels)
+    # A correction round was dispatched through the try-N cap, not as a fix-N round.
+    if [ "$MODE" = fix ] && has_correction <<<"$labels"; then prefix=try-; fi
+    last=$(jq -r --arg p "$prefix" '[.labels[].name | select(startswith($p))] | sort | last // empty' <<<"$labels")
     # A round for Eddie's feedback never added a fix-N label, so there is none to give back.
     if [ "$MODE" = fix ] && [ -f .agent/failures.md ] && head -n 1 .agent/failures.md | grep -qF "## Eddie's feedback"; then last=""; fi
     [ -n "$last" ] && gh pr edit "$NUMBER" -R "$R" --remove-label "$last" >/dev/null || true
@@ -224,6 +229,11 @@ _Parked from #$NUMBER by the arbiter ($run)._" >/dev/null
     gh pr comment "$NUMBER" -R "$R" --body "**Fix round** · $run
 
 $summary$marker" >/dev/null
+    # The correction is handled, if this round's brief carried it (an Eddie-feedback round
+    # may not). The label stays on through the run because the brief is built from it.
+    if [ -f .agent/failures.md ] && grep -q '^## Correction' .agent/failures.md; then
+      gh pr edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true
+    fi
     head=$(gh api "repos/$R/branches/$BRANCH" --jq .commit.sha)
     if [ "$head" = "$SHA" ]; then
       # No new commit: the fix run disputed the findings instead. The review status
