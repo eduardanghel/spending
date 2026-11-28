@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      TF_PLUGIN_CACHE_DIR: /home/runner/.terraform.d/plugin-cache
       PROJECT: ${{ vars[format('GCP_{0}_PROJECT', inputs.key)] }}
       IMAGE: ${{ inputs.image }}
       VERSION: ${{ inputs.ref }}
@@ -35,12 +36,17 @@ jobs:
       - uses: hashicorp/setup-terraform@v4
         with:
           terraform_wrapper: false
+      - uses: actions/cache@v5
+        with:
+          path: ~/.terraform.d/plugin-cache
+          key: tf-plugins-${{ hashFiles('infra/**/.terraform.lock.hcl') }}
       - name: terraform apply
         working-directory: infra/app
         env:
           BUCKET: ${{ vars[format('GCP_{0}_STATE_BUCKET', inputs.key)] }}
           ENV: ${{ inputs.env }}
         run: |
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
           terraform init -input=false -backend-config="bucket=$BUCKET" -backend-config="prefix=app"
           terraform apply -input=false -auto-approve -var-file="../envs/$ENV.tfvars" -var "image=$IMAGE"
       - name: Run migrations

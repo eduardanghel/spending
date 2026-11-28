@@ -12,12 +12,34 @@ on:
 permissions:
   contents: read
 
+env:
+  TF_PLUGIN_CACHE_DIR: /home/runner/.terraform.d/plugin-cache
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # What changed against main decides which jobs run. Jobs are skipped, not the
+  # workflow, so every push still gets a (green) CI run for the orchestrator to see.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
+      infra: ${{ steps.diff.outputs.infra }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: .github/workflows/scripts/changed-areas.sh
+
   python:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -37,12 +59,15 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
+          cache-python: true
       - run: uv sync --frozen
       - run: make check
       - name: Migrations are up to date
         run: uv run python manage.py makemigrations --check --dry-run
 
   docker:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -56,7 +81,8 @@ jobs:
           cache-to: type=gha,mode=max
 
   terraform:
-    if: vars.GCP_STAGING_PROJECT != '' && github.ref != 'refs/heads/main'
+    needs: changes
+    if: needs.changes.outputs.infra == 'true' && vars.GCP_STAGING_PROJECT != '' && github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -74,7 +100,11 @@ jobs:
       - uses: hashicorp/setup-terraform@v4
         with:
           terraform_wrapper: false
-      - run: terraform fmt -check -recursive infra
+      - uses: actions/cache@v5
+        with:
+          path: ~/.terraform.d/plugin-cache
+          key: tf-plugins-${{ hashFiles('infra/**/.terraform.lock.hcl') }}
+      - run: mkdir -p ~/.terraform.d/plugin-cache && terraform fmt -check -recursive infra
       - uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ vars[format('GCP_{0}_WIF', matrix.key)] }}

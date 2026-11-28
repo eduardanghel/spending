@@ -5,6 +5,7 @@ name: Deploy staging
 on:
   push:
     branches: [main]
+    paths-ignore: ["docs/**", "**.md"]   # nothing ships from docs-only changes
   workflow_dispatch:
 
 concurrency:

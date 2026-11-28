@@ -177,7 +177,12 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
           act gh issue comment "$issue" -R "$R" --body "Merged in #$pr. It will be verified on staging after the deploy."
         fi
       fi
-      act gh workflow run deploy-staging.yml -R "$R" --ref main
+      # Docs-only merges (plans, spec amendments) ship nothing, so skip the deploy.
+      if gh pr view "$pr" -R "$R" --json files --jq '.files[].path' | grep -qvE '^docs/|\.md$'; then
+        act gh workflow run deploy-staging.yml -R "$R" --ref main
+      else
+        log "PR #$pr changed docs only; no deploy needed"
+      fi
       exit 0 ;;
     CONFLICTING)
       act gh pr edit "$pr" -R "$R" --add-label needs-human
