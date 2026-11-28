@@ -87,6 +87,12 @@ def test_minor_exponent_rejects_bad_code(code: str) -> None:
         (Money(-3, "EUR"), Decimal("0.5"), -2),
         (Money(1000, "JPY"), Decimal("0.0052"), 520),  # 1000 yen
         (Money(1000, "KWD"), Decimal("2.6"), 260),  # 1.000 KWD
+        (Money(1005, "KWD"), Decimal("1"), 100),  # 100.5p -> 100 (half-even)
+        (Money(1015, "KWD"), Decimal("1"), 102),  # 101.5p -> 102
+        (Money(-1005, "KWD"), Decimal("1"), -100),
+        (Money(1, "JPY"), Decimal("0.005"), 0),  # 0.5p -> 0
+        (Money(3, "JPY"), Decimal("0.005"), 2),  # 1.5p -> 2
+        (Money(-3, "JPY"), Decimal("0.005"), -2),
     ],
 )
 def test_to_gbp(money: Money, rate: Decimal, pence: int) -> None:

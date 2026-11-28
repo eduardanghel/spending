@@ -448,6 +448,11 @@ def test_fx_source_none_only_for_gbp(make_txn: MakeTxn) -> None:
 def test_converted_txn_needs_rate_and_source(make_txn: MakeTxn) -> None:
     rejects(lambda: make_txn(currency="EUR", amount=-500, amount_gbp=-420))
     rejects(lambda: make_txn(currency="EUR", amount=-500, amount_gbp=-420, fx_rate=Decimal("0.84")))
+    rejects(
+        lambda: make_txn(
+            currency="EUR", amount=-500, amount_gbp=-420, fx_rate=Decimal("0.84"), fx_source="xyz"
+        )
+    )
     make_txn(currency="EUR", amount=-500, amount_gbp=-420, fx_rate=Decimal("0.84"), fx_source="ecb")
 
 
@@ -476,6 +481,16 @@ def test_gbp_balance_amount_gbp_must_equal_amount(account: Account) -> None:
         lambda: BalanceSnapshot.objects.create(
             account=account, as_of=day, amount=100, currency="GBP", amount_gbp=99
         )
+    )
+
+
+def test_balance_snapshot_gbp_amount_accepted_when_consistent(account: Account) -> None:
+    day = dt.date(2026, 11, 1)
+    BalanceSnapshot.objects.create(
+        account=account, as_of=day, amount=100, currency="GBP", amount_gbp=100
+    )
+    BalanceSnapshot.objects.create(
+        account=account, as_of=dt.date(2026, 11, 2), amount=100, currency="EUR", amount_gbp=84
     )
 
 
