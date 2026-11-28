@@ -10,6 +10,11 @@ resource "google_service_account" "jobs" {
   display_name = "Cloud Run jobs (migrate, sync, daily)"
 }
 
+resource "google_service_account" "scheduler" {
+  account_id   = "scheduler"
+  display_name = "Cloud Scheduler (starts the sync and daily jobs)"
+}
+
 # Both runtime identities reach Cloud SQL through the proxy sidecar and log in
 # with IAM database auth, so neither needs a password.
 locals {

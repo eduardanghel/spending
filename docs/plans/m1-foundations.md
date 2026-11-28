@@ -632,14 +632,14 @@ Values, from spec section 4.5:
   - `StageFailed(Exception)`, with `.stage: str` and `.results: list[StageResult]`.
   - `run_stages(stages: Sequence[Stage], ctx: StageContext) -> list[StageResult]`: runs in order. On an exception it raises `StageFailed` from the original error.
 
-- [ ] **Step 1: Check the role.** Run `gcloud iam roles describe roles/run.invoker --format=json | jq -r '.includedPermissions[]' | grep -x run.jobs.run`. Expected: `run.jobs.run`. If it's absent, task 5.4 uses `roles/run.developer` on the two jobs. Record a Ruling.
-- [ ] **Step 2: Write the failing tests.**
+- [x] **Step 1: Check the role.** Run `gcloud iam roles describe roles/run.invoker --format=json | jq -r '.includedPermissions[]' | grep -x run.jobs.run`. Expected: `run.jobs.run`. If it's absent, task 5.4 uses `roles/run.developer` on the two jobs. Record a Ruling.
+- [x] **Step 2: Write the failing tests.**
   - `test_runs_in_order`.
   - `test_empty_list_returns_empty`.
   - `test_stops_at_first_failure_with_results_so_far` (`.results` has the stages that finished, and `__cause__` is the original).
   - `test_ctx_passed_through`.
-- [ ] **Step 3: Run them, implement, and run them again.** Run `uv run pytest tests/ledger/test_pipeline.py -q`.
-- [ ] **Step 4: Commit** ("Add the pipeline runner that later stages plug into").
+- [x] **Step 3: Run them, implement, and run them again.** Run `uv run pytest tests/ledger/test_pipeline.py -q`.
+- [x] **Step 4: Commit** ("Add the pipeline runner that later stages plug into").
 
 ### Task 5.2: The `JobRun` model
 
@@ -656,9 +656,9 @@ Fields:
 
 `Meta.ordering = ["-started_at"]`, plus an index on `(name, -started_at)`. `__str__` is `f"{name} {started_at:%Y-%m-%d %H:%M} {status}"`.
 
-- [ ] **Step 1: Write the failing tests.** `test_there_are_19_models`, and `test_jobrun_defaults`. The admin-registration test covers the new admin automatically.
-- [ ] **Step 2: Implement, run `makemigrations ops`, then `uv run pytest -q`.**
-- [ ] **Step 3: Commit** ("Record every sync and daily run in a JobRun table").
+- [x] **Step 1: Write the failing tests.** `test_there_are_19_models`, and `test_jobrun_defaults`. The admin-registration test covers the new admin automatically.
+- [x] **Step 2: Implement, run `makemigrations ops`, then `uv run pytest -q`.**
+- [x] **Step 3: Commit** ("Record every sync and daily run in a JobRun table").
 
 ### Task 5.3: The `sync` and `daily` commands
 
@@ -672,15 +672,15 @@ Fields:
   - `ops.services.run_job(name: str, stages: Sequence[Stage], ctx: StageContext, trigger: str) -> JobRun`. It writes the row, runs `run_stages`, stores `[{"name", "ok", "counts"}]`, and sets the status. On `StageFailed` it logs at ERROR with `exc_info` (stage name only) and returns the failed run.
   - `sync [--stage NAME] [--since YYYY-MM-DD] [--trigger {scheduler,manual,acceptance}]` (default trigger `manual`), and `daily [--trigger …]`. Both exit 1 on a failed run (`CommandError(returncode=1)`). An unknown `--stage` raises `CommandError(f"unknown stage {name}; valid: {names}", returncode=2)`.
 
-- [ ] **Step 1: Write the failing tests.** Monkeypatch `ops.stages.SYNC_STAGES` with fake stages.
+- [x] **Step 1: Write the failing tests.** Monkeypatch `ops.stages.SYNC_STAGES` with fake stages.
   - `test_sync_with_no_stages_records_ok_run`.
   - `test_failing_stage_marks_run_failed_and_exits_1`.
   - `test_unknown_stage_exits_2_with_valid_names`.
   - `test_since_is_passed_to_ctx`.
   - `test_jobrun_stages_hold_only_name_ok_counts`.
   - `test_daily_records_run`.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/ops -q && uv run lint-imports`.
-- [ ] **Step 3: Commit** ("Add the sync and daily commands with an empty stage list").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/ops -q && uv run lint-imports`.
+- [x] **Step 3: Commit** ("Add the sync and daily commands with an empty stage list").
 
 ### Task 5.4: Terraform for the jobs and Scheduler
 
@@ -699,23 +699,23 @@ Values, from spec section 4.6:
   - `retry_config { retry_count = 0 }`.
 - Manual runs (`gcloud run jobs execute sync`) also record `trigger=scheduler`. That's accepted and documented in the job's description.
 
-- [ ] **Step 1: Write it, then run `fmt`, `validate`, and the staging plan.** Expected: 2 jobs, 1 SA, 2 IAM members and 2 scheduler jobs added, nothing destroyed.
-- [ ] **Step 2: Commit** ("Schedule the sync and daily jobs").
+- [x] **Step 1: Write it, then run `fmt`, `validate`, and the staging plan.** Expected: 2 jobs, 1 SA, 2 IAM members and 2 scheduler jobs added, nothing destroyed.
+- [x] **Step 2: Commit** ("Schedule the sync and daily jobs").
 
 ### Task 5.5: Acceptance tests for the jobs
 
 **Files:**
 - Create: `tests/acceptance/test_jobs.py`
 
-- [ ] **Step 1: Write the tests.** Each one deletes the `JobRun`s it created (`trigger="acceptance"`) in a `finally`.
+- [x] **Step 1: Write the tests.** Each one deletes the `JobRun`s it created (`trigger="acceptance"`) in a `finally`.
   - `test_sync_command_runs_ok`: `call_command("sync", "--trigger", "acceptance")`, then the newest acceptance `JobRun` is `ok`.
   - `test_daily_command_runs_ok`.
   - `test_unknown_stage_exits_2`.
   - `test_scheduled_sync_is_recent_once_started`: if any `JobRun(name="sync", trigger="scheduler")` exists, the newest `started_at` is within 7 hours.
-- [ ] **Step 2: Write the verifier's checks in the PR.**
+- [x] **Step 2: Write the verifier's checks in the PR.**
   - `gcloud scheduler jobs describe sync --location europe-west2 --project $GCP_STAGING_PROJECT` shows the schedule `0 */6 * * *`, `timeZone: Europe/London` and the scheduler SA. Do the same for `daily`.
   - After the first tick, `gcloud run jobs executions list --job sync …` shows a succeeded execution.
-- [ ] **Step 3: Commit** ("Check the scheduled jobs on staging") and push.
+- [x] **Step 3: Commit** ("Check the scheduled jobs on staging") and push.
 
 ---
 

@@ -17,11 +17,12 @@ from connections.models import Account, BalanceSnapshot, Institution, RawRecord
 from insights.models import Budget, DebtTerms, ManualValuation, Subscription
 from ledger.models import Category, FxRate, RefundLink, Rule, Transaction, TransferPair, Trip
 from notify.models import Notification
+from ops.models import JobRun
 
 pytestmark = pytest.mark.django_db
 
 MakeTxn = Callable[..., Transaction]
-OUR_APPS = ("connections", "ledger", "insights", "notify")
+OUR_APPS = ("connections", "ledger", "insights", "notify", "ops")
 
 
 def rejects(fn: Callable[[], object], error: type[Exception] = IntegrityError) -> None:
@@ -37,8 +38,16 @@ def our_models() -> list[type[Model]]:
 # --- shape of the schema ------------------------------------------------------------
 
 
-def test_there_are_18_models() -> None:
-    assert len(our_models()) == 18
+def test_there_are_19_models() -> None:
+    assert len(our_models()) == 19
+
+
+def test_jobrun_defaults() -> None:
+    run = JobRun.objects.create(name=JobRun.Name.SYNC, trigger=JobRun.Trigger.MANUAL)
+    assert run.status == JobRun.Status.RUNNING
+    assert run.stages == []
+    assert run.started_at is not None
+    assert run.finished_at is None
 
 
 def test_no_float_fields_anywhere() -> None:
