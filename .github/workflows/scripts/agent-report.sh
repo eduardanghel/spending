@@ -87,7 +87,8 @@ Issue: #$NUMBER · $run
       gh pr edit "$existing" -R "$R" --title "$title" --body "$body" "${labels[@]/--label/--add-label}" >/dev/null
     else
       gh pr create -R "$R" --base main --head "$BRANCH" --title "$title" --body "$body" "${labels[@]}" >/dev/null
-    fi ;;
+    fi
+    gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
 
   plan:needs_approval|build:needs_approval|fix:needs_approval)
     [ "$MODE" = fix ] || gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
@@ -111,7 +112,8 @@ $summary" >/dev/null ;;
   fix:done)
     gh pr comment "$NUMBER" -R "$R" --body "**Fix round** · $run
 
-$summary" >/dev/null ;;
+$summary" >/dev/null
+    gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
 
   verify:pass)
     clear_tries issue

@@ -97,8 +97,12 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
   busy=true
   sha=$(jq -r .headRefOid <<<"$info")
   ci=$(gh run list -R "$R" --workflow ci.yml --commit "$sha" --json status,conclusion,event,databaseId \
-        --jq '[.[] | select(.event == "push")][0] // empty')
-  if [ -z "$ci" ]; then log "PR #$pr: CI not started for ${sha:0:7}"; continue; fi
+        --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0] // empty')
+  if [ -z "$ci" ]; then
+    log "PR #$pr: no CI run for ${sha:0:7}; starting one"
+    act gh workflow run ci.yml -R "$R" --ref "$(jq -r .headRefName <<<"$info")"
+    exit 0
+  fi
   if [ "$(jq -r .status <<<"$ci")" != completed ]; then log "PR #$pr: CI running"; continue; fi
   conclusion=$(jq -r .conclusion <<<"$ci")
   review=$(gh api "repos/$R/commits/$sha/statuses" --jq '[.[] | select(.context == "agent-review")][0].state // empty')
