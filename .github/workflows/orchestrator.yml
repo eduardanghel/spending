@@ -53,7 +53,7 @@ jobs:
           LABELS: ${{ toJSON(github.event.issue.labels.*.name) }}
         run: |
           remove=(--remove-label needs-human)
-          for l in $(jq -r '.[] | select(startswith("fix-") or startswith("attempt-"))' <<<"$LABELS"); do
+          for l in $(jq -r '.[] | select(startswith("fix-") or startswith("attempt-") or startswith("try-"))' <<<"$LABELS"); do
             remove+=(--remove-label "$l")
           done
           gh issue edit "$N" -R "$GITHUB_REPOSITORY" "${remove[@]}"

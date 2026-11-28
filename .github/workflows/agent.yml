@@ -28,7 +28,7 @@ permissions:
   pull-requests: write
   issues: write
   statuses: write
-  actions: read
+  actions: write   # dispatch CI on the agent's branch
   id-token: write
 
 concurrency:
@@ -81,9 +81,6 @@ jobs:
           if [ "$CHECKOUT" = main ] && [ "$BRANCH" != main ]; then git checkout -b "$BRANCH"; fi
           mv "$RUNNER_TEMP/agent" .agent
           git config core.hooksPath .githooks
-          # checkout persists GITHUB_TOKEN as an extraheader, which would override the
-          # Claude App token; pushes made with GITHUB_TOKEN don't trigger CI.
-          git config --local --unset-all http.https://github.com/.extraheader || true
 
       - name: Compose prompt
         id: prompt
@@ -150,6 +147,7 @@ jobs:
           SHA: ${{ steps.ctx.outputs.sha }}
           RESULT: ${{ steps.claude.outputs.structured_output }}
           OUTCOME: ${{ steps.claude.outcome }}
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: '"$RUNNER_TEMP/ctl/scripts/agent-report.sh"'
 

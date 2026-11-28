@@ -9,6 +9,13 @@ status=$(field status); title=$(field title); summary=$(field summary)
 question=$(field question); why=$(field why)
 run="[run]($RUN_URL)"
 
+clear_tries() {  # $1 = pr|issue: a completed review/verify resets its retry counter
+  local l
+  for l in $(gh "$1" view "$NUMBER" -R "$R" --json labels --jq '.labels[].name | select(startswith("try-"))'); do
+    gh "$1" edit "$NUMBER" -R "$R" --remove-label "$l" >/dev/null || true
+  done
+}
+
 ask_owner() {  # $1 = issue/PR number, $2 = heading, $3 = text
   gh issue edit "$1" -R "$R" --add-label needs-human >/dev/null
   gh issue comment "$1" -R "$R" --body "@$OWNER **$2** · $run
@@ -17,6 +24,46 @@ $3
 
 _Reply here. Your reply re-queues this automatically._" >/dev/null
 }
+
+# --- Claude usage limit: pause the pipeline instead of burning retries --------------
+limit_reset() {  # prints the reset epoch if this run died on a usage limit, else nothing
+  [ -n "${EXECUTION_FILE:-}" ] && [ -f "$EXECUTION_FILE" ] || return 0
+  # Only the run's final result counts: transcripts can mention rate limits innocently.
+  local final
+  final=$(jq -r 'if type == "array" then .[-1] else . end | [.result // "", (.error // "" | tostring), (.subtype // "")] | join(" ")' \
+    "$EXECUTION_FILE" 2>/dev/null || tail -c 2000 "$EXECUTION_FILE")
+  grep -qiE 'usage limit|hit your (usage )?limit|rate_limit|429|limit reached|resets? at' <<<"$final" || return 0
+  local epoch
+  epoch=$(grep -oE 'limit reached\|[0-9]{10}' <<<"$final" | grep -oE '[0-9]{10}' | head -1 || true)
+  [ -n "$epoch" ] || epoch=$(( $(date +%s) + 3600 ))   # unknown reset time: look again in an hour
+  echo "$epoch"
+}
+
+if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
+  when=$(date -u -d "@$reset" '+%H:%M UTC on %a %d %b')
+  # This run doesn't count as an attempt.
+  if [ "$MODE" = plan ] || [ "$MODE" = build ] || [ "$MODE" = verify ]; then
+    last=$(gh issue view "$NUMBER" -R "$R" --json labels --jq '[.labels[].name | select(startswith("attempt-") or startswith("try-"))] | sort | last // empty')
+    gh issue edit "$NUMBER" -R "$R" --remove-label in-progress ${last:+--remove-label "$last"} >/dev/null || true
+  else
+    last=$(gh pr view "$NUMBER" -R "$R" --json labels --jq '[.labels[].name | select(startswith("fix-") or startswith("try-"))] | sort | last // empty')
+    [ -n "$last" ] && gh pr edit "$NUMBER" -R "$R" --remove-label "$last" >/dev/null || true
+  fi
+  gh label create cooldown -R "$R" --color FBCA04 --description "Pipeline paused until a usage limit resets" --force >/dev/null
+  existing=$(gh issue list -R "$R" --label cooldown --state open --json number --jq '.[0].number // empty')
+  body="The pipeline hit the Claude usage limit during the $MODE run for #$NUMBER ($run). Nothing is lost: work is pushed after every task and the run will be retried.
+
+It resumes on its own after **$when** (the next orchestrator pass after that; at most 3 hours later). Nothing for you to do unless you want to resume earlier, in which case close this issue.
+
+<!-- until: $reset -->"
+  if [ -n "$existing" ]; then
+    gh issue edit "$existing" -R "$R" --body "$body" >/dev/null   # already emailed once; stay quiet
+  else
+    n=$(gh issue create -R "$R" --label cooldown --title "Paused: Claude usage limit reached" --body "$body" | sed 's#.*/##')
+    gh issue comment "$n" -R "$R" --body "@$OWNER Paused until $when because of the Claude usage limit. It will resume by itself." >/dev/null
+  fi
+  exit 0
+fi
 
 if [ -z "$status" ]; then
   target="$NUMBER"
@@ -40,7 +87,8 @@ Issue: #$NUMBER · $run
       gh pr edit "$existing" -R "$R" --title "$title" --body "$body" "${labels[@]/--label/--add-label}" >/dev/null
     else
       gh pr create -R "$R" --base main --head "$BRANCH" --title "$title" --body "$body" "${labels[@]}" >/dev/null
-    fi ;;
+    fi
+    gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
 
   plan:needs_approval|build:needs_approval|fix:needs_approval)
     [ "$MODE" = fix ] || gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
@@ -51,6 +99,7 @@ Issue: #$NUMBER · $run
     ask_owner "$NUMBER" "Blocked on something only you can do" "$question" ;;
 
   review:approve|review:changes)
+    clear_tries pr
     state=success; [ "$status" = approve ] || state=failure
     gh api "repos/$R/statuses/$SHA" -f state="$state" -f context=agent-review \
       -f description="Independent agent review: $status" -f target_url="$RUN_URL" >/dev/null
@@ -63,9 +112,11 @@ $summary" >/dev/null ;;
   fix:done)
     gh pr comment "$NUMBER" -R "$R" --body "**Fix round** · $run
 
-$summary" >/dev/null ;;
+$summary" >/dev/null
+    gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
 
   verify:pass)
+    clear_tries issue
     gh issue comment "$NUMBER" -R "$R" --body "### Verified on staging ($SHA) · $run
 
 $summary" >/dev/null
@@ -73,6 +124,7 @@ $summary" >/dev/null
     gh issue close "$NUMBER" -R "$R" --reason completed >/dev/null ;;
 
   verify:fail)
+    clear_tries issue
     gh issue comment "$NUMBER" -R "$R" --body "### Verification failed on staging ($SHA) · $run
 
 $summary

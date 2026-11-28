@@ -39,8 +39,21 @@ mkdir -p .agent
   echo "Failed runs:"
   jq -r '.[] | select(.conclusion == "failure") | "- \(.workflowName): \(.displayTitle) \(.url)"' .agent/runs.json
   echo
-  mins=$(jq '[.[] | select(.status == "completed") | ((.updatedAt | fromdate) - (.createdAt | fromdate))] | add // 0 | . / 60 | floor' .agent/runs.json)
-  echo "Approximate Actions wall-clock minutes: $mins"
+  # GitHub bills each job rounded up to a whole minute. Workflows can't read the billing
+  # API, so: count the last 24h job by job, and keep a running month total on the
+  # Daily summary issue (marker <!-- mtd: YYYY-MM N -->, updated by digest.yml).
+  day=0
+  for id in $(jq -r '.[] | select(.status == "completed") | .url | split("/") | last' .agent/runs.json); do
+    m=$(gh api "repos/$R/actions/runs/$id/jobs" --jq '[.jobs[] | select(.completed_at and .started_at) | (((.completed_at | fromdate) - (.started_at | fromdate)) / 60 | ceil)] | add // 0')
+    day=$((day + m))
+  done
+  month=$(date -u +%Y-%m)
+  prev=$(gh issue list -R "$R" --label digest --state open --json body \
+    --jq '.[0].body // ""' | sed -n "s/.*<!-- mtd: $month \([0-9]*\) -->.*/\1/p" | head -1)
+  mtd=$(( ${prev:-0} + day ))
+  echo "$month $mtd" > .agent/mtd
+  echo "Actions minutes in the last 24h: $day (billed per job, rounded up)"
+  echo "Actions minutes this month (running total): $mtd of the 2,000 free on private repos ($((mtd * 100 / 2000))%). When they run out, every workflow stops until the 1st, this email included."
   echo
   echo "## Staging"
   gh run list -R "$R" --workflow deploy-staging.yml --limit 1 --json conclusion,headSha,createdAt --jq '.[] | "Last deploy: \(.conclusion) at \(.headSha[:7]) (\(.createdAt))"'
