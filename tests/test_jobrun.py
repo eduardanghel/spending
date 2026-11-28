@@ -1,0 +1,147 @@
+import socket
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any
+
+import pytest
+from django.core import management
+from django.core.management import BaseCommand, CommandError
+
+from spending import jobrun
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class QuitServer:
+    def __init__(self) -> None:
+        self.posts: list[str] = []
+        posts = self.posts
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                posts.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        self.httpd = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_port}/quitquitquit"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def quit_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[QuitServer]:
+    server = QuitServer()
+    monkeypatch.setenv("CLOUD_SQL_PROXY_QUIT_URL", server.url)
+    yield server
+    server.close()
+
+
+class FailCommand(BaseCommand):
+    def handle(self, *args: Any, **options: Any) -> None:
+        raise CommandError("x", returncode=3)
+
+
+class BoomCommand(BaseCommand):
+    def handle(self, *args: Any, **options: Any) -> None:
+        raise RuntimeError("boom")
+
+
+@pytest.fixture
+def test_commands(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_get = management.get_commands
+    real_load = management.load_command_class
+    classes: dict[str, type[BaseCommand]] = {
+        "jobrun_test_fail": FailCommand,
+        "jobrun_test_boom": BoomCommand,
+    }
+
+    def get_commands() -> dict[str, str]:
+        return {**real_get(), **dict.fromkeys(classes, "tests")}
+
+    def load_command_class(app_name: str, name: str) -> BaseCommand:
+        if name in classes:
+            return classes[name]()
+        return real_load(app_name, name)
+
+    monkeypatch.setattr(management, "get_commands", get_commands)
+    monkeypatch.setattr(management, "load_command_class", load_command_class)
+
+
+def test_wait_for_port_true_when_listening() -> None:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        assert jobrun.wait_for_port("127.0.0.1", s.getsockname()[1], 2.0) is True
+
+
+def test_wait_for_port_false_after_timeout() -> None:
+    assert jobrun.wait_for_port("127.0.0.1", _free_port(), 0.3) is False
+
+
+def test_exit_code_passthrough(test_commands: None) -> None:
+    assert jobrun.main(["check"]) == 0
+    assert jobrun.main(["jobrun_test_fail"]) == 3
+
+
+def test_unexpected_exception_returns_1(test_commands: None) -> None:
+    assert jobrun.main(["jobrun_test_boom"]) == 1
+
+
+def test_sidecar_quit_called_on_success_and_failure(
+    quit_server: QuitServer, monkeypatch: pytest.MonkeyPatch, test_commands: None
+) -> None:
+    monkeypatch.setenv("CLOUD_SQL_PROXY", "1")
+    assert jobrun.main(["check"]) == 0
+    assert quit_server.posts == ["/quitquitquit"]
+    assert jobrun.main(["jobrun_test_fail"]) == 3
+    assert len(quit_server.posts) == 2
+    assert jobrun.main(["jobrun_test_boom"]) == 1
+    assert len(quit_server.posts) == 3
+
+
+def test_proxy_never_up_exits_2_and_still_quits(
+    quit_server: QuitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLOUD_SQL_PROXY", "1")
+    monkeypatch.setattr(jobrun, "PROXY_PORT", _free_port())
+    monkeypatch.setattr(jobrun, "PROXY_WAIT_S", 0.3)
+    assert jobrun.main(["check"]) == 2
+    assert len(quit_server.posts) == 1
+
+
+def test_no_proxy_mode_skips_wait_and_quit(
+    quit_server: QuitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CLOUD_SQL_PROXY", raising=False)
+    monkeypatch.setattr(jobrun, "PROXY_PORT", _free_port())
+    monkeypatch.setattr(jobrun, "PROXY_WAIT_S", 0.3)
+    assert jobrun.main(["check"]) == 0
+    assert quit_server.posts == []
+
+
+def test_quit_sidecar_swallows_errors() -> None:
+    jobrun.quit_sidecar(f"http://127.0.0.1:{_free_port()}/quitquitquit")
+
+
+def test_system_exit_codes(monkeypatch: pytest.MonkeyPatch) -> None:
+    for raised, expected in [(None, 0), (4, 4), ("bad", 1)]:
+
+        def fake(argv: list[str], raised: Any = raised) -> None:
+            raise SystemExit(raised)
+
+        monkeypatch.setattr(management, "execute_from_command_line", fake)
+        assert jobrun.main(["x"]) == expected

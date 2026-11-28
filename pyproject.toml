@@ -52,13 +52,13 @@ addopts = "-q --strict-markers --ignore=tests/acceptance"
 testpaths = ["tests"]
 
 [tool.importlinter]
-root_packages = ["spending", "connections", "ledger", "insights", "notify"]
+root_packages = ["spending", "connections", "ledger", "insights", "notify", "ops"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "App dependency order (spending <- connections <- ledger <- insights)"
 type = "layers"
-layers = ["insights", "ledger", "connections", "spending"]
+layers = ["ops", "insights", "ledger", "connections", "spending"]
 ignore_imports = ["spending.urls -> **", "spending.settings -> **"]
 
 [[tool.importlinter.contracts]]

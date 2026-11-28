@@ -1,6 +1,7 @@
 """Settings come from the environment. See .env.example for local defaults."""
 
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -22,6 +23,32 @@ if not SECRET_KEY:
         raise RuntimeError("DJANGO_SECRET_KEY must be set outside local/ci")
     SECRET_KEY = "insecure-local-only"  # noqa: S105
 
+SERVICE_ROLES = frozenset({"api", "admin", "job"})
+
+
+def resolve_service_role(env: Mapping[str, str]) -> str:
+    """Which routes this process serves. Unset means admin locally and api when deployed."""
+    default = "admin" if env.get("ENVIRONMENT", "local") in ("local", "ci") else "api"
+    role = env.get("SERVICE_ROLE") or default
+    if role not in SERVICE_ROLES:
+        raise RuntimeError(f"SERVICE_ROLE must be one of {sorted(SERVICE_ROLES)}")
+    return role
+
+
+def check_iap_audience(env: Mapping[str, str]) -> None:
+    """A deployed admin must never run without IAP token verification."""
+    if (
+        resolve_service_role(env) == "admin"
+        and env.get("ENVIRONMENT", "local") in ("staging", "prod")
+        and not env.get("IAP_AUDIENCE")
+    ):
+        raise RuntimeError("IAP_AUDIENCE must be set for the admin service in staging/prod")
+
+
+SERVICE_ROLE = resolve_service_role(os.environ)
+check_iap_audience(os.environ)
+IAP_AUDIENCE = os.environ.get("IAP_AUDIENCE", "")
+
 ALLOWED_HOSTS = [h for h in os.environ.get("ALLOWED_HOSTS", "*").split(",") if h]
 CSRF_TRUSTED_ORIGINS = [o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o]
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
@@ -39,6 +66,7 @@ INSTALLED_APPS = [
     "ledger",
     "insights",
     "notify",
+    "ops",
 ]
 
 MIDDLEWARE = [
@@ -72,10 +100,16 @@ TEMPLATES = [
 
 DATABASES = {
     "default": dj_database_url.config(
-        default="postgres://spending:spending@localhost:5432/spending", conn_max_age=60
+        default="postgres://spending:spending@localhost:5432/spending",
+        conn_max_age=60,
+        conn_health_checks=True,
     )
 }
+DATABASES["default"].setdefault("OPTIONS", {})["connect_timeout"] = 5
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# IAM role the API connects as. Empty locally; set on the migrate job.
+DB_APP_ROLE = os.environ.get("DB_APP_ROLE", "")
 
 LANGUAGE_CODE = "en-gb"
 TIME_ZONE = "Europe/London"

@@ -371,9 +371,11 @@ Contracts:
 
 ### Task 3.0: Confirm the proxy flags and Terraform schema
 
-- [ ] **Step 1: Check the proxy flags.** Run `docker run --rm gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.28.1 --help | grep -E -- '--(auto-iam-authn|private-ip|quitquitquit|health-check|http-address|http-port|admin-port)'`. Expected: all seven flags listed. Note the default admin port (expected 9091) and HTTP port (expected 9090). Use the newest 2.28.x tag that works. If a flag is missing, record a Ruling with the replacement.
-- [ ] **Step 2: Check the Terraform schema.** In `infra/app`, after `terraform init -backend=false`, run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"].resource_schemas["google_cloud_run_v2_job"].block.block_types.template.block.block_types.template.block.block_types.containers.block.attributes | has("depends_on")'`. Expected: `true`. If it's `false`, the job relies on `jobrun`'s TCP wait alone. Write that down in the PR.
-- [ ] **Step 3: Check the database roles attribute.** Run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"].resource_schemas["google_sql_user"].block.attributes | has("database_roles")'`. Expected: `true`. If it's `false`, return `blocked`. Granting `cloudsqlsuperuser` would then need a one-off human `gcloud sql users create … --database-roles` command, and the exact command goes in the question.
+- [x] **Step 1: Check the proxy flags.** Run `docker run --rm gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.28.1 --help | grep -E -- '--(auto-iam-authn|private-ip|quitquitquit|health-check|http-address|http-port|admin-port)'`. Expected: all seven flags listed. Note the default admin port (expected 9091) and HTTP port (expected 9090). Use the newest 2.28.x tag that works. If a flag is missing, record a Ruling with the replacement.
+- [x] **Step 2: Check the Terraform schema.** In `infra/app`, after `terraform init -backend=false`, run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"].resource_schemas["google_cloud_run_v2_job"].block.block_types.template.block.block_types.template.block.block_types.containers.block.attributes | has("depends_on")'`. Expected: `true`. If it's `false`, the job relies on `jobrun`'s TCP wait alone. Write that down in the PR.
+- [x] **Step 3: Check the database roles attribute.** Run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"].resource_schemas["google_sql_user"].block.attributes | has("database_roles")'`. Expected: `true`. If it's `false`, return `blocked`. Granting `cloudsqlsuperuser` would then need a one-off human `gcloud sql users create … --database-roles` command, and the exact command goes in the question.
+
+Result (2026-11-28): 2.28.1 is the newest 2.28.x tag and lists all seven flags (admin port 9091, HTTP port 9090). With google provider 7.46.2, job containers support `depends_on`, and `google_sql_user` has `database_roles`.
 
 ### Task 3.1: `/ready` and DB settings
 
@@ -381,13 +383,13 @@ Contracts:
 - Modify: `spending/health.py` (add `ready`), `spending/urls.py` (`path("ready", ready)`), `spending/settings.py` (`CONN_HEALTH_CHECKS = True`, `OPTIONS = {"connect_timeout": 5}`)
 - Test: `tests/test_health.py`
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_ready_ok_when_db_up`: 200 `{"status": "ok", "db": "ok"}`.
   - `test_ready_503_when_db_down`: patch `spending.health.connection.cursor` to raise `OperationalError`. Expect 503 `{"status": "unavailable", "db": "error"}`, and a WARNING log naming `OperationalError` without the exception message.
   - `test_health_never_queries_db`: `django_assert_num_queries(0)`.
-- [ ] **Step 2: Implement.** Run `SET LOCAL statement_timeout = 3000` and `SELECT 1` inside `transaction.atomic()`.
-- [ ] **Step 3: Run `uv run pytest tests/test_health.py -q`.** Expected: PASS.
-- [ ] **Step 4: Commit** ("Add a /ready check that proves the database is reachable").
+- [x] **Step 2: Implement.** Run `SET LOCAL statement_timeout = 3000` and `SELECT 1` inside `transaction.atomic()`.
+- [x] **Step 3: Run `uv run pytest tests/test_health.py -q`.** Expected: PASS.
+- [x] **Step 4: Commit** ("Add a /ready check that proves the database is reachable").
 
 ### Task 3.1a: Routes by service role (the public API stops serving `/admin`)
 
@@ -406,15 +408,15 @@ Contracts:
 
   `urlpatterns = build_urlpatterns(settings.SERVICE_ROLE)`.
 
-- [ ] **Step 1: Write the failing tests.** Use `override_settings(ROOT_URLCONF=...)` with tiny modules under `tests/urlconfs/` that call `build_urlpatterns("api")` and `build_urlpatterns("admin")`.
+- [x] **Step 1: Write the failing tests.** Use `override_settings(ROOT_URLCONF=...)` with tiny modules under `tests/urlconfs/` that call `build_urlpatterns("api")` and `build_urlpatterns("admin")`.
   - `test_api_role_404s_admin`.
   - `test_api_role_serves_health_and_ready`.
   - `test_admin_role_serves_admin`.
   - `test_job_role_has_no_routes`.
   - `test_bad_role_rejected` (call the settings helper `resolve_service_role(env: Mapping[str, str]) -> str` directly).
   - `test_admin_without_audience_refused_in_staging`.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_urls.py -q && make check`.
-- [ ] **Step 3: Commit** ("Stop serving the admin from the public API service").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_urls.py -q && make check`.
+- [x] **Step 3: Commit** ("Stop serving the admin from the public API service").
 
 This lands in chunk 3, before the database exists, because today the public `api` serves `/admin/`. Once Cloud SQL is wired up, that would become a working password login on a public URL. Task 3.5 sets `SERVICE_ROLE=api` on `api` and `SERVICE_ROLE=job` on the jobs.
 
@@ -433,14 +435,14 @@ This lands in chunk 3, before the database exists, because today the public `api
 - Proxy handling runs only when `CLOUD_SQL_PROXY=1`. Then `main` waits for `127.0.0.1:5432` (60 s, exit 2 with an ERROR log on timeout) and always calls `quit_sidecar(os.environ.get("CLOUD_SQL_PROXY_QUIT_URL", "http://127.0.0.1:9091/quitquitquit"))` in `finally`.
 - Entry point: `if __name__ == "__main__": sys.exit(main(sys.argv[1:]))`.
 
-- [ ] **Step 1: Write the failing tests.** Use real local sockets and `http.server` on ephemeral ports. No external network.
+- [x] **Step 1: Write the failing tests.** Use real local sockets and `http.server` on ephemeral ports. No external network.
   - `test_wait_for_port_true_when_listening`; `test_wait_for_port_false_after_timeout` (timeout 0.3).
   - `test_exit_code_passthrough`: `main(["check"])` returns 0. A management command that raises `CommandError(returncode=3)` returns 3.
   - `test_sidecar_quit_called_on_success_and_failure`: the HTTP server records POSTs, and both paths POST once.
   - `test_proxy_never_up_exits_2_and_still_quits`.
   - `test_no_proxy_mode_skips_wait_and_quit`.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_jobrun.py -q`. Expected: PASS.
-- [ ] **Step 3: Commit** ("Run jobs through a wrapper that always stops the proxy sidecar").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_jobrun.py -q`. Expected: PASS.
+- [x] **Step 3: Commit** ("Run jobs through a wrapper that always stops the proxy sidecar").
 
 ### Task 3.3: The `ops` app and `grant_db_access`
 
@@ -458,13 +460,13 @@ This lands in chunk 3, before the database exists, because today the public `api
     - `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO r`, and the same for sequences.
   - `deploy_migrate` runs `call_command("migrate", interactive=False)`, then `call_command("grant_db_access")`.
 
-- [ ] **Step 1: Write the failing tests.** A fixture creates role `m1_test_app_role` (NOLOGIN) and, on teardown, runs `DROP OWNED BY` and `DROP ROLE`.
+- [x] **Step 1: Write the failing tests.** A fixture creates role `m1_test_app_role` (NOLOGIN) and, on teardown, runs `DROP OWNED BY` and `DROP ROLE`.
   - `test_grants_dml_but_not_ddl`: `has_table_privilege(role, 'ledger_transaction', 'INSERT')` is true, `has_table_privilege(role, 'ledger_transaction', 'TRUNCATE')` is false, and `has_schema_privilege(role, 'public', 'CREATE')` is false.
   - `test_grant_is_idempotent` (runs twice).
   - `test_noop_without_role`.
   - `test_role_name_is_quoted`: a role named `jobs-runtime@p.iam` works. Create it with a quoted identifier.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_grants.py -q && uv run lint-imports`. Expected: PASS, and 4 contracts kept.
-- [ ] **Step 3: Commit** ("Grant the API role DML only, after every migration").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_grants.py -q && uv run lint-imports`. Expected: PASS, and 4 contracts kept.
+- [x] **Step 3: Commit** ("Grant the API role DML only, after every migration").
 
 ### Task 3.4: Network, Cloud SQL and IAM users in Terraform
 
@@ -486,9 +488,9 @@ Values to use, from spec section 4.2:
 - `google_sql_user` per SA: `type = "CLOUD_IAM_SERVICE_ACCOUNT"`, `name = trimsuffix(email, ".gserviceaccount.com")`. Jobs get `database_roles = ["cloudsqlsuperuser"]`.
 - Project IAM `roles/cloudsql.client` and `roles/cloudsql.instanceUser` for both SAs.
 
-- [ ] **Step 1: Write the Terraform, then run `terraform fmt -recursive infra && terraform -chdir=infra/app validate`.** Expected: "Success!".
-- [ ] **Step 2: Run the staging plan command from CLAUDE.md.** Expected: only adds (network, PSA, instance, database, 2 users, IAM), with no destroys. Paste the plan summary line in the PR.
-- [ ] **Step 3: Commit** ("Add a private Cloud SQL Postgres 16 with IAM database users").
+- [x] **Step 1: Write the Terraform, then run `terraform fmt -recursive infra && terraform -chdir=infra/app validate`.** Expected: "Success!".
+- [x] **Step 2: Run the staging plan command from CLAUDE.md.** Expected: only adds (network, PSA, instance, database, 2 users, IAM), with no destroys. Paste the plan summary line in the PR.
+- [x] **Step 3: Commit** ("Add a private Cloud SQL Postgres 16 with IAM database users").
 
 ### Task 3.5: Wire every workload through the proxy
 
@@ -497,7 +499,7 @@ Values to use, from spec section 4.2:
 - Modify: `infra/app/main.tf` (locals)
 
 Rules:
-- `local.proxy_container`: name `cloud-sql-proxy`, the pinned image, and args `["--private-ip", "--auto-iam-authn", "--health-check", "--http-address=0.0.0.0", "--quitquitquit", <connection_name>]`. Use a startup probe of `http_get /startup` on port 9090, and limits of `cpu = "0.5"` and `memory = "256Mi"`.
+- `local.proxy_container`: name `cloud-sql-proxy`, the pinned image, and args `["--private-ip", "--auto-iam-authn", "--health-check", "--http-address=0.0.0.0", "--quitquitquit", <connection_name>]`. Use a startup probe of `http_get /startup` on port 9090, and limits of `cpu = "1"` and `memory = "256Mi"` (changed from 0.5 in the build: see the PR's Rulings).
 - App container: `name = "app"`, `depends_on = ["cloud-sql-proxy"]` (on the job only if task 3.0 step 2 says it's supported), and `ports { container_port = 8080 }` (service only).
 - Env:
   - `DATABASE_URL = "postgres://${urlencode(<iam user>)}@127.0.0.1:5432/spending"`;
@@ -508,16 +510,16 @@ Rules:
 - `migrate` job: `command = ["python", "-m", "spending.jobrun"]`, `args = ["deploy_migrate"]`, env `DB_APP_ROLE = <api iam user>`. This removes the `DATABASE_URL unset` shell guard.
 - `acceptance` job: `command = ["python", "-m", "spending.jobrun"]`, `args = ["pytest", "-c", "tests/acceptance/pytest.ini", "tests/acceptance"]`, env `DB_APP_ROLE = <api iam user>`.
 
-- [ ] **Step 1: Write it, then run `terraform fmt -recursive infra`, `validate`, and the staging plan.** Expected: the service and jobs update in place, the network and SQL resources from task 3.4 are added, and nothing is destroyed or replaced (a `moved` block isn't needed, because the addresses don't change).
-- [ ] **Step 2: Run the image locally.** Run `docker build -t spending:test . && docker run --rm -e DJANGO_SECRET_KEY=x spending:test python -m spending.jobrun check`. Expected: exit 0.
-- [ ] **Step 3: Commit** ("Connect the API and jobs to Cloud SQL through the proxy sidecar").
+- [x] **Step 1: Write it, then run `terraform fmt -recursive infra`, `validate`, and the staging plan.** Expected: the service and jobs update in place, the network and SQL resources from task 3.4 are added, and nothing is destroyed or replaced (a `moved` block isn't needed, because the addresses don't change).
+- [x] **Step 2: Run the image locally.** Run `docker build -t spending:test . && docker run --rm -e DJANGO_SECRET_KEY=x spending:test python -m spending.jobrun check`. Expected: exit 0.
+- [x] **Step 3: Commit** ("Connect the API and jobs to Cloud SQL through the proxy sidecar").
 
 ### Task 3.6: Acceptance tests for the database
 
 **Files:**
 - Create: `tests/acceptance/test_database.py`, and extend `test_deploy.py`
 
-- [ ] **Step 1: Write the tests.**
+- [x] **Step 1: Write the tests.**
   - `test_ready_reports_db_ok`: `GET /ready` returns 200 `{"status": "ok", "db": "ok"}`.
   - `test_connected_as_jobs_iam_user`: `current_user` starts with `jobs-runtime@` and ends with `.iam`.
   - `test_postgres_16`: `server_version_num // 10000 == 16`.
@@ -526,11 +528,11 @@ Rules:
   - `test_api_does_not_serve_admin`: `fetch("/admin/")` returns 404.
   - `test_api_role_has_dml_not_ddl`: use `os.environ["DB_APP_ROLE"]`, with the same assertions as task 3.3.
   - `test_schema.py` from task 1.7 now runs, because `DATABASE_URL` is set.
-- [ ] **Step 2: Run them locally** against the dev DB with `DB_APP_ROLE` set to a test role, skipping `current_user` with `-k "not iam_user"`. Expected: PASS.
-- [ ] **Step 3: Write the verifier's checks in the PR.**
+- [x] **Step 2: Run them locally** against the dev DB with `DB_APP_ROLE` set to a test role, skipping `current_user` with `-k "not iam_user"`. Expected: PASS.
+- [x] **Step 3: Write the verifier's checks in the PR.**
   - `gcloud sql instances describe spending-pg16 --project $GCP_STAGING_PROJECT --format=json` shows: `databaseVersion=POSTGRES_16`, `settings.ipConfiguration.ipv4Enabled=false`, `sslMode=ENCRYPTED_ONLY`, the `cloudsql.iam_authentication` flag `on`, and `backupConfiguration.enabled` and `pointInTimeRecoveryEnabled` true.
   - `gcloud run jobs executions list --job migrate --region europe-west2 --project $GCP_STAGING_PROJECT --limit 1` shows the execution succeeded.
-- [ ] **Step 4: Commit** ("Check the staging database and its grants after every deploy"), then push and run `make check`.
+- [x] **Step 4: Commit** ("Check the staging database and its grants after every deploy"), then push and run `make check`.
 
 ---
 

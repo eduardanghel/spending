@@ -1,0 +1,31 @@
+# --- Runtime identities (least privilege; see docs/spec.md Security) --------
+
+resource "google_service_account" "api" {
+  account_id   = "api-runtime"
+  display_name = "Cloud Run API service"
+}
+
+resource "google_service_account" "jobs" {
+  account_id   = "jobs-runtime"
+  display_name = "Cloud Run jobs (migrate, sync, daily)"
+}
+
+# Both runtime identities reach Cloud SQL through the proxy sidecar and log in
+# with IAM database auth, so neither needs a password.
+locals {
+  sql_roles = ["roles/cloudsql.client", "roles/cloudsql.instanceUser"]
+  runtime_members = {
+    api  = google_service_account.api.member
+    jobs = google_service_account.jobs.member
+  }
+}
+
+resource "google_project_iam_member" "sql" {
+  for_each = {
+    for pair in setproduct(keys(local.runtime_members), local.sql_roles) :
+    "${pair[0]}-${pair[1]}" => { member = local.runtime_members[pair[0]], role = pair[1] }
+  }
+  project = var.project_id
+  role    = each.value.role
+  member  = each.value.member
+}
