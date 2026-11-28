@@ -237,7 +237,7 @@ Constraint names and conditions (write them exactly):
   `transfer_pair_errors(out_leg: Leg, in_leg: Leg) -> list[str]`,
   `refund_link_errors(refund: Leg, original: Leg) -> list[str]`. These are pure functions. The M2 and M4 services call the same ones.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_transfer_legs_must_be_on_different_accounts`.
   - `test_transfer_out_leg_must_be_negative`; `test_transfer_in_leg_must_be_positive`.
   - `test_valid_transfer_has_no_errors`.
@@ -247,10 +247,10 @@ Constraint names and conditions (write them exactly):
     - `test_child_category_must_match_parent_is_spend`: a child of "Transfers" with `is_spend=True` raises `ValidationError` on `parent`.
     - `test_parent_is_spend_change_rejected_while_children_disagree`: flipping `is_spend` on a seeded parent that has children, through `full_clean()`, raises `ValidationError` on `is_spend`. The same change on a parent with no children is accepted.
     - `test_seeded_children_match_parent_is_spend`.
-- [ ] **Step 2: Run them and see them fail.** Run `uv run pytest tests/ledger/test_links.py tests/test_models.py -q`.
-- [ ] **Step 3: Implement.** The functions return human-readable messages. `clean()` raises `ValidationError` with them. `Category.clean` keeps the existing depth check and adds the `is_spend` check from both sides: a child must match its parent, and a saved parent can't change `is_spend` while any child has the old value (`self.children.exclude(is_spend=self.is_spend).exists()`, skipped when `self.pk` is None). To flip a whole branch, change the children first, then the parent. The admin runs `clean()`, so it can't create the drift.
-- [ ] **Step 4: Run them and see them pass.**
-- [ ] **Step 5: Commit** ("Validate transfer pairs, refunds and category spend-ness").
+- [x] **Step 2: Run them and see them fail.** Run `uv run pytest tests/ledger/test_links.py tests/test_models.py -q`.
+- [x] **Step 3: Implement.** The functions return human-readable messages. `clean()` raises `ValidationError` with them. `Category.clean` keeps the existing depth check and adds the `is_spend` check from both sides: a child must match its parent, and a saved parent can't change `is_spend` while any child has the old value (`self.children.exclude(is_spend=self.is_spend).exists()`, skipped when `self.pk` is None). To flip a whole branch, change the children first, then the parent. The admin runs `clean()`, so it can't create the drift.
+- [x] **Step 4: Run them and see them pass.**
+- [x] **Step 5: Commit** ("Validate transfer pairs, refunds and category spend-ness").
 
 ### Task 1.6: Enforce the module boundaries
 

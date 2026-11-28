@@ -490,3 +490,78 @@ def test_institution_country_must_be_two_letters() -> None:
 
 def test_seeded_rows_satisfy_new_constraints() -> None:
     assert not Institution.objects.exclude(country__regex=r"^[A-Z]{2}$").exists()
+
+
+# --- cross-row validators -----------------------------------------------------------
+
+
+@pytest.fixture
+def other_account(account: Account) -> Account:
+    return Account.objects.create(
+        connection=account.connection,
+        external_id="acc-2",
+        name="Synthetic savings",
+        type="savings",
+        currency="GBP",
+    )
+
+
+def test_transfer_pair_clean_rejects_same_account(make_txn: MakeTxn) -> None:
+    out, into = make_txn(amount=-5000), make_txn(amount=5000)
+    pair = TransferPair(out_txn=out, in_txn=into, confidence=Decimal("0.9"), method="auto")
+    with pytest.raises(ValidationError):
+        pair.full_clean()
+
+
+def test_transfer_pair_clean_accepts_valid_pair(make_txn: MakeTxn, other_account: Account) -> None:
+    out = make_txn(amount=-5000)
+    into = make_txn(amount=5000, account=other_account)
+    TransferPair(out_txn=out, in_txn=into, confidence=Decimal("0.9"), method="auto").full_clean()
+
+
+def test_transfer_pair_clean_with_missing_leg_reports_field(make_txn: MakeTxn) -> None:
+    pair = TransferPair(out_txn=make_txn(), confidence=Decimal("0.9"), method="auto")
+    with pytest.raises(ValidationError) as exc:
+        pair.full_clean()
+    assert "in_txn" in exc.value.message_dict
+
+
+def test_refund_link_clean_rejects_wrong_signs(make_txn: MakeTxn) -> None:
+    with pytest.raises(ValidationError):
+        RefundLink(refund_txn=make_txn(amount=-500), original_txn=make_txn()).full_clean()
+    RefundLink(refund_txn=make_txn(amount=500), original_txn=make_txn()).full_clean()
+
+
+def test_refund_link_clean_with_missing_leg_reports_field(make_txn: MakeTxn) -> None:
+    with pytest.raises(ValidationError) as exc:
+        RefundLink(refund_txn=make_txn(amount=500)).full_clean()
+    assert "original_txn" in exc.value.message_dict
+
+
+def test_child_category_must_match_parent_is_spend() -> None:
+    transfers = Category.objects.get(name="Transfers", parent=None)
+    child = Category(name="Bogus child", parent=transfers, is_spend=True)
+    with pytest.raises(ValidationError) as exc:
+        child.full_clean()
+    assert "parent" in exc.value.message_dict
+    Category(name="Fine child", parent=transfers, is_spend=False).full_clean()
+
+
+def test_parent_is_spend_change_rejected_while_children_disagree() -> None:
+    parent = Category.objects.get(name="Transfers", parent=None)
+    assert parent.children.exists()
+    parent.is_spend = True
+    with pytest.raises(ValidationError) as exc:
+        parent.full_clean()
+    assert "is_spend" in exc.value.message_dict
+
+    childless = Category.objects.create(name="Childless", is_spend=True)
+    childless.is_spend = False
+    childless.full_clean()
+
+
+def test_seeded_children_match_parent_is_spend() -> None:
+    for child in Category.objects.filter(parent__isnull=False).select_related("parent"):
+        assert child.parent is not None
+        assert child.is_spend == child.parent.is_spend, str(child)
+        child.full_clean()
