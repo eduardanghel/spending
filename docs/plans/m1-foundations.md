@@ -656,9 +656,9 @@ Fields:
 
 `Meta.ordering = ["-started_at"]`, plus an index on `(name, -started_at)`. `__str__` is `f"{name} {started_at:%Y-%m-%d %H:%M} {status}"`.
 
-- [ ] **Step 1: Write the failing tests.** `test_there_are_19_models`, and `test_jobrun_defaults`. The admin-registration test covers the new admin automatically.
-- [ ] **Step 2: Implement, run `makemigrations ops`, then `uv run pytest -q`.**
-- [ ] **Step 3: Commit** ("Record every sync and daily run in a JobRun table").
+- [x] **Step 1: Write the failing tests.** `test_there_are_19_models`, and `test_jobrun_defaults`. The admin-registration test covers the new admin automatically.
+- [x] **Step 2: Implement, run `makemigrations ops`, then `uv run pytest -q`.**
+- [x] **Step 3: Commit** ("Record every sync and daily run in a JobRun table").
 
 ### Task 5.3: The `sync` and `daily` commands
 
