@@ -24,6 +24,22 @@ def gh(*args: str) -> str:
     return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()  # noqa: S603
 
 
+def dep_number(dep: str | int, numbers: dict[str, int], known: dict[str, int]) -> int:
+    """The issue number a `depends_on` entry points at.
+
+    A dependency is a key from this file, the plan key of an issue already on GitHub
+    (a corrections file lists only the issues it changes), or an issue number.
+    """
+    d = str(dep)
+    if d in numbers:
+        return numbers[d]
+    if d in known:
+        return known[d]
+    if d.lstrip("#").isdigit():
+        return int(d.lstrip("#"))
+    raise ValueError(f"depends_on {d!r} is neither an issue number nor a plan key on any issue")
+
+
 def ensure_labels() -> None:
     labels = {
         "kind:chunk": "C2E0C6",
@@ -80,9 +96,7 @@ def main(path: str) -> None:
     # Pass 2: write titles, bodies, dependencies and labels.
     for it in items:
         key, n = it["key"], numbers[it["key"]]
-        deps = []
-        for d in it.get("depends_on", []):
-            deps.append(numbers[d] if d in numbers else int(str(d).lstrip("#")))
+        deps = [dep_number(d, numbers, known) for d in it.get("depends_on", [])]
         body = it["body"].rstrip()
         if deps:
             body += "\n\nDepends on: " + ", ".join(f"#{d}" for d in deps)
