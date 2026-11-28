@@ -114,6 +114,19 @@ def main(path: str) -> None:
         )
         gh("issue", "comment", str(n), "-R", R, "--body", note)
 
+    for tr in plan.get("trackers", []):
+        n = str(tr["issue"])
+        rows = ["| Follow-up | Decision | Where / why |", "| --- | --- | --- |"]
+        for t in tr.get("triage", []):
+            where = t.get("where") or ""
+            why = " · ".join(x for x in (where, t.get("reason", "")) if x)
+            item = t["item"].replace("|", "\\|")
+            rows.append(f"| {item} | {t['decision']} | {why} |")
+        note = f"Triaged by the {milestone} plan:\n\n" + "\n".join(rows)
+        gh("issue", "comment", n, "-R", R, "--body", note)
+        gh("issue", "close", n, "-R", R, "--reason", "completed")
+        print(f"#{n} tracker triaged")
+
     for r in plan.get("retire", []):
         n = str(r["issue"])
         gh(

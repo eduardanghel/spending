@@ -23,6 +23,10 @@ mkdir -p .agent
   gh pr list -R "$R" --state merged --search "merged:>=$since" --limit 50 --json number,title,url,body \
     --jq '.[] | "### PR #\(.number) \(.title) \(.url)\n\(.body | split("\n") | map(select(test("Ruling"; "i"))) | join("\n"))\n"'
   echo
+  echo "## Follow-up trackers (open; triaged by the next milestone's planner)"
+  gh issue list -R "$R" --label tracker --state open --json number,title,body,url \
+    --jq '.[] | "- #\(.number) \(.title): \([.body | scan("- \\[ \\]")] | length) items \(.url)"'
+  echo
   echo "## In flight"
   gh issue list -R "$R" --state open --limit 100 --json number,title,labels \
     --jq '.[] | select([.labels[].name] | (index("in-progress") or index("verifying"))) | "- #\(.number) \(.title) [\([.labels[].name] | join(", "))]"'

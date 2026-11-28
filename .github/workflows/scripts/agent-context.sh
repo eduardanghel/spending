@@ -23,7 +23,10 @@ case "$MODE" in
     out mslug "$(echo "${ms%% *}" | tr '[:upper:]' '[:lower:]')-$(echo "${ms#* }" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/-$//')"
     if [ "$MODE" = plan ]; then
       gh issue list -R "$R" --milestone "$ms" --state open --limit 200 \
-        --json number,title,body,labels > .agent/milestone-issues.json
+        --json number,title,body,labels \
+        --jq '[.[] | select([.labels[].name] | index("tracker") | not)]' > .agent/milestone-issues.json
+      gh issue list -R "$R" --label tracker --state open --limit 50 \
+        --json number,title,body,milestone > .agent/followups.json
       out model claude-opus-5-5; out max_turns 400
     else
       out model claude-opus-5-5; out max_turns 600

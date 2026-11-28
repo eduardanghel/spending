@@ -3,6 +3,9 @@
 # BRANCH, SHA, RESULT (JSON), OUTCOME (step outcome), RUN_URL, OWNER, GH_TOKEN.
 set -euo pipefail
 R="$GITHUB_REPOSITORY"
+# workflow_run doesn't reliably fire when an orchestrator-dispatched run finishes,
+# so every agent run hands control back explicitly, however it ends.
+trap 'gh workflow run orchestrator.yml -R "$R" >/dev/null 2>&1 || true' EXIT
 json="${RESULT:-}"; [ -n "$json" ] || json='{}'
 field() { jq -r --arg k "$1" '.[$k] // empty' <<<"$json"; }
 status=$(field status); title=$(field title); summary=$(field summary)
