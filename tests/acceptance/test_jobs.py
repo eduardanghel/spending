@@ -12,7 +12,7 @@ def _check_job_runs_ok(command: str, name: str) -> None:
 
     begun = timezone.now()
     try:
-        call_command(command, "--trigger", "acceptance")
+        call_command(command, "--trigger", "acceptance", "--lock-wait", "600")
         newest = (
             JobRun.objects.filter(
                 name=name, trigger=JobRun.Trigger.ACCEPTANCE, started_at__gte=begun

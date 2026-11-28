@@ -427,14 +427,14 @@ first is `error`, one notification, `StageResult.ok is False`),
 - Create: `tests/acceptance/test_pipeline.py`
 - Modify: `tests/acceptance/test_jobs.py` (pass `--lock-wait 600` so a scheduled run can't make it flaky)
 
-- [ ] **Step 1: Write the tests**
+- [x] **Step 1: Write the tests**
   - `test_sync_stage_order`: `[s.name for s in ops.stages.SYNC_STAGES] == ["ingest", "normalise", "balances", "fx", "transfers", "flow_kind"]`.
   - `test_no_old_connector_types`: no institution has `connector_type` `enable_banking`
     or `simplefin`. It names no provider.
   - `test_lock_skips_a_second_run`: hold `job_lock("sync")` on a separate connection, run `sync --trigger acceptance`, assert one `skipped` JobRun, then delete it.
   - `test_redacted_exception_reaches_the_log`: generate `token = "ZZCANARY" + uuid4().hex`, raise and `logger.exception` a `ValueError(token)`, and print `canary(reversed)=` + `token[::-1]` so the verifier can search for the token without the test itself writing it.
-- [ ] **Step 2: Run locally against the dev DB** — `uv run pytest -c tests/acceptance/pytest.ini tests/acceptance/test_pipeline.py` with `API_URL` and `DATABASE_URL` set. Expected: PASS.
-- [ ] **Step 3: Commit** — `Check the stage list, the lock and log redaction on staging`
+- [x] **Step 2: Run locally against the dev DB** — `uv run pytest -c tests/acceptance/pytest.ini tests/acceptance/test_pipeline.py` with `API_URL` and `DATABASE_URL` set. Expected: PASS.
+- [x] **Step 3: Commit** — `Check the stage list, the lock and log redaction on staging`
 
 The verifier then runs `gcloud logging read` for the reversed-back token (expect zero
 entries) and for the `<redacted>` entry (expect one, with `stack_trace`).
