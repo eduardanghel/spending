@@ -672,15 +672,15 @@ Fields:
   - `ops.services.run_job(name: str, stages: Sequence[Stage], ctx: StageContext, trigger: str) -> JobRun`. It writes the row, runs `run_stages`, stores `[{"name", "ok", "counts"}]`, and sets the status. On `StageFailed` it logs at ERROR with `exc_info` (stage name only) and returns the failed run.
   - `sync [--stage NAME] [--since YYYY-MM-DD] [--trigger {scheduler,manual,acceptance}]` (default trigger `manual`), and `daily [--trigger …]`. Both exit 1 on a failed run (`CommandError(returncode=1)`). An unknown `--stage` raises `CommandError(f"unknown stage {name}; valid: {names}", returncode=2)`.
 
-- [ ] **Step 1: Write the failing tests.** Monkeypatch `ops.stages.SYNC_STAGES` with fake stages.
+- [x] **Step 1: Write the failing tests.** Monkeypatch `ops.stages.SYNC_STAGES` with fake stages.
   - `test_sync_with_no_stages_records_ok_run`.
   - `test_failing_stage_marks_run_failed_and_exits_1`.
   - `test_unknown_stage_exits_2_with_valid_names`.
   - `test_since_is_passed_to_ctx`.
   - `test_jobrun_stages_hold_only_name_ok_counts`.
   - `test_daily_records_run`.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/ops -q && uv run lint-imports`.
-- [ ] **Step 3: Commit** ("Add the sync and daily commands with an empty stage list").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/ops -q && uv run lint-imports`.
+- [x] **Step 3: Commit** ("Add the sync and daily commands with an empty stage list").
 
 ### Task 5.4: Terraform for the jobs and Scheduler
 
