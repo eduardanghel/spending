@@ -54,6 +54,8 @@ def test_finds_every_cloud_run_workload() -> None:
         "google_cloud_run_v2_service.api",
         "google_cloud_run_v2_service.admin",
         "google_cloud_run_v2_job.migrate",
+        "google_cloud_run_v2_job.sync",
+        "google_cloud_run_v2_job.daily",
         "google_cloud_run_v2_job.acceptance",
     }
 

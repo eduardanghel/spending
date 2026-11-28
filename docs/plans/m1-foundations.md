@@ -699,8 +699,8 @@ Values, from spec section 4.6:
   - `retry_config { retry_count = 0 }`.
 - Manual runs (`gcloud run jobs execute sync`) also record `trigger=scheduler`. That's accepted and documented in the job's description.
 
-- [ ] **Step 1: Write it, then run `fmt`, `validate`, and the staging plan.** Expected: 2 jobs, 1 SA, 2 IAM members and 2 scheduler jobs added, nothing destroyed.
-- [ ] **Step 2: Commit** ("Schedule the sync and daily jobs").
+- [x] **Step 1: Write it, then run `fmt`, `validate`, and the staging plan.** Expected: 2 jobs, 1 SA, 2 IAM members and 2 scheduler jobs added, nothing destroyed.
+- [x] **Step 2: Commit** ("Schedule the sync and daily jobs").
 
 ### Task 5.5: Acceptance tests for the jobs
 
