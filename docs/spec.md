@@ -55,16 +55,16 @@ Five connectors cover all 19 providers: one aggregator handles 10, two native AP
 
 | Provider | Country | Type | Connector | Notes |
 | --- | --- | --- | --- | --- |
-| Lloyds | UK | Current | Enable Banking | PSD2/UK Open Banking |
-| HSBC UK | UK | Current | Enable Banking |  |
-| Virgin Money | UK | Current | Enable Banking |  |
-| Barclaycard | UK | Card | Enable Banking |  |
-| M&S Bank | UK | Card | Enable Banking |  |
-| Amex UK | UK | Card | Enable Banking |  |
-| CCF | FR | Current | Enable Banking |  |
-| BNP Paribas | FR | Current | Enable Banking |  |
-| BCR | RO | Current | Enable Banking |  |
-| CEC Bank | RO | Current | Enable Banking | Confirm in Enable Banking's bank list |
+| Lloyds | UK | Current | BankSync | PSD2/UK Open Banking |
+| HSBC UK | UK | Current | BankSync |  |
+| Virgin Money | UK | Current | BankSync |  |
+| Barclaycard | UK | Card | BankSync |  |
+| M&S Bank | UK | Card | BankSync |  |
+| Amex UK | UK | Card | BankSync |  |
+| CCF | FR | Current | BankSync |  |
+| BNP Paribas | FR | Current | BankSync |  |
+| BCR | RO | Current | BankSync |  |
+| CEC Bank | RO | Current | BankSync | Confirm in BankSync's bank catalogue |
 | Trading 212 | UK | Broker + card | T212 API + CSV | API covers Invest/ISA; card spend via CSV export |
 | Schwab | US | Broker | Schwab Trader API | OAuth; weekly re-login |
 | Amex US | US | Card | SimpleFIN Bridge | Confirm coverage before paying |
@@ -79,9 +79,9 @@ Five connectors cover all 19 providers: one aggregator handles 10, two native AP
 
 **Consent lifecycle.** Store each link's expiry. Push a renewal reminder 7 days before it expires; the renewal deep-links to the bank's redirect flow. Schwab's refresh token gets a reminder every 6 days.
 
-**Accounts to open:** an Enable Banking production app in restricted mode (free, own accounts only), a Schwab developer app, a Trading 212 API key (read scopes only), SimpleFIN Bridge ($15/year).
+**Accounts to open:** a BankSync workspace on a plan with API access and room for 10 bank connections, with an API key scoped to `banks:read` and `institutions:read` only. Banks are linked in BankSync's own app, so our app never starts a bank connection. Also a Schwab developer app, a Trading 212 API key (read scopes only), SimpleFIN Bridge ($15/year).
 
-Sources: [Enable Banking linked accounts](https://enablebanking.com/docs/api/linked-accounts/) · [Trading 212 API](https://docs.trading212.com/api.md) · [Schwab Trader API](https://developer.schwab.com/products/trader-api--individual) · [SimpleFIN Bridge](https://bridge.simplefin.org) · [bLink](https://blink.six-group.com/en/get-started/guide-for-fintechs)
+Sources: [BankSync API reference](https://banksync.io/docs/api/reference) · [BankSync pricing](https://banksync.io/pricing) · [Trading 212 API](https://docs.trading212.com/api.md) · [Schwab Trader API](https://developer.schwab.com/products/trader-api--individual) · [SimpleFIN Bridge](https://bridge.simplefin.org) · [bLink](https://blink.six-group.com/en/get-started/guide-for-fintechs)
 
 ## Domain logic
 
@@ -188,7 +188,7 @@ The system is read-only at every provider, nothing is reachable without Eddie's 
 **Security**
 
 - Every provider scope is read-only: Trading 212 key with history/account scopes only, and no payment or order endpoints wired.
-- Provider tokens and the Enable Banking RSA key sit in Secret Manager, encrypted with a Cloud KMS key. The database stores only `secret_ref`.
+- Provider tokens and the BankSync API key sit in Secret Manager, encrypted with a Cloud KMS key. The database stores only `secret_ref`.
 - Cloud SQL has a private IP only, with the Cloud SQL Auth Proxy connector, IAM database auth and SSL enforced.
 - `/admin` is served only by the separate `admin` Cloud Run service, which sits behind IAP (Eddie's Google account); the public `api` service returns 404 for it. `/api` uses Apple-verified JWT; `/callbacks/*` are the only unauthenticated paths, each validating `state` and nonce.
 - The LLM call sends only merchant, amount, currency, country and MCC, and runs on Vertex AI in the same project.
@@ -213,7 +213,7 @@ The system is read-only at every provider, nothing is reachable without Eddie's 
 v1 includes everything, so it ships in six milestones. Each one ends with something usable, so the first correct GBP spend figure arrives at milestone 2, not at the end.
 
 1. **Foundations:** repo, Django apps, models, Terraform for GCP, CI/CD, IAP-protected admin.
-2. **Enable Banking + core ledger:** 10 UK/EU providers, ingest, normalise, FX, transfer matching, 12-month backfill. *Exit: the month's spend total reconciles with statements to within £5.*
+2. **BankSync + core ledger:** 10 UK/EU providers, ingest, normalise, FX, transfer matching, 12-month backfill. *Exit: the month's spend total reconciles with statements to within £5.*
 3. **Remaining connectors:** SimpleFIN (Amex US, HSBC US), Schwab, Trading 212 API + card CSV, file importers for UBS camt.053, Swisscard, Alpian and Robinhood.
 4. **Insights:** categorisation with rules + Vertex AI + review inbox, refunds, subscriptions, trips, budgets, net worth, debt terms.
 5. **iOS app:** auth, five tabs, widget, share extension, push notifications; TestFlight.
@@ -229,14 +229,17 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 | Claude on Vertex AI (only uncategorised merchants after rules) | £1–3 |
 | SimpleFIN Bridge ($15/year) | £1 |
 | Apple Developer Program ($99/year) | £6.50 |
-| Enable Banking, Trading 212 and Schwab APIs | £0 |
-| **Total** | **£25–38** |
+| BankSync Professional ($16/month, 15 connections; Standard allows only 5) | £13 |
+| Trading 212 and Schwab APIs | £0 |
+| **Total** | **£38–51** |
 
 **Risks**
 
 | Risk | Mitigation |
 | --- | --- |
-| A bank isn't on Enable Banking, or its restricted mode changes | GoCardless Bank Account Data as a second aggregator behind the same connector interface; file import as last resort |
+| A bank isn't on BankSync, or BankSync changes its plans or API | Enable Banking or GoCardless Bank Account Data as a second aggregator behind the same connector interface; file import as last resort |
+| BankSync has no sandbox, so staging can't exercise a real bank link | Connector unit tests run on synthetic fixtures. Staging holds a read-only key that sees one low-traffic real account, so acceptance tests can call the live API |
+| BankSync may serve reads from a cache up to 6 hours old | Record `X-BankSync-Cache` and `Age` with each raw payload; sync cadence stays at 6 hours |
 | SimpleFIN lacks Amex US or HSBC US | Check before paying; fall back to CSV import |
 | Background-sync limits or re-auth friction | Push reminders before expiry; sync on app open counts as a user-present session |
 | Wrong transfer matching inflates spend | Matching tests on real fixtures; unmatched candidates go to the inbox, never silently counted |
@@ -245,7 +248,7 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 
 **Open questions**
 
-- [ ] Confirm CEC Bank, Amex UK and M&S in Enable Banking's live bank list
+- [ ] Confirm all 10 UK/EU banks in BankSync's catalogue, especially CEC Bank, Amex UK and M&S
 - [ ] Confirm Amex US and HSBC US on SimpleFIN Bridge
 - [ ] Check which export formats Swisscard and Alpian offer (CSV or PDF only)
 - [ ] Set the large-transaction threshold (default £250) and per-category budgets
@@ -264,3 +267,5 @@ category need Eddie's sign-off first.
 | 2026-11-28 | Adds model `JobRun` in a new `ops` app: 19 models in five apps. | The pipeline mixes stages from `ledger` and `insights`, so its orchestration must live above both. A run record makes "last successful sync" a query for the daily health check. | `docs/architecture.md` sections 2 and 5 |
 | 2026-11-28 | Clarified that the weekly `pg_dump` to a locked bucket is built in M6, as the milestone list says, not in M1. | Locking a bucket retention policy is irreversible and needs Eddie's sign-off. The restore drill that proves the dumps work is in M6, and no real data exists before M2. | <https://cloud.google.com/storage/docs/bucket-lock> |
 | 2026-11-28 | Running costs list the staging Cloud SQL instance. The total goes from £17–26 to £25–38. Also states one project per environment. | Staging is a separate project (decisions log, setup) and needs a real database for acceptance tests. Issue #11 asks for it. | `docs/decisions.md` (setup); issue #11; <https://cloud.google.com/sql/pricing> |
+| 2026-11-28 | The 10 UK/EU banks move from Enable Banking to BankSync. Accounts to open, security, milestone 2, running costs (+£13), risks and open questions are updated to match. | Eddie chose BankSync on issue #1 and has created an API key. BankSync is a paid service (Standard $6/month for 5 connections, Professional $16/month for 15), has no sandbox, returns amounts as JSON numbers, and supports read-only key scopes. | Issue #1; <https://banksync.io/docs/api/reference>; <https://banksync.io/pricing> |
+| 2026-11-28 | Staging may hold a read-only BankSync key that sees one low-traffic real account. The plan is BankSync Professional. | BankSync has no sandbox, and Eddie approved limited real data on staging so the connector can be tested against the live API. | Issue #1 |
