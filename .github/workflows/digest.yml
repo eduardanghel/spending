@@ -68,6 +68,10 @@ jobs:
               --body "One comment per day from the pipeline. Each one emails @$OWNER." | sed 's#.*/##')
             gh issue pin "$n" -R "$R" || true
           fi
+          read -r month mtd < .agent/mtd
+          gh issue edit "$n" -R "$R" --body "One comment per day from the pipeline. Each one emails @$OWNER.
+
+          <!-- mtd: $month $mtd -->"
           gh issue comment "$n" -R "$R" --body "@$OWNER **$title** ($(date -u +%Y-%m-%d))
 
           $body"

@@ -10,6 +10,6 @@ Format, in markdown, short, most important first:
 3. **In flight:** current work and where it is in the pipeline.
 4. **Problems:** failures, retries, stuck items, a red staging. Plain facts.
 5. **Decisions made without you:** Rulings, spec amendments and decisions.md entries, one line each, with a link.
-6. **Usage:** Actions minutes and agent runs in the period.
+6. **Usage:** agent runs in the period, and Actions minutes this month against the 2,000 free. Flag it under **Needs you** if more than 75% are used, or if they'll run out before the 1st at the current rate. Also mention any Claude usage-limit pauses.
 
 `title` is a subject line under 70 characters. `summary` is the body.
