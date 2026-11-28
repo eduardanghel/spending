@@ -20,7 +20,13 @@ wrong without the fix:
 - an acceptance criterion that isn't met, or acceptance tests that don't really test it;
 - tests that assert nothing, or that were weakened or skipped;
 - edits to CLAUDE.md's Rules, Domain invariants or Writing sections, or to
-  `infra/bootstrap`, or a spec amendment in an approval category that wasn't escalated.
+  `infra/bootstrap`, or a spec amendment in an approval category that wasn't escalated;
+- **history that isn't the finished story**: a commit that an earlier commit on this
+  branch needed in order to be right or complete for its own stated purpose (a fix, a
+  missed file, a revert, a checkbox-only commit), or a leftover `fixup!` commit. Building
+  on an earlier commit as the plan's next step is fine. Read
+  `git log --stat origin/main..HEAD`, and name the commit to fold each one into. This is
+  cheap to fix, and the merged history is permanent.
 
 Everything else is a **follow-up**: style, naming, structure, missing nice-to-haves, and
 "could be better". List follow-ups, but they never block.
@@ -34,7 +40,11 @@ disputed, and `.agent/fix.diff` holds only the changes since the previous review
   **not addressed**, or **withdrawn**. Withdraw a finding when the fix agent's dispute is
   right; engage with its evidence, don't just repeat yourself.
 - Look for **new blocking problems only in `.agent/fix.diff`**. Anything else you notice
-  elsewhere is a follow-up. A re-review never widens the target.
+  elsewhere is a follow-up. A re-review never widens the target. Fixes are folded into
+  earlier commits, so `.agent/fix.diff` compares the trees and shows exactly what changed,
+  unless its header says otherwise. For the history check, `.agent/history.range-diff`
+  (when present) shows which commits are new or changed since your last review. Judge
+  only those.
 
 **Otherwise, review the whole PR** with superpowers:requesting-code-review's reviewer standard.
 

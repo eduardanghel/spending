@@ -53,10 +53,20 @@ case "$MODE" in
         jq -r --arg t "$since" '.[] | select(.created_at > $t and ((.body | startswith("**Fix round**")) or (.body | startswith("<!-- agent-arbiter -->")))) | .body + "\n"' \
           <<<"$comments" > .agent/fix-report.md
         prev_sha=$(grep -oE '_Reviewed [0-9a-f]{40}' .agent/prior-review.md | grep -oE '[0-9a-f]{40}' | head -1 || true)
+        # Fix runs fold their changes into earlier commits and force-push, so the reviewed
+        # commit may be on no branch any more. GitHub still serves it by SHA.
+        if [ -n "$prev_sha" ] && ! git cat-file -e "$prev_sha^{commit}" 2>/dev/null; then
+          git fetch -q origin "$prev_sha" 2>/dev/null || echo "couldn't fetch reviewed commit $prev_sha" >&2
+        fi
         if [ -n "$prev_sha" ] && git cat-file -e "$prev_sha" 2>/dev/null; then
-          git diff "$prev_sha" "$sha" > .agent/fix.diff
+          git diff "$prev_sha" "$sha" > .agent/fix.diff   # trees, so a rewritten history doesn't matter
+          # Commit by commit: which commits are new or changed since the last review.
+          git range-diff --creation-factor=100 "$(git merge-base "$prev_sha" origin/main)..$prev_sha" \
+            "$(git merge-base "$sha" origin/main)..$sha" > .agent/history.range-diff 2>/dev/null || true
         else
-          cp .agent/review.diff .agent/fix.diff
+          { echo "# The previously reviewed commit couldn't be found, so this is the WHOLE PR diff,"
+            echo "# not just the changes since the last review. Use fix-report.md to see what changed."
+            cat .agent/review.diff; } > .agent/fix.diff
         fi
       fi
       out model claude-opus-5-5; out max_turns 150

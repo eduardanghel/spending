@@ -228,7 +228,7 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
       exit 0 ;;
     CONFLICTING)
       act gh pr edit "$pr" -R "$R" --add-label needs-human
-      act gh pr comment "$pr" -R "$R" --body "@$OWNER This PR conflicts with main. Agents don't rebase or force-push, so it needs a manual merge of main into the branch, or closing so the issue can be redone. Reply here once it's resolved."
+      act gh pr comment "$pr" -R "$R" --body "@$OWNER This PR conflicts with main. It needs rebasing onto main (agents can't yet do this on their own), or closing so the issue can be redone. Reply here once it's resolved."
       exit $AGAIN ;;
     *) log "PR #$pr: mergeability unknown; GitHub is still computing it"; exit $POLL ;;
   esac

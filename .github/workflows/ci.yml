@@ -37,6 +37,25 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: .github/workflows/scripts/changed-areas.sh
 
+  # Fixes belong in the commit they fix (CLAUDE.md, "No fixup commits"). This catches the
+  # mechanical leftovers. The reviewer judges the rest of the history.
+  history:
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: No unsquashed fixup commits
+        run: |
+          bad=$(git log --format='%h %s' origin/main..HEAD | grep -E '^[0-9a-f]+ (fixup|squash|amend)! ' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::Fold these into the commits they fix, keeping the base: git rebase --autosquash \"\$(git merge-base HEAD origin/main)\" (CLAUDE.md, No fixup commits)"
+            echo "$bad"
+            exit 1
+          fi
+
   python:
     needs: changes
     if: needs.changes.outputs.app == 'true'
