@@ -28,11 +28,11 @@ locals {
   ]
   pool = google_iam_workload_identity_pool.github.name
   # Who may impersonate the deployer, as a principalSet over a mapped attribute.
-  #   staging: any workflow run on main (push, or dispatch by the orchestrator)
+  #   staging: any workflow run on staging (push, or dispatch by the orchestrator)
   #   prod:    only a workflow_dispatch on main started by the human owner
   deployer_member = (var.env == "prod"
     ? "principalSet://iam.googleapis.com/${local.pool}/attribute.human_dispatch/${var.github_repository_id}:refs/heads/main:${var.github_owner_user_id}:workflow_dispatch"
-    : "principalSet://iam.googleapis.com/${local.pool}/attribute.repo_ref/${var.github_repository_id}:refs/heads/main"
+    : "principalSet://iam.googleapis.com/${local.pool}/attribute.repo_ref/${var.github_repository_id}:refs/heads/staging"
   )
 }
 
