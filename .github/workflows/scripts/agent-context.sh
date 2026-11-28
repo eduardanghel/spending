@@ -13,6 +13,43 @@ linked_issue() {  # issue number from a claude/issue-N branch
   [[ "$1" =~ ^claude/issue-([0-9]+)$ ]] && echo "${BASH_REMATCH[1]}" || true
 }
 
+# Eddie's corrections that merged after $1 (a PR, or a partial build's issue) was held,
+# oldest first: each priority issue and the PR that landed it. hold.py adds `correction` by
+# the same rule. If the hold time can't be found, the newest one. Prints the brief section,
+# or nothing if there's none. Returns non-zero if any gh call fails, so a caller can tell
+# "none found" from "couldn't look". Callers use it under ||, where set -e is off, so every
+# call is checked by hand. The header line is matched exactly by agent-report.sh, so change
+# both together.
+correction_md() {  # $1 = the held PR or issue
+  local held_at listed merged="" at pr n is
+  held_at=$(gh api "repos/$R/issues/$1/timeline" --paginate \
+    --jq '.[] | select(.event == "labeled" and .label.name == "held") | .created_at' | tail -n 1) || return 1
+  listed=$(gh pr list -R "$R" --state merged --label agent-pr --limit 50 --json number,headRefName,mergedAt \
+             --jq '.[] | select(.headRefName | test("^claude/issue-[0-9]+$")) | "\(.mergedAt) \(.number) \(.headRefName | ltrimstr("claude/issue-"))"') || return 1
+  while read -r at pr n; do
+    [ -n "$n" ] || continue
+    is=$(gh issue view "$n" -R "$R" --json labels --jq '[.labels[].name] | index("priority") != null' </dev/null) || return 1
+    if [ "$is" = true ]; then merged+="$at $pr $n"$'\n'; fi
+  done < <(sort <<<"$listed")
+  if [ -n "$held_at" ]; then merged=$(awk -v t="$held_at" '$1 > t' <<<"$merged"); else merged=$(sed '/^$/d' <<<"$merged" | tail -n 1); fi
+  [ -n "$merged" ] || return 0
+  echo "## Correction (bring this PR in line with it)"
+  echo
+  echo "Eddie's correction landed after this work was started. Bring this work in line with it."
+  echo "If there is more than one below, they are oldest first, and a later one wins."
+  while read -r at pr n; do
+    echo
+    echo "### His issue, #$n"
+    echo
+    gh issue view "$n" -R "$R" --json title,body --jq '"**" + .title + "**\n\n" + .body' </dev/null || return 1
+    echo
+    echo "### The PR that landed it, #$pr"
+    echo
+    gh pr view "$pr" -R "$R" --json url,body --jq '.url + "\n\n" + .body' </dev/null || return 1
+  done <<<"$merged"
+  echo
+}
+
 case "$MODE" in
   plan|build)
     gh issue view "$NUMBER" -R "$R" --json number,title,body,labels,milestone,comments > .agent/task.json
@@ -22,6 +59,15 @@ case "$MODE" in
     ms=$(jq -r '.milestone.title // ""' .agent/task.json)
     out milestone "$ms"
     out mslug "$(echo "${ms%% *}" | tr '[:upper:]' '[:lower:]')-$(echo "${ms#* }" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/-$//')"
+    if [ "$MODE" = build ] && jq -e '[.labels[].name] | index("correction") != null' .agent/task.json >/dev/null; then
+      # If gh failed, agent-report.sh sees correction-error and leaves the label on.
+      if correction_md "$NUMBER" > .agent/correction.md; then
+        [ -s .agent/correction.md ] || rm -f .agent/correction.md
+      else
+        rm -f .agent/correction.md; touch .agent/correction-error
+        echo "::warning::couldn't gather Eddie's correction; the correction label stays on" >&2
+      fi
+    fi
     if [ "$MODE" = plan ]; then
       gh issue list -R "$R" --milestone "$ms" --state open --limit 200 \
         --json number,title,body,labels \
@@ -70,6 +116,17 @@ case "$MODE" in
     if [ "$MODE" = review ]; then
       gh pr diff "$NUMBER" -R "$R" > .agent/review.diff
       prior=$(jq '[.[] | select(.body | startswith("<!-- agent-review -->"))] | last // empty' <<<"$comments")
+      # A fix round since the last review brought the PR in line with Eddie's correction: the
+      # reviewer checks the whole PR against it, so it gets the same section the fix had.
+      reviewed_at=$(jq -r '.created_at // ""' <<<"${prior:-null}")
+      if jq -e --arg t "$reviewed_at" 'any(.[]; (.body | startswith("**Fix round**")) and (.body | contains("<!-- correction-done -->")) and .created_at > $t)' <<<"$comments" >/dev/null; then
+        if correction_md "$NUMBER" > .agent/correction.md; then
+          [ -s .agent/correction.md ] || rm -f .agent/correction.md
+        else
+          rm -f .agent/correction.md
+          echo "::warning::couldn't gather Eddie's correction; this review won't check the PR against it" >&2
+        fi
+      fi
       if [ -n "$prior" ]; then   # scoped re-review: previous findings + only what changed since
         jq -r .body <<<"$prior" > .agent/prior-review.md
         since=$(jq -r .created_at <<<"$prior")
@@ -119,6 +176,17 @@ case "$MODE" in
         { echo "## Eddie's feedback (do all of it; not up for dispute)"; echo; eddie_md '$t == "" or .at > $t'; } >> .agent/failures.md
         echo "$gathered_at" > .agent/eddie-cutoff
       fi
+      if jq -e '[.labels[].name] | index("correction") != null' .agent/pr.json >/dev/null; then
+        # Nothing merged after it was held: agent-report.sh still clears the label, or the
+        # orchestrator would dispatch this round again and again. If gh failed, neither file
+        # is left, so the label stays and the round is retried with the correction.
+        if correction_md "$NUMBER" > .agent/correction.md; then
+          if [ -s .agent/correction.md ]; then cat .agent/correction.md >> .agent/failures.md; else rm -f .agent/correction.md; touch .agent/correction-none; fi
+        else
+          rm -f .agent/correction.md
+          echo "::warning::couldn't gather Eddie's correction; the correction label stays on for a retry" >&2
+        fi
+      fi
       { echo "# Why this PR is blocked (head $sha)"; echo; } >> .agent/failures.md
       for id in $(gh run list -R "$R" --commit "$sha" --status failure --json databaseId --jq '.[].databaseId'); do
         { echo "## Failed CI run $id"; echo '```'; gh run view "$id" -R "$R" --log-failed | tail -n 300; echo '```'; echo; } >> .agent/failures.md
@@ -126,7 +194,8 @@ case "$MODE" in
       review=$(jq -r '[.[] | select(.body | startswith("<!-- agent-review -->"))] | last | .body // empty' <<<"$comments")
       if [ -n "$review" ]; then { echo "## Latest independent review"; echo; echo "$review"; } >> .agent/failures.md; fi
       arbiter=$(jq -r '[.[] | select(.body | startswith("<!-- agent-arbiter -->"))] | last | .body // empty' <<<"$comments")
-      if [ -n "$arbiter" ]; then
+      # Only the round the arbiter ordered works to its list; an Eddie or correction round doesn't.
+      if [ -n "$arbiter" ] && jq -e '[.labels[].name] | index("final-fix") != null' .agent/pr.json >/dev/null; then
         { echo; echo "## Arbiter's ruling (this is the final round: fix exactly the 'fix now' items)"; echo; echo "$arbiter"; } >> .agent/failures.md
       fi
       out model claude-opus-5-5; out max_turns 400
@@ -134,6 +203,10 @@ case "$MODE" in
     ;;
   verify)
     gh issue view "$NUMBER" -R "$R" --json number,title,body,labels,milestone,comments > .agent/task.json
+    # The merged PR's summary: an issue with no acceptance criteria of its own (one Eddie
+    # wrote) is verified against the ones the build wrote there.
+    pr_body=$(gh pr list -R "$R" --state merged --head "claude/issue-$NUMBER" --json body,mergedAt --jq 'sort_by(.mergedAt) | last | .body // ""')
+    jq --arg b "$pr_body" '. + {pr_body: $b}' .agent/task.json > .agent/task.tmp && mv .agent/task.tmp .agent/task.json
     out branch staging; out checkout staging
     out sha "$(gh run list -R "$R" --workflow deploy-staging.yml --branch staging --status success --limit 1 --json headSha --jq '.[0].headSha')"
     out model claude-opus-5-5; out max_turns 150

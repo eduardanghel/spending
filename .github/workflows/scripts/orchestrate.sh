@@ -121,30 +121,31 @@ deploy_running() {
 # applies docs/plans/corrections/*.issues.json, leaves the issue open for verification, and
 # closes the open PRs of issues the correction retired.
 apply_plan() {
-  local f
+  local f files tmp n p
   if [ "${3:-}" = keep-open ]; then
-    f=$(gh pr view "$2" -R "$R" --json files --jq '.files[].path | select(startswith("docs/plans/corrections/") and endswith(".issues.json"))' | head -1)
+    files=$(gh pr view "$2" -R "$R" --json files --jq '.files[].path | select(startswith("docs/plans/corrections/") and endswith(".issues.json"))')
   else
-    f=$(gh pr view "$2" -R "$R" --json files --jq '.files[].path | select(endswith(".issues.json"))' | head -1)
+    files=$(gh pr view "$2" -R "$R" --json files --jq '.files[].path | select(endswith(".issues.json"))' | head -1)
   fi
-  if [ -z "$f" ]; then
+  if [ -z "$files" ]; then
     act gh issue comment "$1" -R "$R" --body "@$OWNER The plan PR #$2 merged without a \`docs/plans/*.issues.json\` file, so no issues were created. Needs a look."
     act gh issue edit "$1" -R "$R" --add-label needs-human
     asked=true
     return
   fi
-  local tmp; tmp=$(mktemp)
-  gh api "repos/$R/contents/$f?ref=staging" -H "Accept: application/vnd.github.raw" > "$tmp"
-  if [ "$DRY_RUN" = true ]; then log "→ apply $f"; else PLAN_ISSUE="$1" python3 -I "$HERE/apply-plan.py" "$tmp"; fi
-  if [ "${3:-}" != keep-open ]; then
-    act gh issue close "$1" -R "$R" --reason completed --comment "Plan merged in #$2 and applied: issues created or rewritten from \`$f\`."
-    return
-  fi
-  local n p
-  for n in $(jq -r '.retire[]?.issue | tostring | ltrimstr("#")' "$tmp"); do
-    [ "$n" = "$1" ] && continue
-    for p in $(gh pr list -R "$R" --label agent-pr --state open --head "claude/issue-$n" --json number --jq '.[].number'); do
-      act gh pr close "$p" -R "$R" --comment "Closed: #$n was retired by Eddie's correction in #$2. The branch is kept."
+  for f in $files; do
+    tmp=$(mktemp)
+    gh api "repos/$R/contents/$f?ref=staging" -H "Accept: application/vnd.github.raw" > "$tmp"
+    if [ "$DRY_RUN" = true ]; then log "→ apply $f"; else PLAN_ISSUE="$1" python3 -I "$HERE/apply-plan.py" "$tmp"; fi
+    if [ "${3:-}" != keep-open ]; then
+      act gh issue close "$1" -R "$R" --reason completed --comment "Plan merged in #$2 and applied: issues created or rewritten from \`$f\`."
+      return
+    fi
+    for n in $(jq -r '.retire[]?.issue | tostring | ltrimstr("#")' "$tmp"); do
+      [ "$n" = "$1" ] && continue
+      for p in $(gh pr list -R "$R" --label agent-pr --state open --head "claude/issue-$n" --json number --jq '.[].number'); do
+        act gh pr close "$p" -R "$R" --comment "Closed: #$n was retired by Eddie's correction in #$2. The branch is kept."
+      done
     done
   done
 }
@@ -461,7 +462,7 @@ for n in $(jq -r '.[] | select([.labels[].name] | index("in-progress")) | .numbe
   act gh issue edit "$n" -R "$R" --remove-label in-progress
 done
 
-# Order: deploy fix, Eddie's priority issue, bugs, then milestone and number.
+# Order: deploy fix, Eddie's priority issue, bugs, Eddie's other issues, then milestone and number.
 candidates=$(jq -r --argjson parked "$parked" --argjson dfopen "$deploy_failure_open" --argjson with_pr "$with_pr" \
                --argjson holding "$([ -n "$holding" ] && echo true || echo false)" '
   [ .[] | select([.labels[].name] | (index("needs-human") or index("hold") or index("held") or index("verifying") or index("human-task")) | not)
@@ -472,6 +473,7 @@ candidates=$(jq -r --argjson parked "$parked" --argjson dfopen "$deploy_failure_
   | sort_by(([.labels[].name] | index("deploy-failure") | not),
             ([.labels[].name] | index("priority") | not),
             ([.labels[].name] | index("bug") | not),
+            ([.labels[].name] | index("eddie") | not),
             (.milestone.title // "~"), .number)
   | .[].number' <<<"$issues")
 

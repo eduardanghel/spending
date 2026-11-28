@@ -62,7 +62,7 @@ if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
     if [ "$MODE" = fix ] && has_correction <<<"$labels"; then prefix=try-; fi
     last=$(jq -r --arg p "$prefix" '[.labels[].name | select(startswith($p))] | sort | last // empty' <<<"$labels")
     # A round for Eddie's feedback never added a fix-N label, so there is none to give back.
-    if [ "$MODE" = fix ] && [ -f .agent/failures.md ] && head -n 1 .agent/failures.md | grep -qF "## Eddie's feedback"; then last=""; fi
+    if [ "$MODE" = fix ] && [ -f .agent/failures.md ] && grep -qxF "## Eddie's feedback (do all of it; not up for dispute)" .agent/failures.md; then last=""; fi
     [ -n "$last" ] && gh pr edit "$NUMBER" -R "$R" --remove-label "$last" >/dev/null || true
   fi
   gh label create cooldown -R "$R" --color FBCA04 --description "Pipeline paused until a usage limit resets" --force >/dev/null
@@ -91,6 +91,9 @@ fi
 case "$MODE:$status" in
   plan:done|build:done)
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
+    # A partial build brought in line with a correction is now done with it, unless its brief
+    # couldn't be gathered.
+    [ "$MODE" = build ] && [ ! -f .agent/correction-error ] && { gh issue edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true; }
     gh api "repos/$R/branches/$BRANCH" --silent || { echo "::error::agent said done but $BRANCH was not pushed"; exit 1; }
     body="$summary
 
@@ -98,12 +101,19 @@ case "$MODE:$status" in
 Issue: #$NUMBER · $run
 <!-- why: ${why//$'\n'/ } -->"
     labels=(--label agent-pr); [ "$MODE" = plan ] && labels+=(--label kind:plan)
+    # The issue still has `correction` (its brief couldn't be gathered): move it to the PR,
+    # so the orchestrator's step 2 gives the PR a correction fix round.
+    carry=false
+    if [ "$MODE" = build ] && gh issue view "$NUMBER" -R "$R" --json labels | has_correction; then
+      carry=true; labels+=(--label correction)
+    fi
     existing=$(gh pr list -R "$R" --head "$BRANCH" --state open --json number --jq '.[0].number')
     if [ -n "$existing" ]; then
       gh pr edit "$existing" -R "$R" --title "$title" --body "$body" "${labels[@]/--label/--add-label}" >/dev/null
     else
       gh pr create -R "$R" --base staging --head "$BRANCH" --title "$title" --body "$body" "${labels[@]}" >/dev/null
     fi
+    if [ "$carry" = true ]; then gh issue edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true; fi
     gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
 
   build:no_change)
@@ -124,6 +134,7 @@ Back to verification on staging." >/dev/null ;;
   plan:incomplete|build:incomplete)
     # Progress is pushed; the orchestrator re-dispatches it (attempt cap still applies).
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
+    [ "$MODE" = build ] && [ ! -f .agent/correction-error ] && { gh issue edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true; }
     gh issue comment "$NUMBER" -R "$R" --body "Partial progress pushed to \`$BRANCH\`; the next run resumes it · $run
 
 $summary" >/dev/null ;;
@@ -222,18 +233,26 @@ _Parked from #$NUMBER by the arbiter ($run)._" >/dev/null
   fix:done)
     # The marker tells later runs which of Eddie's comments this round already handled.
     marker=""
-    if [ -f .agent/failures.md ] && head -n 1 .agent/failures.md | grep -qF "## Eddie's feedback"; then
+    if [ -f .agent/failures.md ] && grep -qxF "## Eddie's feedback (do all of it; not up for dispute)" .agent/failures.md; then
       marker="
 <!-- eddie-done: $(cat .agent/eddie-cutoff 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ) -->"
+    fi
+    # The correction is handled if this round's brief carried it, and the next review checks
+    # the whole PR against it. It's also done when the brief found no correction merged after
+    # the hold, or the round would be dispatched forever.
+    corrected=false
+    if [ -f .agent/failures.md ] && grep -qxF '## Correction (bring this PR in line with it)' .agent/failures.md; then
+      corrected=true
+      marker="$marker
+<!-- correction-done -->"
+    elif [ -f .agent/correction-none ]; then
+      corrected=true
     fi
     gh pr comment "$NUMBER" -R "$R" --body "**Fix round** · $run
 
 $summary$marker" >/dev/null
-    # The correction is handled, if this round's brief carried it (an Eddie-feedback round
-    # may not). The label stays on through the run because the brief is built from it.
-    if [ -f .agent/failures.md ] && grep -q '^## Correction' .agent/failures.md; then
-      gh pr edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true
-    fi
+    # The label stays on through the run because the brief is built from it.
+    if [ "$corrected" = true ]; then gh pr edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true; fi
     head=$(gh api "repos/$R/branches/$BRANCH" --jq .commit.sha)
     if [ "$head" = "$SHA" ]; then
       # No new commit: the fix run disputed the findings instead. The review status

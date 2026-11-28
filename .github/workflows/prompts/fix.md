@@ -17,6 +17,10 @@ points **done**, with evidence (the commit, the test, the command output).
   with evidence in your summary, because the next reviewer will see it. Don't make
   performative changes. Findings tagged **From Eddie:** are his and can't be disputed.
 
+**If `.agent/failures.md` has a "Correction" section**, a correction from Eddie merged
+after this PR was started. It binds like his feedback: bring the whole PR in line with it,
+not just the lines it names, and don't dispute it.
+
 **Put each fix where it belongs.** A fix to something a commit on this branch introduced
 is a `git commit --fixup=<that sha>`. When all fixes are in, fold them once and push, as
 in CLAUDE.md "No fixup commits" (keep the branch's base, check the diff is empty). Only

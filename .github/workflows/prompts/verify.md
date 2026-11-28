@@ -13,6 +13,11 @@ Evidence sources:
 - the merged code and the tests themselves. Check that the acceptance tests really
   exercise each criterion and aren't hollow.
 
+If the issue has no acceptance criteria of its own (an issue Eddie wrote, say), use the
+**Acceptance criteria** in the merged PR's summary, `pr_body` in `.agent/task.json`.
+
+Comments from Eddie that ask for something or change what's wanted are criteria too. Ignore thanks, questions and chat. If a later comment supersedes an earlier one, use the later.
+
 Go through every criterion: **met** (cite the evidence), **not met** (what you observed),
 or **unverifiable** (why, and what test would make it verifiable). Return `pass` only if
 every criterion is met. Unverifiable counts as a fail unless the criterion can't be checked
