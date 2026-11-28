@@ -193,6 +193,10 @@ resource "google_cloud_run_v2_job" "acceptance" {
           name  = "API_URL"
           value = google_cloud_run_v2_service.api.uri
         }
+        env {
+          name  = "ADMIN_URL"
+          value = google_cloud_run_v2_service.admin.uri
+        }
         dynamic "env" {
           for_each = local.job_env
           content {

@@ -7,7 +7,9 @@ failed staging deploy. Checking the source here catches it in `make check`.
 import re
 from pathlib import Path
 
-RUN_TF = Path(__file__).resolve().parent.parent / "infra" / "app" / "run.tf"
+APP_DIR = Path(__file__).resolve().parent.parent / "infra" / "app"
+RUN_TF = APP_DIR / "run.tf"
+IAP_TF = APP_DIR / "iap.tf"
 
 
 def _blocks(text: str, header: str) -> list[str]:
@@ -37,7 +39,7 @@ def _depends_on(body: str) -> list[str]:
 
 
 def _resources() -> dict[str, str]:
-    text = RUN_TF.read_text()
+    text = RUN_TF.read_text() + IAP_TF.read_text()
     out = {}
     for match in re.finditer(r'(?m)^resource\s+"(google_cloud_run_v2_\w+)"\s+"(\w+)"', text):
         (body,) = _blocks(text[match.start() :], r"resource[^\n{]*")[:1]
@@ -50,6 +52,7 @@ def test_finds_every_cloud_run_workload() -> None:
     workloads = {k for k, body in _resources().items() if _blocks(body, "containers")}
     assert workloads == {
         "google_cloud_run_v2_service.api",
+        "google_cloud_run_v2_service.admin",
         "google_cloud_run_v2_job.migrate",
         "google_cloud_run_v2_job.acceptance",
     }
@@ -66,3 +69,23 @@ def test_container_dependencies_have_startup_probes() -> None:
                 assert _blocks(containers[dep], "startup_probe"), (
                     f"{resource}: {name} depends on {dep}, which has no startup_probe"
                 )
+
+
+def test_admin_is_iap_only_with_its_own_role() -> None:
+    admin = _resources()["google_cloud_run_v2_service.admin"]
+    assert re.search(r"(?m)^\s*iap_enabled\s*=\s*true\b", admin)
+    assert "max_instance_count = 1" in admin
+    # SERVICE_ROLE comes from the env map, so check the map the service uses.
+    assert re.search(r'SERVICE_ROLE\s*=\s*"admin"', IAP_TF.read_text())
+
+
+def test_no_public_invoker_on_admin() -> None:
+    # IAP is the only way in. An allUsers invoker would let anyone past the
+    # Cloud Run edge, leaving only the in-app JWT check.
+    for path in (RUN_TF, IAP_TF):
+        text = path.read_text()
+        pattern = r'(?m)^resource\s+"google_cloud_run_v2_service_iam_\w+"[^{]*\{'
+        for match in re.finditer(pattern, text):
+            body = _blocks(text[match.start() :], r"resource[^\n{]*")[0]
+            if "service.admin" in body:
+                assert "allUsers" not in body and "allAuthenticatedUsers" not in body

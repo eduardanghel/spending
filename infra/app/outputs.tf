@@ -6,3 +6,4 @@ output "db_users" {
     jobs = google_sql_user.jobs.name
   }
 }
+output "admin_url" { value = google_cloud_run_v2_service.admin.uri }

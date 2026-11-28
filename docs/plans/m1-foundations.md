@@ -741,7 +741,7 @@ Values, from spec section 4.6:
     - an email not in `ADMIN_EMAILS` gives 403;
     - otherwise `User.objects.get_or_create(username=email)` with `email`, `is_staff=True`, `is_superuser=True` and an unusable password on create, followed by `login()` unless the session user already matches.
 
-- [ ] **Step 1: Write the failing tests.** Generate a P-256 key in the test with `cryptography`, sign with `google.auth.crypt.es256.ES256Signer` and `google.auth.jwt.encode`, and pass `certs={kid: public_pem}`. Patch `spending.iap.fetch_certs` in the middleware tests. Use `aud=/projects/123/locations/europe-west2/services/admin`.
+- [x] **Step 1: Write the failing tests.** Generate a P-256 key in the test with `cryptography`, sign with `google.auth.crypt.es256.ES256Signer` and `google.auth.jwt.encode`, and pass `certs={kid: public_pem}`. Patch `spending.iap.fetch_certs` in the middleware tests. Use `aud=/projects/123/locations/europe-west2/services/admin`.
   - `test_valid_token_returns_email`.
   - `test_expired_token_rejected`.
   - `test_wrong_audience_rejected`.
@@ -754,12 +754,14 @@ Values, from spec section 4.6:
   - `test_second_request_reuses_session`.
   - `test_admin_login_redirects_when_iap_configured`.
   - `test_rejected_token_log_has_no_token`.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_iap.py -q && make check`.
-- [ ] **Step 3: Commit** ("Log admins in only from a verified IAP identity").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_iap.py -q && make check`.
+- [x] **Step 3: Commit** ("Log admins in only from a verified IAP identity").
 
 ### Task 6.2: Confirm the Terraform IAP schema
 
-- [ ] **Step 1: Check the schema.** Run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"] | (.resource_schemas | has("google_iap_web_cloud_run_service_iam_member")), (.resource_schemas["google_cloud_run_v2_service"].block.attributes | has("iap_enabled"))'`. Expected: `true` and `true`. If either is false, check `google-beta` the same way and use it for that resource. If neither has it, return `blocked`, with the console steps to enable IAP on the service as the fallback.
+- [x] **Step 1: Check the schema.** Run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"] | (.resource_schemas | has("google_iap_web_cloud_run_service_iam_member")), (.resource_schemas["google_cloud_run_v2_service"].block.attributes | has("iap_enabled"))'`. Expected: `true` and `true`. If either is false, check `google-beta` the same way and use it for that resource. If neither has it, return `blocked`, with the console steps to enable IAP on the service as the fallback.
+
+Result (2026-11-28): with google provider 7.46.2 both are `true`. `google_project_service_identity` exists only in google-beta, so the IAP service agent uses that provider.
 
 ### Task 6.3: The `admin` service in Terraform
 
@@ -775,20 +777,20 @@ Values, from spec section 4.7:
 - `google_iap_web_cloud_run_service_iam_member` for each entry of `admin_members`, with role `roles/iap.httpsResourceAccessor`.
 - No `allUsers` binding on `admin`.
 
-- [ ] **Step 1: Write it, then run `fmt`, `validate`, and the staging plan.** Expected: the admin service, the IAP identity and the invoker are added, and the existing services get env updates only.
+- [x] **Step 1: Write it, then run `fmt`, `validate`, and the staging plan.** Expected: the admin service, the IAP identity and the invoker are added, and the existing services get env updates only.
 - [ ] **Step 2: Handle an IAP failure.** Expect this one. Google's IAP-on-Cloud-Run page says a project with no organisation must enable IAP the first time in the console, because OAuth clients can't be created programmatically (research notes, risk K2). If the staging apply fails on IAP OAuth or brand configuration, return `blocked` with the error and the exact console path (Security → Identity-Aware Proxy → enable for Cloud Run service `admin`). Keep the Terraform as written, so the next deploy adopts the console setting.
-- [ ] **Step 3: Commit** ("Serve the admin from its own IAP-protected Cloud Run service").
+- [x] **Step 3: Commit** ("Serve the admin from its own IAP-protected Cloud Run service").
 
 ### Task 6.4: Acceptance tests for the admin
 
 **Files:**
 - Create: `tests/acceptance/test_admin.py`
 
-- [ ] **Step 1: Write the tests.**
+- [x] **Step 1: Write the tests.**
   - `test_admin_requires_iap`: `fetch(os.environ["ADMIN_URL"] + "/admin/", follow_redirects=False)` returns 302 with `Location` containing `accounts.google.com`, or 401/403. Either way the body doesn't contain "Django administration".
   - `test_admin_url_set`: fails with a clear message if `ADMIN_URL` is missing.
-- [ ] **Step 2: Write the verifier's check in the PR.** `gcloud run services describe admin --region europe-west2 --project $GCP_STAGING_PROJECT --format=json` shows IAP enabled, and `gcloud run services get-iam-policy admin` has no `allUsers`.
-- [ ] **Step 3: Commit** ("Check on staging that only IAP reaches the admin") and push. Comment on #9 with the admin URL, so Eddie can do the final login check.
+- [x] **Step 2: Write the verifier's check in the PR.** `gcloud run services describe admin --region europe-west2 --project $GCP_STAGING_PROJECT --format=json` shows IAP enabled, and `gcloud run services get-iam-policy admin` has no `allUsers`.
+- [x] **Step 3: Commit** ("Check on staging that only IAP reaches the admin") and push. Comment on #9 with the admin URL, so Eddie can do the final login check.
 
 ---
 

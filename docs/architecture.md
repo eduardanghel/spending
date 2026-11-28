@@ -230,7 +230,8 @@ gets a 403, even if IAP let it through. There is no password login.
   (why, alternatives, maintenance status) and goes in `uv.lock`. Google client libraries
   are imported only by adapters (`connections/secrets.py`, `spending/iap.py` and similar),
   never by `domain/`.
-- HTTP clients are `httpx` with explicit timeouts. No `requests`.
+- HTTP clients are `httpx` with explicit timeouts. No `requests`. Glue in `spending/` may use stdlib `urllib` for a single fixed URL
+  (see `decisions.md`).
 
 ## 13. Infrastructure
 
