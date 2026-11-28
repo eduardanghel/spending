@@ -66,6 +66,7 @@ INSTALLED_APPS = [
     "ledger",
     "insights",
     "notify",
+    "ops",
 ]
 
 MIDDLEWARE = [
@@ -106,6 +107,9 @@ DATABASES = {
 }
 DATABASES["default"].setdefault("OPTIONS", {})["connect_timeout"] = 5
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# IAM role the API connects as. Empty locally; set on the migrate job.
+DB_APP_ROLE = os.environ.get("DB_APP_ROLE", "")
 
 LANGUAGE_CODE = "en-gb"
 TIME_ZONE = "Europe/London"

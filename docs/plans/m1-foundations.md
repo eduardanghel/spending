@@ -460,13 +460,13 @@ This lands in chunk 3, before the database exists, because today the public `api
     - `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO r`, and the same for sequences.
   - `deploy_migrate` runs `call_command("migrate", interactive=False)`, then `call_command("grant_db_access")`.
 
-- [ ] **Step 1: Write the failing tests.** A fixture creates role `m1_test_app_role` (NOLOGIN) and, on teardown, runs `DROP OWNED BY` and `DROP ROLE`.
+- [x] **Step 1: Write the failing tests.** A fixture creates role `m1_test_app_role` (NOLOGIN) and, on teardown, runs `DROP OWNED BY` and `DROP ROLE`.
   - `test_grants_dml_but_not_ddl`: `has_table_privilege(role, 'ledger_transaction', 'INSERT')` is true, `has_table_privilege(role, 'ledger_transaction', 'TRUNCATE')` is false, and `has_schema_privilege(role, 'public', 'CREATE')` is false.
   - `test_grant_is_idempotent` (runs twice).
   - `test_noop_without_role`.
   - `test_role_name_is_quoted`: a role named `jobs-runtime@p.iam` works. Create it with a quoted identifier.
-- [ ] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_grants.py -q && uv run lint-imports`. Expected: PASS, and 4 contracts kept.
-- [ ] **Step 3: Commit** ("Grant the API role DML only, after every migration").
+- [x] **Step 2: Run them, implement, and run them again.** Run `uv run pytest tests/test_grants.py -q && uv run lint-imports`. Expected: PASS, and 4 contracts kept.
+- [x] **Step 3: Commit** ("Grant the API role DML only, after every migration").
 
 ### Task 3.4: Network, Cloud SQL and IAM users in Terraform
 
