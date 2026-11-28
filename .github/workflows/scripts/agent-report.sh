@@ -109,6 +109,35 @@ _Reviewed $SHA · ${run}_
 
 $summary" >/dev/null ;;
 
+  arbitrate:merge|arbitrate:fix)
+    clear_tries pr
+    state=success; [ "$status" = merge ] || state=failure
+    gh api "repos/$R/statuses/$SHA" -f state="$state" -f context=agent-arbiter \
+      -f description="Arbiter: $status" -f target_url="$RUN_URL" >/dev/null
+    gh pr comment "$NUMBER" -R "$R" --body "<!-- agent-arbiter -->
+### Arbiter: $([ "$status" = merge ] && echo "merge, with the open findings parked" || echo "one final fix round")
+_Ruled on $SHA · ${run}_
+
+$summary" >/dev/null
+    # Parked findings worth doing later become issues in the same milestone.
+    issue=""; [[ "$BRANCH" =~ ^claude/issue-([0-9]+)$ ]] && issue="${BASH_REMATCH[1]}"
+    ms=""; [ -n "$issue" ] && ms=$(gh issue view "$issue" -R "$R" --json milestone --jq '.milestone.title // empty')
+    gh label create follow-up -R "$R" --color C5DEF5 --description "Parked by the arbiter; worth doing later" --force >/dev/null
+    jq -c '.followups // [] | .[]' <<<"$json" | while read -r f; do
+      gh issue create -R "$R" --title "$(jq -r .title <<<"$f")" --label follow-up --label ready --label kind:chunk \
+        ${ms:+--milestone "$ms"} --body "$(jq -r .body <<<"$f")
+
+_Parked from #$NUMBER by the arbiter ($run)._" >/dev/null
+    done
+    if [ "$status" = merge ]; then
+      # The arbiter's ruling stands in for the review on this commit.
+      gh api "repos/$R/statuses/$SHA" -f state=success -f context=agent-review \
+        -f description="Approved by the arbiter with parked findings" -f target_url="$RUN_URL" >/dev/null
+    fi ;;
+
+  arbitrate:needs_approval)
+    ask_owner "$NUMBER" "Needs your call on a disputed review" "$question" ;;
+
   fix:done)
     gh pr comment "$NUMBER" -R "$R" --body "**Fix round** · $run
 

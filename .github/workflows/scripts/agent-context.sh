@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prepare the brief for one agent run. Writes .agent/* and GITHUB_OUTPUT keys:
 #   branch, checkout, sha, milestone, mslug, model, max_turns
-# Env: MODE (plan|build|review|fix|verify), NUMBER, GITHUB_REPOSITORY, GH_TOKEN
+# Env: MODE (plan|build|review|fix|arbitrate|verify), NUMBER, GITHUB_REPOSITORY, GH_TOKEN
+# Runs from a main checkout with full history (all branches fetched).
 set -euo pipefail
 R="$GITHUB_REPOSITORY"
 mkdir -p .agent
@@ -28,7 +29,7 @@ case "$MODE" in
       out model claude-opus-5-5; out max_turns 600
     fi
     ;;
-  review|fix)
+  review|fix|arbitrate)
     gh pr view "$NUMBER" -R "$R" --json number,title,body,headRefName,headRefOid,labels,comments,reviews,commits > .agent/pr.json
     branch=$(jq -r .headRefName .agent/pr.json); sha=$(jq -r .headRefOid .agent/pr.json)
     out branch "$branch"; out checkout "$branch"; out sha "$sha"
@@ -39,17 +40,39 @@ case "$MODE" in
       echo '{}' > .agent/issue.json
     fi
     jq -s '{pr: .[0], issue: .[1]}' .agent/pr.json .agent/issue.json > .agent/task.json
+    comments=$(gh api "repos/$R/issues/$NUMBER/comments" --paginate --jq '[.[] | {created_at, body}]' | jq -s 'add // []')
     if [ "$MODE" = review ]; then
       gh pr diff "$NUMBER" -R "$R" > .agent/review.diff
+      prior=$(jq '[.[] | select(.body | startswith("<!-- agent-review -->"))] | last // empty' <<<"$comments")
+      if [ -n "$prior" ]; then   # scoped re-review: previous findings + only what changed since
+        jq -r .body <<<"$prior" > .agent/prior-review.md
+        since=$(jq -r .created_at <<<"$prior")
+        jq -r --arg t "$since" '.[] | select(.created_at > $t and ((.body | startswith("**Fix round**")) or (.body | startswith("<!-- agent-arbiter -->")))) | .body + "\n"' \
+          <<<"$comments" > .agent/fix-report.md
+        prev_sha=$(grep -oE '_Reviewed [0-9a-f]{40}' .agent/prior-review.md | grep -oE '[0-9a-f]{40}' | head -1 || true)
+        if [ -n "$prev_sha" ] && git cat-file -e "$prev_sha" 2>/dev/null; then
+          git diff "$prev_sha" "$sha" > .agent/fix.diff
+        else
+          cp .agent/review.diff .agent/fix.diff
+        fi
+      fi
       out model claude-opus-5-5; out max_turns 150
+    elif [ "$MODE" = arbitrate ]; then
+      gh pr diff "$NUMBER" -R "$R" > .agent/review.diff
+      jq -r '.[] | select((.body | startswith("<!-- agent-review -->")) or (.body | startswith("**Fix round**")) or (.body | startswith("<!-- agent-arbiter -->"))) | "---\n_\(.created_at)_\n\n\(.body)\n"' \
+        <<<"$comments" > .agent/history.md
+      out model claude-opus-5-5; out max_turns 100
     else
       { echo "# Why this PR is blocked (head $sha)"; echo; } > .agent/failures.md
       for id in $(gh run list -R "$R" --commit "$sha" --status failure --json databaseId --jq '.[].databaseId'); do
         { echo "## Failed CI run $id"; echo '```'; gh run view "$id" -R "$R" --log-failed | tail -n 300; echo '```'; echo; } >> .agent/failures.md
       done
-      review=$(gh api "repos/$R/issues/$NUMBER/comments" --paginate \
-        --jq '[.[] | select(.body | startswith("<!-- agent-review -->"))] | last | .body // empty')
+      review=$(jq -r '[.[] | select(.body | startswith("<!-- agent-review -->"))] | last | .body // empty' <<<"$comments")
       if [ -n "$review" ]; then { echo "## Latest independent review"; echo; echo "$review"; } >> .agent/failures.md; fi
+      arbiter=$(jq -r '[.[] | select(.body | startswith("<!-- agent-arbiter -->"))] | last | .body // empty' <<<"$comments")
+      if [ -n "$arbiter" ]; then
+        { echo; echo "## Arbiter's ruling (this is the final round: fix exactly the 'fix now' items)"; echo; echo "$arbiter"; } >> .agent/failures.md
+      fi
       out model claude-opus-5-5; out max_turns 400
     fi
     ;;

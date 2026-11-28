@@ -4,9 +4,10 @@
 # thing at a time: one agent run, one deploy, one open agent PR.
 #
 #   1. Something running (agent run or staging deploy)        -> wait
-#   2. Agent PR: CI red -> fix | CI green, unreviewed -> review
+#   2. Agent PR: CI red -> fix | CI green, unreviewed -> review (scoped on re-review)
 #                review rejected -> fix | approved -> merge + deploy staging
-#      (3 fix rounds, then Eddie is asked)
+#      After 3 fix rounds: an arbiter parks open findings (merge) or orders one
+#      final fix. Eddie is asked only if that fails, or if CI won't go green.
 #   3. Merged plan PR not yet applied                           -> create/rewrite issues
 #   4. Last staging deploy failed                               -> file a bug
 #   5. Issue merged + deployed, awaiting verification           -> verify
@@ -16,7 +17,8 @@
 # Labels: ready, in-progress, verifying, agent-pr, kind:plan, kind:chunk, bug,
 #         deploy-failure, needs-human, human-task, hold, draft, release, cooldown,
 #         fix-N (rounds on a PR), attempt-N (runs on an issue),
-#         try-N (review/verify runs that ended without a result).
+#         try-N (review/verify runs that ended without a result),
+#         arbitrated, final-fix, follow-up.
 set -euo pipefail
 
 R="${GITHUB_REPOSITORY:?}"
@@ -58,6 +60,11 @@ dispatch_capped() {  # $1 = mode, $2 = number, $3 = pr|issue
   ensure_label "try-$((tries + 1))"
   act gh "$3" edit "$2" -R "$R" --add-label "try-$((tries + 1))"
   dispatch "$1" "$2"
+}
+
+ask_pr() {  # $1 = PR, $2 = why Eddie is needed
+  act gh pr edit "$1" -R "$R" --add-label needs-human
+  act gh pr comment "$1" -R "$R" --body "@$OWNER $2 Reply here with how to proceed, and your reply re-queues it."
 }
 
 active_runs() {
@@ -128,9 +135,26 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
       ensure_label "fix-$((n + 1))" BFD4F2
       act gh pr edit "$pr" -R "$R" --add-label "fix-$((n + 1))"
       dispatch fix "$pr"
+    elif [ "$blocked_reason" = "CI failed" ]; then
+      ask_pr "$pr" "CI is still failing after $MAX_FIX fix rounds. A failing build can't be parked, so it needs your judgement."
     else
-      act gh pr edit "$pr" -R "$R" --add-label needs-human
-      act gh pr comment "$pr" -R "$R" --body "@$OWNER This PR is still blocked ($blocked_reason) after $MAX_FIX fix rounds, so it needs your judgement. The latest review and fix reports are above. Reply here with how to proceed, and your reply re-queues it."
+      # The review still objects after the cap: an arbiter rules instead of asking Eddie.
+      arbiter=$(gh api "repos/$R/commits/$sha/statuses" --jq '[.[] | select(.context == "agent-arbiter")][0].state // empty')
+      if [ "$arbiter" = failure ]; then
+        if has_label final-fix <<<"$info"; then
+          ask_pr "$pr" "The arbiter asked for one final fix, but no new commit came of it. Needs your judgement."
+        else
+          ensure_label final-fix B60205
+          act gh pr edit "$pr" -R "$R" --add-label final-fix
+          dispatch fix "$pr"
+        fi
+      elif has_label arbitrated <<<"$info"; then
+        ask_pr "$pr" "The review still finds blocking problems after the arbiter's final fix round. The arbiter's ruling and the latest review are above."
+      else
+        ensure_label arbitrated 5319E7
+        act gh pr edit "$pr" -R "$R" --add-label arbitrated
+        dispatch_capped arbitrate "$pr" pr
+      fi
     fi
     exit 0
   fi

@@ -6,6 +6,7 @@ run-name: "Agent ${{ inputs.mode || 'mention' }} #${{ inputs.number || github.ev
 #   build  (issue): implement one plan chunk or bug, as a PR
 #   review (PR):    independent review; sets the `agent-review` commit status
 #   fix    (PR):    address failing CI and/or review findings on the PR branch
+#   arbitrate (PR): after 3 fix rounds, rule on open findings: park them, or one final fix
 #   verify (issue): check acceptance criteria on staging after deploy
 # Prompts live in .github/workflows/prompts/ (agents can't edit them).
 on:
@@ -13,7 +14,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [plan, build, review, fix, verify]
+        options: [plan, build, review, fix, arbitrate, verify]
         required: true
       number:
         description: Issue number (plan/build/verify) or PR number (review/fix)
@@ -138,7 +139,7 @@ jobs:
             --model ${{ steps.ctx.outputs.model }}
             --max-turns ${{ steps.ctx.outputs.max_turns }}
             --allowedTools "Bash,Read,Edit,Write,MultiEdit,Glob,Grep,WebFetch,WebSearch,TodoWrite,Task,Agent,Skill"
-            --json-schema '{"type":"object","required":["status","summary"],"properties":{"status":{"enum":["done","blocked","needs_approval","approve","changes","pass","fail"]},"title":{"type":"string","description":"PR title (plan/build): imperative, under 70 chars, human-sounding"},"summary":{"type":"string","description":"Markdown for a human reader: PR description, review, fix report or verification report, as the mode asks"},"why":{"type":"string","description":"plan/build: 2-3 sentences on why this PR exists, used as the merge commit body"},"question":{"type":"string","description":"needs_approval/blocked: a self-contained question or request for Eddie, with options and your recommendation"}}}'
+            --json-schema '{"type":"object","required":["status","summary"],"properties":{"status":{"enum":["done","blocked","needs_approval","approve","changes","pass","fail","merge","fix"]},"title":{"type":"string","description":"PR title (plan/build): imperative, under 70 chars, human-sounding"},"summary":{"type":"string","description":"Markdown for a human reader: PR description, review, fix report or verification report, as the mode asks"},"why":{"type":"string","description":"plan/build: 2-3 sentences on why this PR exists, used as the merge commit body"},"question":{"type":"string","description":"needs_approval/blocked: a self-contained question or request for Eddie, with options and your recommendation"},"followups":{"type":"array","description":"arbitrate: issues to file for parked findings","items":{"type":"object","required":["title","body"],"properties":{"title":{"type":"string"},"body":{"type":"string"}}}}}}'
 
       - name: Report
         if: always() && steps.ctx.outcome == 'success'
