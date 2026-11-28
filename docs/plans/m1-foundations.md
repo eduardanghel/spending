@@ -354,16 +354,16 @@ Contracts:
 - Modify: `tests/acceptance/conftest.py`. Generalise `get` into `fetch(url_or_path, *, headers=None, follow_redirects=True) -> Response`, where `Response` is a frozen dataclass of `status`, `headers` and `body` (JSON or text). 4xx and 5xx are returned, not raised. Keep `get` as a thin wrapper so `test_deploy.py` keeps working.
 - Create: `tests/acceptance/test_logging.py`
 
-- [ ] **Step 1: Write the tests.**
+- [x] **Step 1: Write the tests.**
   - `test_deployed_logging_is_json`: after `django.setup()`, the root handler's formatter is a `JsonFormatter`, and a formatted record has `serviceContext.version == os.environ["APP_VERSION"]`.
   - `test_traced_request_is_served`: GET `/health` with `traceparent: 00-<random 32 hex>-<random 16 hex>-01` returns 200. Print `ACCEPTANCE_TRACE_ID=<id>`.
   - `test_error_event_is_logged`: `logging.getLogger("acceptance").exception(...)` inside an `except` block, with the message `acceptance-error-<APP_VERSION>`. Print the marker.
-- [ ] **Step 2: Run them locally.** Run `API_URL=http://127.0.0.1:8000 APP_VERSION=dev uv run --group acceptance pytest -c tests/acceptance/pytest.ini tests/acceptance` against `uv run python manage.py runserver`. Expected: PASS.
+- [x] **Step 2: Run them locally.** Run `API_URL=http://127.0.0.1:8000 APP_VERSION=dev uv run --group acceptance pytest -c tests/acceptance/pytest.ini tests/acceptance` against `uv run python manage.py runserver`. Expected: PASS.
 - [ ] **Step 3: Write the verifier's checks in the PR description.**
   - `gcloud logging read 'jsonPayload.message="request" AND trace="projects/$GCP_STAGING_PROJECT/traces/<id>"' --project $GCP_STAGING_PROJECT --freshness 1h` finds one entry.
   - `gcloud logging read 'jsonPayload.message:"acceptance-error-<version>" AND jsonPayload.stack_trace:*'` finds one.
   - `gcloud beta error-reporting events list --service=acceptance --project $GCP_STAGING_PROJECT` lists it.
-- [ ] **Step 4: Commit** ("Check structured logs and error events on staging") and push.
+- [x] **Step 4: Commit** ("Check structured logs and error events on staging") and push.
 
 ---
 
@@ -371,8 +371,8 @@ Contracts:
 
 ### Task 3.0: Confirm the proxy flags and Terraform schema
 
-- [ ] **Step 1: Check the proxy flags.** Run `docker run --rm gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.28.1 --help | grep -E -- '--(auto-iam-authn|private-ip|quitquitquit|health-check|http-address|http-port|admin-port)'`. Expected: all seven flags listed. Note the default admin port (expected 9091) and HTTP port (expected 9090). Use the newest 2.28.x tag that works. If a flag is missing, record a Ruling with the replacement.
-- [ ] **Step 2: Check the Terraform schema.** In `infra/app`, after `terraform init -backend=false`, run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"].resource_schemas["google_cloud_run_v2_job"].block.block_types.template.block.block_types.template.block.block_types.containers.block.attributes | has("depends_on")'`. Expected: `true`. If it's `false`, the job relies on `jobrun`'s TCP wait alone. Write that down in the PR.
+- [x] **Step 1: Check the proxy flags.** Run `docker run --rm gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.28.1 --help | grep -E -- '--(auto-iam-authn|private-ip|quitquitquit|health-check|http-address|http-port|admin-port)'`. Expected: all seven flags listed. Note the default admin port (expected 9091) and HTTP port (expected 9090). Use the newest 2.28.x tag that works. If a flag is missing, record a Ruling with the replacement.
+- [x] **Step 2: Check the Terraform schema.** In `infra/app`, after `terraform init -backend=false`, run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"].resource_schemas["google_cloud_run_v2_job"].block.block_types.template.block.block_types.template.block.block_types.containers.block.attributes | has("depends_on")'`. Expected: `true`. If it's `false`, the job relies on `jobrun`'s TCP wait alone. Write that down in the PR.
 - [ ] **Step 3: Check the database roles attribute.** Run `terraform providers schema -json | jq '.provider_schemas["registry.terraform.io/hashicorp/google"].resource_schemas["google_sql_user"].block.attributes | has("database_roles")'`. Expected: `true`. If it's `false`, return `blocked`. Granting `cloudsqlsuperuser` would then need a one-off human `gcloud sql users create … --database-roles` command, and the exact command goes in the question.
 
 ### Task 3.1: `/ready` and DB settings
