@@ -29,3 +29,10 @@ def test_refund_must_be_positive_and_original_negative() -> None:
     assert refund_link_errors(Leg(1, 0), Leg(1, -2000))
     assert refund_link_errors(Leg(1, 500), Leg(1, 2000))
     assert len(refund_link_errors(Leg(1, -500), Leg(1, 2000))) == 2
+
+
+def test_leg_uses_slots_so_unknown_attributes_are_refused() -> None:
+    # Architecture §12: domain dataclasses are frozen=True, slots=True.
+    leg = Leg(account_id=1, amount=-500)
+    assert not hasattr(leg, "__dict__")
+    assert Leg.__slots__ == ("account_id", "amount")
