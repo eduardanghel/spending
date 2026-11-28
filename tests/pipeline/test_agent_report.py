@@ -157,3 +157,37 @@ def test_fix_with_correction_section_marks_it_done(tmp_path: Path) -> None:
     assert "<!-- correction-done -->" in _body(comment)
     assert "eddie-done" not in _body(comment)
     assert any(c[:2] == ["pr", "edit"] and "correction" in c for c in calls)
+
+
+def _ask(calls: list[list[str]]) -> str:
+    comment = next(c for c in calls if c[:2] == ["issue", "comment"])
+    return _body(comment)
+
+
+def test_blocked_with_empty_question_sends_the_summary(tmp_path: Path) -> None:
+    # #20: the agent explained everything in `summary` and left `question` empty, so
+    # Eddie got a bare "Blocked on something only you can do".
+    result_file = _result_file(
+        tmp_path,
+        {"status": "blocked", "summary": "The staging key holds write scopes.", "question": ""},
+    )
+    result, calls = _run(
+        tmp_path, MODE="build", NUMBER="20", BRANCH="claude/issue-20", RESULT_FILE=result_file
+    )
+    assert result.returncode == 0, result.stderr
+    assert "The staging key holds write scopes." in _ask(calls)
+    assert ["issue", "edit", "20", "-R", "o/r", "--add-label", "needs-human"] in calls
+
+
+def test_blocked_with_a_question_sends_the_question(tmp_path: Path) -> None:
+    result_file = _result_file(
+        tmp_path,
+        {"status": "blocked", "summary": "Long report.", "question": "Can you add the key?"},
+    )
+    result, calls = _run(
+        tmp_path, MODE="build", NUMBER="20", BRANCH="claude/issue-20", RESULT_FILE=result_file
+    )
+    assert result.returncode == 0, result.stderr
+    body = _ask(calls)
+    assert "Can you add the key?" in body
+    assert "Long report." not in body

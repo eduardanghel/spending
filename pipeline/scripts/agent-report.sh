@@ -34,6 +34,12 @@ clear_waits() {  # verify "not yet" rounds on this issue
 }
 
 ask_owner() {  # $1 = issue/PR number, $2 = heading, $3 = text
+  # An agent can leave `question` empty and explain in `summary` instead. Never send Eddie
+  # a bare heading: fall back to the summary, then to a pointer at the run.
+  local text="$3"
+  [ -n "${text//[[:space:]]/}" ] || text="$summary"
+  [ -n "${text//[[:space:]]/}" ] || text="The agent gave no details. Its run log is linked above."
+  set -- "$1" "$2" "$text"
   gh issue edit "$1" -R "$R" --add-label needs-human >/dev/null
   gh issue comment "$1" -R "$R" --body "@$OWNER **$2** · $run
 
