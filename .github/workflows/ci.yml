@@ -1,21 +1,23 @@
 name: CI
 
+# Runs on every push, and on dispatch. Agent pushes can carry the workflow's own
+# token, which never triggers workflows, so the agent workflow dispatches CI on
+# its branch after each run. There's no pull_request trigger: PRs opened by the
+# workflow token would only create runs waiting for manual approval.
 on:
   push:
-    branches: [main, "claude/**"]
-  pull_request:
+    branches: ["**"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   python:
-    # Agent branches are covered by their push run; skip the duplicate PR run.
-    if: github.event_name == 'push' || !startsWith(github.head_ref, 'claude/')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -41,7 +43,6 @@ jobs:
         run: uv run python manage.py makemigrations --check --dry-run
 
   docker:
-    if: github.event_name == 'push' || !startsWith(github.head_ref, 'claude/')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -55,10 +56,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   terraform:
-    if: >-
-      vars.GCP_STAGING_PROJECT != '' &&
-      github.ref != 'refs/heads/main' &&
-      (github.event_name == 'push' || !startsWith(github.head_ref, 'claude/'))
+    if: vars.GCP_STAGING_PROJECT != '' && github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -107,7 +105,7 @@ jobs:
         if: always() && steps.plan.outcome != 'skipped'
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ github.head_ref || github.ref_name }}
+          BRANCH: ${{ github.ref_name }}
         run: |
           pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' -R "$GITHUB_REPOSITORY")
           body="<!-- tf-plan-${{ matrix.env }} -->

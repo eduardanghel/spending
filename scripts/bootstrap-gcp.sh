@@ -51,6 +51,19 @@ if ! gcloud secrets versions list django-secret-key --project "$PROJECT" --forma
     gcloud secrets versions add django-secret-key --project "$PROJECT" --data-file=-
 fi
 
+# One budget across both projects, with email alerts to the billing admins.
+if [ "$ENV" = prod ]; then
+  gcloud services enable billingbudgets.googleapis.com --project "$STAGING_PROJECT"
+  if ! gcloud billing budgets list --billing-account "$BILLING" --billing-project "$STAGING_PROJECT" \
+      --format 'value(displayName)' | grep -qx 'spending (staging + prod)'; then
+    gcloud billing budgets create --billing-account "$BILLING" --billing-project "$STAGING_PROJECT" \
+      --display-name "spending (staging + prod)" --budget-amount 40GBP \
+      --threshold-rule percent=0.5 --threshold-rule percent=0.9 --threshold-rule percent=1.0 \
+      --threshold-rule percent=1.0,basis=forecasted-spend \
+      --filter-projects "projects/$STAGING_PROJECT,projects/$PROJECT"
+  fi
+fi
+
 # Publish non-secret identifiers to GitHub for the workflows.
 K=$(echo "$ENV" | tr '[:lower:]' '[:upper:]')
 out() { terraform -chdir=infra/bootstrap output -raw "$1"; }
