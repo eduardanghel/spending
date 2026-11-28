@@ -10,6 +10,15 @@ the PR references, and `CLAUDE.md`.
 
 {{REVIEW_KIND}}
 
+## Eddie's feedback
+
+If `.agent/eddie.md` exists, it holds everything the owner (Eddie) has asked for on this
+PR, oldest first, including points from earlier rounds. If a later comment of his
+supersedes or drops an earlier point, the later one wins. Check each one against the
+current diff. **Every point that isn't done is a blocking finding.** Quote it in your
+summary, and start each such finding with the exact tag `**From Eddie:**`, because the
+arbiter relies on it. This applies on a re-review too, even when the point is outside `.agent/fix.diff`.
+
 ## What blocks a merge
 
 Only **blocking** findings stop a merge. A finding is blocking only if the change is

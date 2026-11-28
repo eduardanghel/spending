@@ -11,6 +11,7 @@
 #   2. Agent PR: conflicts with staging -> rebase (twice at most, then Eddie)
 #                CI red -> fix | CI green, unreviewed -> review (scoped on re-review)
 #                review rejected -> fix | approved -> merge + deploy staging
+#      A PR labelled eddie-new (he commented) gets a fix run first, outside the fix-N cap.
 #      After 3 fix rounds: an arbiter parks open findings (merge) or orders one
 #      final fix. Eddie is asked only if that fails, or if CI won't go green.
 #   3. Merged plan PR not yet applied                           -> create/rewrite issues
@@ -23,6 +24,7 @@
 #
 # Labels: ready, in-progress, verifying, agent-pr, kind:plan, kind:chunk, bug,
 #         deploy-failure, needs-human, human-task, hold, draft, release, cooldown,
+#         eddie (he has commented on the PR), eddie-new (not yet handed to a fix run),
 #         fix-N (rounds on a PR), rebase-N (conflict rebases on a PR), attempt-N (runs on an issue),
 #         try-N (review/verify runs that ended without a result),
 #         wait-N (verify runs that said "not checkable yet"; the time is in a comment),
@@ -154,6 +156,19 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
     ask_pr "$pr" "This PR still conflicts with staging after two rebase runs in a row. Their summaries are above. It needs a manual rebase, or closing so the issue can be redone."
     exit $AGAIN
   fi
+  # Eddie commented on the PR: do what he asked now, whatever CI or the review say. This
+  # isn't a numbered fix round, so it doesn't count towards the cap. The label is removed in
+  # the same pass, or the next pass would dispatch the same fix again.
+  if has_label eddie-new <<<"$info"; then
+    log "PR #$pr: Eddie commented; dispatching a fix for his feedback"
+    # Whatever the fix run does, this head needs a fresh review that reads his points. Without
+    # this, an approved head could merge if the fix run died without pushing.
+    act gh api "repos/$R/statuses/$sha" -f state=pending -f context=agent-review \
+      -f description="Eddie left feedback; re-review needed" --silent
+    dispatch fix "$pr"
+    act gh pr edit "$pr" -R "$R" --remove-label eddie-new
+    exit 0
+  fi
   ci=$(gh run list -R "$R" --workflow ci.yml --commit "$sha" --json status,conclusion,event,databaseId,startedAt \
         --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0] // empty')
   if [ -z "$ci" ]; then
@@ -221,6 +236,19 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
   # CI green + review approved.
   case "$(jq -r .mergeable <<<"$info")" in
     MERGEABLE)
+      # Feedback from Eddie that no review has read yet: it landed after the last review
+      # gathered his comments, before the owner job labelled it, or that job failed. Hand it
+      # to a fix round instead of merging. The labels' own events don't wake us. A comment in
+      # the same second as the review's stamp counts as unread: a spare fix round is cheap.
+      seen=$(gh api "repos/$R/issues/$pr/comments" --paginate --jq '.[].body | select(startswith("<!-- agent-review -->"))' |
+        sed -n 's/^<!-- eddie-gathered: \([^ ]*\) -->$/\1/p' | sort | tail -1)
+      linked=""; [[ "$(jq -r .headRefName <<<"$info")" =~ ^claude/issue-([0-9]+)$ ]] && linked="${BASH_REMATCH[1]}"
+      unread=$("$HERE/owner-feedback.sh" "$pr" "$linked" | jq --arg t "$seen" '[.[] | select(.at >= $t)] | length')
+      if [ "$unread" -gt 0 ]; then
+        log "PR #$pr: Eddie commented since the last review; not merging"
+        act gh pr edit "$pr" -R "$R" --add-label eddie --add-label eddie-new
+        exit $AGAIN
+      fi
       title=$(jq -r .title <<<"$info")
       why=$(jq -r .body <<<"$info" | sed -n 's/^<!-- why: \(.*\) -->$/\1/p' | head -1)
       act gh pr merge "$pr" -R "$R" --merge --delete-branch --match-head-commit "$sha" \

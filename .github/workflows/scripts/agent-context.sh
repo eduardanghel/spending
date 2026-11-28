@@ -5,6 +5,7 @@
 # Runs from a staging checkout with full history (all branches fetched).
 set -euo pipefail
 R="$GITHUB_REPOSITORY"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p .agent
 out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
 
@@ -44,6 +45,28 @@ case "$MODE" in
     fi
     jq -s '{pr: .[0], issue: .[1]}' .agent/pr.json .agent/issue.json > .agent/task.json
     comments=$(gh api "repos/$R/issues/$NUMBER/comments" --paginate --jq '[.[] | {created_at, body}]' | jq -s 'add // []')
+    if [ "$MODE" = review ] || [ "$MODE" = fix ] || [ "$MODE" = arbitrate ]; then
+      # Taken before reading anything, so a comment that lands mid-run is newer than it.
+      gathered_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      # A review stamps this time on its comment, so the orchestrator can tell, just before
+      # merging, whether anything from Eddie landed after this run read his feedback.
+      echo "$gathered_at" > .agent/eddie-gathered
+      "$HERE/owner-feedback.sh" "$NUMBER" "$issue" > .agent/eddie.json
+      # The marker carries the time its brief was gathered. A bare marker (older runs) falls
+      # back to when the comment was posted.
+      done_at=$(jq -r '[.[] | select(.body | test("<!-- eddie-done(: [^ ]+)? -->")) |
+          (.body | capture("<!-- eddie-done: (?<t>[^ ]+) -->").t // null) // .created_at] | max // ""' <<<"$comments")
+      # Quote each item. A line comment names its file and line.
+      eddie_md() {  # $1 = jq filter on each item (.at is its time, $t the cut-off)
+        jq -r --arg t "$done_at" '[.[] | select('"$1"')] | .[] |
+          "> " + (.body | gsub("\r?\n"; "\n> ")) + "\n>\n> [link](" + .url + ")" + (if .where != "" then " (" + .where + ")" else "" end) + "\n"' .agent/eddie.json
+      }
+      if [ "$MODE" != fix ] && [ "$(jq length .agent/eddie.json)" -gt 0 ]; then
+        { echo "# Eddie's feedback on this PR. Each point not yet done is a blocking finding."; echo
+          echo "## New since the last fix round"; echo; eddie_md '$t == "" or .at > $t'
+          echo "## Earlier rounds (check they're still done)"; echo; eddie_md '$t != "" and .at <= $t'; } > .agent/eddie.md
+      fi
+    fi
     if [ "$MODE" = review ]; then
       gh pr diff "$NUMBER" -R "$R" > .agent/review.diff
       prior=$(jq '[.[] | select(.body | startswith("<!-- agent-review -->"))] | last // empty' <<<"$comments")
@@ -91,7 +114,12 @@ case "$MODE" in
     elif [ "$MODE" = rebase ]; then
       out model claude-opus-5-5; out max_turns 150
     else
-      { echo "# Why this PR is blocked (head $sha)"; echo; } > .agent/failures.md
+      : > .agent/failures.md
+      if [ -n "$(eddie_md '$t == "" or .at > $t')" ]; then
+        { echo "## Eddie's feedback (do all of it; not up for dispute)"; echo; eddie_md '$t == "" or .at > $t'; } >> .agent/failures.md
+        echo "$gathered_at" > .agent/eddie-cutoff
+      fi
+      { echo "# Why this PR is blocked (head $sha)"; echo; } >> .agent/failures.md
       for id in $(gh run list -R "$R" --commit "$sha" --status failure --json databaseId --jq '.[].databaseId'); do
         { echo "## Failed CI run $id"; echo '```'; gh run view "$id" -R "$R" --log-failed | tail -n 300; echo '```'; echo; } >> .agent/failures.md
       done

@@ -15,6 +15,11 @@ For **each open blocking finding** in the latest review, rule on it:
   blocking. Write the Ruling (`decision - why - what it costs if wrong`), and add it to
   `followups` when it's worth doing later.
 
+**Findings that come from Eddie can't be parked or overruled.** They're the ones in the
+latest review that start with `**From Eddie:**`; `.agent/eddie.md` (if present) lists
+everything he has asked for. If one is still open, return `needs_approval` and say which
+point and why it isn't done.
+
 Also decide, at your discretion, which non-blocking follow-ups from the reviews deserve an
 issue. Most don't. File only ones that would matter to Eddie or to later milestones.
 
@@ -22,7 +27,7 @@ Return:
 - `merge` if nothing needs fixing now. The PR merges, and your Rulings are recorded on it.
 - `fix` if something must be fixed now. One final fix round runs on exactly your list.
   If the review still fails after it, Eddie is asked.
-- `needs_approval` only if the dispute falls in a CLAUDE.md approval category.
+- `needs_approval` if the dispute falls in a CLAUDE.md approval category, or a point from Eddie is still open.
 
 `summary` is markdown: one line per finding with your ruling and why, then anything for
 the fix agent. `followups` is a list of `{title, body}` issues to file in this milestone.
