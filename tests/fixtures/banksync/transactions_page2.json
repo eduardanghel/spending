@@ -1,0 +1,6 @@
+{"success": true,
+ "data": [
+  {"id": "txn_003", "date": "2026-11-27", "description": "EXAMPLE GROCER", "amount": -12.34, "creditAmount": 0, "debitAmount": 12.34, "currency": "GBP", "category": "Groceries", "type": "card", "pending": true, "accountId": "acc_001", "bankId": "bank_001"}
+ ],
+ "meta": {"count": 1, "cursor": null, "hasMore": false, "from": "2026-11-14", "to": "2026-11-28", "partial": false},
+ "modified": [], "removed": [], "links": {"next": null}}

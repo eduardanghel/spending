@@ -3,11 +3,13 @@
 import logging
 from collections import Counter
 from collections.abc import Callable, Iterator
+from datetime import date
 
 from django.utils import timezone
 
+from connections.connectors import registry
 from connections.connectors.base import Connector, ConnectorError
-from connections.connectors.registry import get_factory
+from connections.connectors.registry import ConnectionFailure, ConnectorFactory, RunPlan
 from connections.models import Connection
 from connections.services.ingest import ingest_connection
 from ledger.pipeline import StageContext, StageResult
@@ -19,16 +21,35 @@ INTERNAL_ERROR = "internal_error"
 
 
 class IngestStage:
-    """Ingest each connection in turn. One connection failing doesn't stop the others."""
+    """Ingest each connection in turn. One connection failing doesn't stop the others.
+
+    With no explicit `factory_for`, each connector type with a run setup (BankSync) is
+    prepared once first: that reads its key, builds its shared client and, when the run
+    doesn't name its connections, discovers them.
+    """
 
     name = "ingest"
 
     def __init__(self, factory_for: Callable[[Connection], Connector] | None = None) -> None:
         self._factory_for = factory_for
 
+    def _plans(self, ctx: StageContext, counts: Counter[str]) -> dict[str, RunPlan]:
+        if self._factory_for is not None:
+            return {}  # the caller chose the connectors: no keys, no discovery
+        plans: dict[str, RunPlan] = {}
+        for connector_type, setup in registry.run_setups().items():
+            try:
+                plan = setup(all_connections=not ctx.connection_ids)
+            except Exception:
+                logger.exception("%s run setup failed: %s", connector_type, INTERNAL_ERROR)
+                plan = RunPlan(error=INTERNAL_ERROR, counts={"setup_failed": 1})
+            counts.update(plan.counts)
+            plans[connector_type] = plan
+        return plans
+
     def _connections(
-        self, ctx: StageContext
-    ) -> Iterator[tuple[Connection, Callable[[Connection], Connector]]]:
+        self, ctx: StageContext, plans: dict[str, RunPlan], counts: Counter[str]
+    ) -> Iterator[tuple[Connection, ConnectorFactory | ConnectionFailure]]:
         qs = (
             Connection.objects.exclude(status=Connection.Status.REVOKED)
             .select_related("institution")
@@ -38,41 +59,77 @@ class IngestStage:
             qs = qs.filter(id__in=ctx.connection_ids)
         for connection in qs:
             if self._factory_for is not None:
-                factory = self._factory_for
-            else:
+                yield connection, self._factory_for
+                continue
+            plan = plans.get(connection.institution.connector_type)
+            if plan is None:
                 try:
-                    factory = get_factory(connection.institution.connector_type)
+                    factory = registry.get_factory(connection.institution.connector_type)
                 except KeyError:
                     continue  # no connector for this type yet: not a failure
-            yield connection, factory
+                yield connection, factory
+            elif plan.error is not None:
+                yield connection, ConnectionFailure(plan.error)
+            elif connection.id in plan.skipped:
+                key = plan.skipped[connection.id]
+                logger.warning("connection %s skipped: %s", connection.id, key)
+                counts[key] += 1
+            elif connection.id in plan.failures:
+                yield connection, plan.failures[connection.id]
+            elif plan.factory is not None:
+                yield connection, plan.factory
+            # else: the type is skipped this run (for example, not configured)
 
     def run(self, ctx: StageContext) -> StageResult:
         today = timezone.localdate()
         counts: Counter[str] = Counter()
-        for connection, factory in self._connections(ctx):
-            code: str | None = None
-            try:
-                connector = factory(connection)
-                outcome = ingest_connection(connection, connector, today=today, since=ctx.since)
-                counts.update(outcome.counts)
-                if outcome.error is not None:
-                    code = outcome.error.code
-                    logger.error("connection %s failed: %s", connection.id, code)
-            except ConnectorError as exc:  # raised while building the connector
-                code = exc.code
+        plans = self._plans(ctx, counts)
+        for connection, how in self._connections(ctx, plans, counts):
+            status: str | None = None
+            if isinstance(how, ConnectionFailure):
+                code: str | None = how.code
+                status = how.status
                 logger.error("connection %s failed: %s", connection.id, code)
-            except Exception:
-                # Isolation is the point: a bug or surprise in one connection's data must
-                # not stop the others. The trace is kept (messages redacted in JSON logs).
-                code = INTERNAL_ERROR
-                logger.exception("connection %s failed: %s", connection.id, code)
+            else:
+                code = self._ingest(connection, how, today=today, since=ctx.since, counts=counts)
             if code is None:
                 record_connection_ok(connection.id, timezone.now())
                 counts["connections_ok"] += 1
             else:
-                record_connection_failure(connection.id, code, today=today)
+                record_connection_failure(connection.id, code, today=today, status=status)
                 counts["connections_failed"] += 1
-        return StageResult(self.name, ok=counts["connections_failed"] == 0, counts=dict(counts))
+                counts[f"failed_{code}"] += 1  # codes are safe tokens: the run says why
+        setups_ok = all(plan.error is None for plan in plans.values())
+        ok = setups_ok and counts["connections_failed"] == 0
+        return StageResult(self.name, ok=ok, counts=dict(counts))
+
+    @staticmethod
+    def _ingest(
+        connection: Connection,
+        factory: ConnectorFactory,
+        *,
+        today: date,
+        since: date | None,
+        counts: Counter[str],
+    ) -> str | None:
+        """Ingest one connection. Returns its failure code, or None when it went fine."""
+        code: str | None = None
+        try:
+            connector = factory(connection)
+            outcome = ingest_connection(connection, connector, today=today, since=since)
+            counts.update(outcome.counts)
+            if outcome.error is not None:
+                code = outcome.error.code
+                logger.error("connection %s failed: %s", connection.id, code)
+        except ConnectorError as exc:  # raised while building the connector
+            code = exc.code
+            logger.error("connection %s failed: %s", connection.id, code)
+        except Exception:
+            # Isolation is the point: a bug or surprise in one connection's data must
+            # not stop the others. The trace is kept (messages redacted in JSON logs).
+            code = INTERNAL_ERROR
+            logger.exception("connection %s failed: %s", connection.id, code)
+        return code
 
 
 class PlaceholderStage:

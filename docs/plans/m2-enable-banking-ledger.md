@@ -482,7 +482,7 @@ def make_http_client() -> httpx.Client   # base_url, timeout Timeout(30, connect
   `success: true` gives `bad_response`. Error text never includes the body.
 - `_jsonable(value)`: recursively converts `Decimal` to `str`.
 
-- [ ] **Step 1: Write the failing tests** with `httpx.MockTransport` and a fake clock:
+- [x] **Step 1: Write the failing tests** with `httpx.MockTransport` and a fake clock:
   `test_only_allowed_get_paths` (every write path from R§1 raises before any request;
   the transport records zero requests), `test_requests_are_spaced`,
   `test_429_waits_retry_after_then_succeeds`, `test_429_three_times_is_rate_limited`,
@@ -490,10 +490,10 @@ def make_http_client() -> httpx.Client   # base_url, timeout Timeout(30, connect
   `test_amounts_parsed_as_decimal_then_stored_as_exact_strings`
   (`{"amount": 19.99}` becomes `"19.99"`, and `0.1` stays `"0.1"`),
   `test_error_message_has_no_body` (a 500 whose body contains `"CANARY"`: `str(err)` has no CANARY).
-- [ ] **Step 2: Run them to verify they fail** — `uv run pytest tests/connections/test_banksync_client.py -v`
-- [ ] **Step 3: Implement**, plus the settings, Terraform variable (with a `validation` of 1..30) and tfvars.
-- [ ] **Step 4: Run** the tests and `terraform fmt -recursive infra` — expect PASS.
-- [ ] **Step 5: Commit** — `Add a rate-limited, read-only BankSync client`
+- [x] **Step 2: Run them to verify they fail** — `uv run pytest tests/connections/test_banksync_client.py -v`
+- [x] **Step 3: Implement**, plus the settings, Terraform variable (with a `validation` of 1..30) and tfvars.
+- [x] **Step 4: Run** the tests and `terraform fmt -recursive infra` — expect PASS.
+- [x] **Step 5: Commit** — `Add a rate-limited, read-only BankSync client`
 
 ### Task 2.2: The BankSync connector
 
@@ -516,11 +516,11 @@ def make_http_client() -> httpx.Client   # base_url, timeout Timeout(30, connect
   BankSync always sends a transaction `id`, so the content-hash `occurrence` path is
   unused for BankSync (M1 follow-up on `occurrence` ordinals).
 
-- [ ] **Step 1: Write the failing tests** — `test_window_follows_cursor_into_one_envelope`, `test_restart_pagination_once_then_fails`, `test_content_hash_ignores_cache_headers`, `test_501_balance_is_none`, `test_account_type_mapping` (parametrised: `"Checking"`→current, `"credit card"`→card, `"CREDIT_CARD"`→card, `"Mortgage"`→loan, `"crypto"`→None).
-- [ ] **Step 2: Run them to verify they fail**
-- [ ] **Step 3: Implement**
-- [ ] **Step 4: Run** `uv run pytest tests/connections -v` — expect PASS.
-- [ ] **Step 5: Commit** — `Fetch BankSync accounts, transaction windows and balances`
+- [x] **Step 1: Write the failing tests** — `test_window_follows_cursor_into_one_envelope`, `test_restart_pagination_once_then_fails`, `test_content_hash_ignores_cache_headers`, `test_501_balance_is_none`, `test_account_type_mapping` (parametrised: `"Checking"`→current, `"credit card"`→card, `"CREDIT_CARD"`→card, `"Mortgage"`→loan, `"crypto"`→None).
+- [x] **Step 2: Run them to verify they fail**
+- [x] **Step 3: Implement**
+- [x] **Step 4: Run** `uv run pytest tests/connections -v` — expect PASS.
+- [x] **Step 5: Commit** — `Fetch BankSync accounts, transaction windows and balances`
 
 ### Task 2.3: Discovery and wiring into the sync
 
@@ -567,23 +567,23 @@ def discover(client: BankSyncClient, *, secret_ref: str) -> DiscoveryResult: ...
   connection. When `IngestStage` was built with an explicit `factory_for` (the
   acceptance scenario and tests), it reads no key and runs no discovery.
 
-- [ ] **Step 1: Write the failing tests** — `test_unknown_bank_gets_an_institution_and_is_synced` (a name the code has never seen; blank country), `test_same_name_different_institution_ids_get_two_institutions` (with the second name suffixed), `test_blank_id_institution_with_same_name_is_adopted`, `test_rediscovery_creates_nothing`, `test_missing_institution_id_falls_back_to_name`, `test_taken_name_without_institution_id_gets_bank_id_suffix`, `test_disconnected_bank_marks_error_with_code`, `test_missing_bank_is_revoked_then_restored`, `test_missing_key_skips_cleanly`, `test_explicit_connection_ids_skip_discovery`.
-- [ ] **Step 2: Run them to verify they fail**
-- [ ] **Step 3: Implement**
-- [ ] **Step 4: Run** `make check` — expect PASS.
-- [ ] **Step 5: Commit** — `Discover BankSync banks and sync them on schedule`
+- [x] **Step 1: Write the failing tests** — `test_unknown_bank_gets_an_institution_and_is_synced` (a name the code has never seen; blank country), `test_same_name_different_institution_ids_get_two_institutions` (with the second name suffixed), `test_blank_id_institution_with_same_name_is_adopted`, `test_rediscovery_creates_nothing`, `test_missing_institution_id_falls_back_to_name`, `test_taken_name_without_institution_id_gets_bank_id_suffix`, `test_disconnected_bank_marks_error_with_code`, `test_missing_bank_is_revoked_then_restored`, `test_missing_key_skips_cleanly`, `test_explicit_connection_ids_skip_discovery`.
+- [x] **Step 2: Run them to verify they fail**
+- [x] **Step 3: Implement**
+- [x] **Step 4: Run** `make check` — expect PASS.
+- [x] **Step 5: Commit** — `Discover BankSync banks and sync them on schedule`
 
 ### Task 2.4: Acceptance tests for chunk 2
 
 **Files:**
 - Create: `tests/acceptance/test_banksync_live.py`
 
-- [ ] **Step 1: Write the tests** (shapes and counts only, never merchants or amounts)
+- [x] **Step 1: Write the tests** (shapes and counts only, never merchants or amounts)
   - `test_staging_key_is_read_only`: `GET /v1/whoami` with the staging key: `authMethod == "apiKey"`, every scope ends with `:read`, and `planTier` is one of `standard`, `professional`, `business`, `enterprise`.
   - `test_live_sync_ingests`: `call_command("sync", "--trigger", "acceptance", "--lock-wait", "600")`; then at least one `Connection` with `institution__connector_type="banksync"` and status `active`, at least one active `Account` on it, `RawRecord`s of kinds `accounts`, `transactions` and `balances` for it, and every active account has `history_start` set. Failure messages say "link one low-traffic account in the staging BankSync workspace (issue M2-H1)" when there are no banks.
   - `test_ingest_counts_have_no_rate_limit`: the newest acceptance `JobRun`'s ingest entry has no `rate_limited` count.
-- [ ] **Step 2: Run** against staging-like settings locally where possible; otherwise note in the PR that they run on staging only.
-- [ ] **Step 3: Commit** — `Check the live BankSync sync on staging`
+- [x] **Step 2: Run** against staging-like settings locally where possible; otherwise note in the PR that they run on staging only.
+- [x] **Step 3: Commit** — `Check the live BankSync sync on staging`
 
 ---
 

@@ -18,3 +18,12 @@ variable "admin_members" {
     error_message = "Each admin member must start with \"user:\"."
   }
 }
+
+variable "banksync_requests_per_minute" {
+  type        = number
+  description = "How many BankSync requests a sync may make per minute. The limit is per workspace, so staging stays below prod."
+  validation {
+    condition     = var.banksync_requests_per_minute >= 1 && var.banksync_requests_per_minute <= 30
+    error_message = "banksync_requests_per_minute must be between 1 and 30."
+  }
+}

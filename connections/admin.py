@@ -5,9 +5,10 @@ from connections.models import Account, BalanceSnapshot, Connection, Institution
 
 @admin.register(Institution)
 class InstitutionAdmin(admin.ModelAdmin[Institution]):
-    list_display = ("name", "country", "connector_type")
-    list_filter = ("country", "connector_type")
-    search_fields = ("name",)
+    list_display = ("name", "country", "connector_type", "external_id", "is_investing")
+    list_filter = ("country", "connector_type", "is_investing")
+    search_fields = ("name", "external_id")
+    fields = ("name", "connector_type", "external_id", "country", "is_investing", "notes")
 
 
 @admin.register(Connection)
