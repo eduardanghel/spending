@@ -92,8 +92,9 @@ resource "google_cloud_run_v2_service_iam_member" "public" {
 
 # --- Jobs ----------------------------------------------------------------------
 # Each job runs its command through spending.jobrun, which waits for the proxy
-# and always stops it afterwards. The proxy has no startup probe here; jobrun's
-# TCP wait covers readiness.
+# and always stops it afterwards. jobrun's TCP wait covers readiness, so the app
+# container has no depends_on: Cloud Run rejects one that names a container
+# without a startup probe.
 
 resource "google_cloud_run_v2_job" "migrate" {
   name                = "migrate"
@@ -114,11 +115,10 @@ resource "google_cloud_run_v2_job" "migrate" {
         egress = "PRIVATE_RANGES_ONLY"
       }
       containers {
-        name       = "app"
-        image      = var.image
-        depends_on = [local.proxy_container.name]
-        command    = ["python", "-m", "spending.jobrun"]
-        args       = ["deploy_migrate"]
+        name    = "app"
+        image   = var.image
+        command = ["python", "-m", "spending.jobrun"]
+        args    = ["deploy_migrate"]
         dynamic "env" {
           for_each = local.job_env
           content {
@@ -185,11 +185,10 @@ resource "google_cloud_run_v2_job" "acceptance" {
         egress = "PRIVATE_RANGES_ONLY"
       }
       containers {
-        name       = "app"
-        image      = var.image
-        depends_on = [local.proxy_container.name]
-        command    = ["python", "-m", "spending.jobrun"]
-        args       = ["pytest", "-c", "tests/acceptance/pytest.ini", "tests/acceptance"]
+        name    = "app"
+        image   = var.image
+        command = ["python", "-m", "spending.jobrun"]
+        args    = ["pytest", "-c", "tests/acceptance/pytest.ini", "tests/acceptance"]
         env {
           name  = "API_URL"
           value = google_cloud_run_v2_service.api.uri
