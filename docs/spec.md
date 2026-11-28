@@ -51,7 +51,7 @@ All 20 decisions from the 27 Nov 2026 interview; each is a default to revisit, n
 
 ## Data sources
 
-Five connectors cover all 19 providers: one aggregator handles 10, two native APIs and SimpleFIN handle 5, and file imports plus manual entry handle the last 5.
+Five connectors cover all 19 providers: one aggregator (BankSync) handles 12, two native APIs handle Trading 212 and Schwab, and file imports plus manual entry handle the last 5.
 
 | Provider | Country | Type | Connector | Notes |
 | --- | --- | --- | --- | --- |
@@ -64,14 +64,14 @@ Five connectors cover all 19 providers: one aggregator handles 10, two native AP
 | CCF | FR | Current | BankSync |  |
 | BNP Paribas | FR | Current | BankSync |  |
 | BCR | RO | Current | BankSync |  |
-| CEC Bank | RO | Current | BankSync | Confirm in BankSync's bank catalogue |
+| CEC Bank | RO | Current | BankSync | Covered (Eddie, #2) |
 | Trading 212 | UK | Broker + card | T212 API + CSV | API covers Invest/ISA; card spend via CSV export |
 | Schwab | US | Broker | Schwab Trader API | OAuth; weekly re-login |
-| Amex US | US | Card | SimpleFIN Bridge | Confirm coverage before paying |
-| HSBC US | US | Current | SimpleFIN Bridge | Confirm coverage before paying |
+| Amex US | US | Card | BankSync | Covered (Eddie, #2) |
+| HSBC US | US | Current | BankSync | Covered (Eddie, #2) |
 | UBS | CH | Current + card | File: MT940 (current), CSV (card) | No individual access to bLink |
-| Swisscard | CH | Card | File: CSV/PDF |  |
-| Alpian | CH | Current | File: CSV/PDF |  |
+| Swisscard | CH | Card | File: CSV |  |
+| Alpian | CH | Current | File: PDF statement | No CSV export |
 | Robinhood | UK | Broker | File: statement | No public API |
 | Smart Pension | UK | Pension | Manual entry | Monthly balance, push reminder |
 
@@ -79,9 +79,9 @@ Five connectors cover all 19 providers: one aggregator handles 10, two native AP
 
 **Consent lifecycle.** Store each link's expiry. Push a renewal reminder 7 days before it expires; the renewal deep-links to the bank's redirect flow. Schwab's refresh token gets a reminder every 6 days.
 
-**Accounts to open:** a BankSync workspace on a plan with API access and room for 10 bank connections, with an API key scoped to `banks:read` and `institutions:read` only. Banks are linked in BankSync's own app, so our app never starts a bank connection. Also a Schwab developer app, a Trading 212 API key (read scopes only), SimpleFIN Bridge ($15/year).
+**Accounts to open:** a BankSync workspace on a plan with API access and room for 10 bank connections, with an API key scoped to `banks:read` and `institutions:read` only. Banks are linked in BankSync's own app, so our app never starts a bank connection. Also a Schwab developer app and a Trading 212 API key (read scopes only).
 
-Sources: [BankSync API reference](https://banksync.io/docs/api/reference) · [BankSync pricing](https://banksync.io/pricing) · [Trading 212 API](https://docs.trading212.com/api.md) · [Schwab Trader API](https://developer.schwab.com/products/trader-api--individual) · [SimpleFIN Bridge](https://bridge.simplefin.org) · [bLink](https://blink.six-group.com/en/get-started/guide-for-fintechs)
+Sources: [BankSync API reference](https://banksync.io/docs/api/reference) · [BankSync pricing](https://banksync.io/pricing) · [Trading 212 API](https://docs.trading212.com/api.md) · [Schwab Trader API](https://developer.schwab.com/products/trader-api--individual) · [bLink](https://blink.six-group.com/en/get-started/guide-for-fintechs)
 
 ## Domain logic
 
@@ -89,9 +89,9 @@ Transfer matching decides whether the totals are right: every pound that moves b
 
 Each sync runs the same pipeline, in order, and each stage can be re-run on its own:
 
-1. **Ingest:** store the raw payload, then upsert by `(account, provider_txn_id)`, or by a hash of date, amount and description when no ID exists. Pending transactions are replaced once they post.
-2. **Normalise:** signed amount in minor units, ISO currency, booking and value dates, cleaned merchant name, country (from the merchant data or the currency).
-3. **FX:** store `amount_gbp` using the ECB reference rate for the booking date (Frankfurter API, cached daily). If the bank reports a card FX rate, use it instead and keep the source.
+1. **Ingest:** fetch from the provider and store the raw payload, untouched. This is the only stage that calls a bank API.
+2. **Normalise:** from the stored payload, upsert by `(account, provider_txn_id)`, or by a hash of date, amount and description when no ID exists, and replace pending transactions once they post. Signed amount in minor units, ISO currency, booking and value dates, cleaned merchant name, country (from the merchant data, else the institution's country).
+3. **FX:** store `amount_gbp` using the ECB reference rate for the booking date, or the last ECB day before it (Frankfurter API, cached daily). If the bank reports a card FX rate, use it instead and keep the source. BankSync reports none: a foreign purchase on a GBP card arrives in GBP at the card's rate.
 4. **Transfer matching:** pair an outflow with an inflow on another own account where the amounts match within 2% after FX, within 5 days. Card repayments pair the current-account debit with the card credit. Matched pairs get `kind=transfer` and are excluded from spend. Unmatched candidates go to the review inbox.
 5. **Classify flow kind:** `spend`, `income`, `transfer`, `saving_investing` (into Trading 212, Schwab, the Treasury fund or savings), `refund`, `fee`, `interest`, `debt_repayment`.
 6. **Categorise:** apply merchant rules first, highest priority wins. Anything left goes to Claude on Vertex AI with merchant, amount, currency, country and MCC (no account identifiers). Results with confidence ≥ 0.8 are applied; lower ones go to the review inbox. Each confirmation creates or strengthens a rule.
@@ -214,7 +214,7 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 
 1. **Foundations:** repo, Django apps, models, Terraform for GCP, CI/CD, IAP-protected admin.
 2. **BankSync + core ledger:** 10 UK/EU providers, ingest, normalise, FX, transfer matching, 12-month backfill. *Exit: the month's spend total reconciles with statements to within £5.*
-3. **Remaining connectors:** SimpleFIN (Amex US, HSBC US), Schwab, Trading 212 API + card CSV, file importers for UBS (MT940 current account, CSV card), Swisscard, Alpian and Robinhood.
+3. **Remaining connectors:** Amex US and HSBC US through the BankSync connector, Schwab, Trading 212 API + card CSV, file importers for UBS (MT940 current account, CSV card), Swisscard CSV, Alpian PDF statements and Robinhood.
 4. **Insights:** categorisation with rules + Vertex AI + review inbox, refunds, subscriptions, trips, budgets, net worth, debt terms.
 5. **iOS app:** auth, five tabs, widget, share extension, push notifications; TestFlight.
 6. **Hardening:** consent-renewal flows, alert tuning, weekly `pg_dump` to a locked bucket, backup restore drill, cost check.
@@ -227,11 +227,10 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 | Cloud SQL Postgres, smallest shared-core instance (staging) | £8–12 |
 | Cloud Run service + jobs, Scheduler, Secret Manager, KMS, logging | £1–3 |
 | Claude on Vertex AI (only uncategorised merchants after rules) | £1–3 |
-| SimpleFIN Bridge ($15/year) | £1 |
 | Apple Developer Program ($99/year) | £6.50 |
 | BankSync Professional ($16/month, 15 connections; Standard allows only 5) | £13 |
 | Trading 212 and Schwab APIs | £0 |
-| **Total** | **£38–51** |
+| **Total** | **£37–50** |
 
 **Risks**
 
@@ -240,7 +239,6 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 | A bank isn't on BankSync, or BankSync changes its plans or API | Enable Banking or GoCardless Bank Account Data as a second aggregator behind the same connector interface; file import as last resort |
 | BankSync has no sandbox, so staging can't exercise a real bank link | Connector unit tests run on synthetic fixtures. Staging holds a read-only key that sees one low-traffic real account, so acceptance tests can call the live API |
 | BankSync may serve reads from a cache up to 6 hours old | Record `X-BankSync-Cache` and `Age` with each raw payload; sync cadence stays at 6 hours |
-| SimpleFIN lacks Amex US or HSBC US | Check before paying; fall back to CSV import |
 | Background-sync limits or re-auth friction | Push reminders before expiry; sync on app open counts as a user-present session |
 | Wrong transfer matching inflates spend | Matching tests on real fixtures; unmatched candidates go to the inbox, never silently counted |
 | Schwab weekly re-login lapses | Day-6 push reminder; Schwab is net worth only, so missed days don't affect spend |
@@ -248,9 +246,9 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 
 **Open questions**
 
-- [ ] Confirm all 10 UK/EU banks in BankSync's catalogue, especially CEC Bank, Amex UK and M&S
-- [ ] Confirm Amex US and HSBC US on SimpleFIN Bridge
-- [ ] Check which export formats Swisscard and Alpian offer (CSV or PDF only)
+- [x] Confirm all 10 UK/EU banks in BankSync's catalogue, especially CEC Bank, Amex UK and M&S (Eddie, #2: all covered)
+- [x] Confirm Amex US and HSBC US on SimpleFIN Bridge (Eddie, #2: both are on BankSync instead)
+- [x] Check which export formats Swisscard and Alpian offer (CSV or PDF only) (Eddie, #2: UBS and Swisscard CSV, Alpian PDF only)
 - [ ] Set the large-transaction threshold (default £250) and per-category budgets
 - [ ] Enter APR and promo end dates for each card and loan
 - [ ] Decide the category tree (start from a 12-category default?)
@@ -270,3 +268,6 @@ category need Eddie's sign-off first.
 | 2026-11-28 | The 10 UK/EU banks move from Enable Banking to BankSync. Accounts to open, security, milestone 2, running costs (+£13), risks and open questions are updated to match. | Eddie chose BankSync on issue #1 and has created an API key. BankSync is a paid service (Standard $6/month for 5 connections, Professional $16/month for 15), has no sandbox, returns amounts as JSON numbers, and supports read-only key scopes. | Issue #1; <https://banksync.io/docs/api/reference>; <https://banksync.io/pricing> |
 | 2026-11-28 | Staging may hold a read-only BankSync key that sees one low-traffic real account. The plan is BankSync Professional. | BankSync has no sandbox, and Eddie approved limited real data on staging so the connector can be tested against the live API. | Issue #1 |
 | 2026-11-28 | UBS imports MT940 for the current account and CSV for the UBS credit card, instead of camt.053. The share extension accepts MT940 instead of camt.053 XML. | UBS e-banking doesn't give Eddie camt.053, and he exported MT940 and a card CSV as samples. MT940 carries opening and closing balances, so imports can still be checked against the bank's balance. | Issue #6 |
+| 2026-11-28 | Amex US and HSBC US move from SimpleFIN Bridge to BankSync, and SimpleFIN leaves accounts to open, costs (−£1) and risks. Swisscard imports CSV and Alpian PDF statements only; UBS keeps the MT940 and card CSV formats from #6. The first three open questions are ticked. | Eddie answered on #2: BankSync covers every non-Swiss bank, UBS and Swisscard export CSV, Alpian only PDF. BankSync Professional's 15 connections fit 12 banks. | Issue #2 |
+| 2026-11-28 | Pipeline stage 1 (ingest) now only fetches and stores raw payloads; the upsert and pending replacement move to stage 2 (normalise). | A parser bug can then be fixed and re-run from stored payloads without calling the bank, which is what "each stage can be re-run on its own" needs. | `docs/specs/m2-enable-banking-ledger.md` sections 3 and 4.4 |
+| 2026-11-28 | Country falls back to the institution's country, not the currency. FX names the last ECB day before a non-publication day, and notes that BankSync reports no card FX rate. | EUR can't tell France from Romania. Frankfurter returns the previous business day for weekends. BankSync's schema has no original amount or card rate. | `docs/research/m2-enable-banking-ledger.md` sections 1 and 4 |

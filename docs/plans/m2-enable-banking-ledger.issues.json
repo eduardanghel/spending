@@ -1,0 +1,745 @@
+{
+  "milestone": "M2 Enable Banking + ledger",
+  "issues": [
+    {
+      "key": "M2-H1",
+      "title": "[Human] Link one low-traffic account in the staging BankSync workspace",
+      "human": true,
+      "depends_on": [],
+      "body": "**Why.** BankSync has no sandbox, so the staging connector tests read one real account (you approved this on #1). The staging key is already in `banksync-api-key`. This issue makes sure it can see exactly one bank. It unblocks the verification of M2-2 and every live check after it.\n\n**Steps** (about 10 minutes):\n\n- [ ] In the BankSync workspace that the **staging** key belongs to, link one bank with a low-traffic account you don't mind agents seeing. If that workspace also holds your other banks, tell us here instead, because the staging key would then see all of them.\n- [ ] Check the staging key's scopes in BankSync's Developer Settings: only `banks:read` and `institutions:read`. The M2-2 acceptance test also checks this through `/v1/whoami`.\n- [ ] Comment here with the bank's name as BankSync shows it (not the account number). If the name isn't one we recognise, the first staging sync logs it as unmatched, and you can attach it on the staging admin under Connections by choosing the institution and pasting the bank id shown in the log.\n\nNothing else is needed. The sync job picks the bank up on its next run."
+    },
+    {
+      "key": "M2-1",
+      "existing": 16,
+      "title": "Pipeline groundwork: log redaction, M2 schema, connector contract, isolated ingest, run lock",
+      "human": false,
+      "depends_on": [],
+      "body": "**Goal.** Get the sync pipeline ready for real bank data: exception messages can't leak transaction contents into logs, the schema has the M2 columns, banks are typed as BankSync, connectors share one contract, ingest isolates one bank's failure from the next, and two syncs can't run at once.\n\n**Plan:** [docs/plans/m2-enable-banking-ledger.md](https://github.com/eduardanghel/spending/blob/main/docs/plans/m2-enable-banking-ledger.md), chunk 1, tasks 1.1–1.6. **Spec:** [docs/specs/m2-enable-banking-ledger.md](https://github.com/eduardanghel/spending/blob/main/docs/specs/m2-enable-banking-ledger.md). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: an exception whose message holds a canary logs `<redacted>` in `stack_trace`, and a `SafeError` keeps its message. A Postgres constraint error on a row with a canary merchant is redacted.\n- [ ] CI: the migrations add `Connection.external_id`, `Account.history_start`, `RawRecord.normalised_at`, `Transaction.review_reason`, `Transaction.flow_kind_locked` and `JobRun` status `skipped`, and `makemigrations --check` is clean. The data migration moves the 12 BankSync institutions and reverses cleanly.\n- [ ] CI: `plan_windows` covers incremental, first backfill, resume and `--since`. An identical re-read on the same day stores no raw record, and A, B, A stores three.\n- [ ] CI: a failing connection doesn't stop the next one. It is marked `error` (or `expired` for `reauth_required`) and gets one `sync_issue` notification per code per day, and the stage returns `ok=False`.\n- [ ] CI: a second `sync` while the lock is held records `skipped` and exits 0. `spending.jobrun pytest` returns pytest's non-zero code when a test fails.\n- [ ] CI: `lint-imports` covers `connections.domain`, and the float scanner covers it too.\n- [ ] AT: `SYNC_STAGES` on staging is `ingest, normalise, balances, fx, transfers, flow_kind`, and a sync runs `ok` (`test_pipeline.py`).\n- [ ] AT: the 12 BankSync institutions have `connector_type=\"banksync\"` and none is `enable_banking`.\n- [ ] AT: holding the lock makes a second staging sync record `skipped`.\n- [ ] AT + V: the acceptance job logs an exception with a canary and prints the token reversed. The verifier finds the `<redacted>` entry with its `stack_trace` and no log entry containing the token.\n- [ ] V: staging start-up no longer logs gunicorn's `Control server error` at ERROR.\n\nAlso in this chunk: architecture §5 (stage isolation: ingest per connection, cross-account stages in one transaction each), §6 (connector protocol, parser location, discovery key) and §10 (redaction) are amended with decision records, `httpx` becomes a runtime dependency (Ruling in the PR), and `gha-creds-*.json` goes into `.gitignore`."
+    },
+    {
+      "key": "M2-2",
+      "existing": 20,
+      "title": "BankSync connector: read-only client, discovery and automatic 12-month backfill",
+      "human": false,
+      "depends_on": [
+        "M2-1"
+      ],
+      "body": "**Goal.** Read every BankSync-linked bank every 6 hours with a rate-limited client that can only send GETs to five paths. New banks are discovered and attached automatically, and each account backfills 12 months, or as far as its bank allows, resuming after any interruption.\n\n**Plan:** [docs/plans/m2-enable-banking-ledger.md](https://github.com/eduardanghel/spending/blob/main/docs/plans/m2-enable-banking-ledger.md), chunk 2, tasks 2.1–2.4. **Spec:** [docs/specs/m2-enable-banking-ledger.md](https://github.com/eduardanghel/spending/blob/main/docs/specs/m2-enable-banking-ledger.md). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: every request the client can make is a GET on `/v1/whoami`, `/v1/banks`, `.../accounts`, `.../transactions` or `.../balances`. Every write path is refused before any request is sent.\n- [ ] CI: requests are spaced by `BANKSYNC_REQUESTS_PER_MINUTE`. A 429 waits `Retry-After` and retries, and after three tries it becomes `rate_limited`. Every row of the error table in spec §4.3 is mapped, pagination is restarted once, and error messages never contain the response body.\n- [ ] CI: amounts are parsed as `Decimal` and stored as exact strings. A window's pages become one envelope whose `content_hash` ignores cache headers.\n- [ ] CI: discovery creates matched connections, counts unmatched banks, maps `connectionStatus`, revokes missing banks without deleting anything, and skips cleanly when the key has no value.\n- [ ] AT: `/v1/whoami` with the staging key reports `apiKey` auth, only `:read` scopes and an API-capable plan.\n- [ ] AT: a staging sync finds at least one active BankSync connection with accounts, stores `accounts`, `transactions` and `balances` raw records, and every active account has `history_start` set.\n- [ ] AT: the acceptance sync's ingest counts include no `rate_limited`.\n- [ ] V: the newest scheduled staging sync after the deploy is `ok`.\n\nThe build doesn't wait for M2-H1, but the live acceptance tests and the verification need its linked staging bank. If no bank is linked when this deploys, those tests fail with a message pointing at M2-H1. Terraform adds `banksync_requests_per_minute` (staging 8, prod 18)."
+    },
+    {
+      "key": "M2-3",
+      "existing": 17,
+      "title": "Normalise stage, balance snapshots and the synthetic month scenario",
+      "human": false,
+      "depends_on": [
+        "M2-2"
+      ],
+      "body": "**Goal.** Turn stored BankSync windows into transactions: the sign comes from the debit and credit fields and is checked against `amount`, amounts are exact minor units, pending rows are replaced or swept, merchant names are cleaned and a country is inferred. Balances become daily snapshots. This chunk also builds the synthetic month scenario that the later chunks extend.\n\n**Plan:** [docs/plans/m2-enable-banking-ledger.md](https://github.com/eduardanghel/spending/blob/main/docs/plans/m2-enable-banking-ledger.md), chunk 3, tasks 3.1–3.5. **Spec:** [docs/specs/m2-enable-banking-ledger.md](https://github.com/eduardanghel/spending/blob/main/docs/specs/m2-enable-banking-ledger.md). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: the parser accepts debit and credit rows, and rejects a sign disagreement (`amount_mismatch`), both sides set (`ambiguous_direction`), too many decimals (`bad_precision`) and a missing id. JPY and KWD exponents are exact.\n- [ ] CI: at least 30 synthetic descriptors clean as pinned, and the country rules (descriptor token, else institution) hold, including `PIZZA TO GO` staying GB.\n- [ ] CI: re-normalising is idempotent. A changed amount clears `amount_gbp` and its auto pair (a manual pair survives). A pending row is replaced through `pendingTransactionId` or swept when it vanishes, booked rows are never swept, and a re-run in fetch order ends in the latest state.\n- [ ] CI: card and loan balances are stored negative, the newest read of a day wins, and an unchanged balance still gets a daily snapshot.\n- [ ] CI: `tests/test_scenario_harness.py` runs both scenario rounds on the CI database and matches `expected.json`.\n- [ ] AT: on staging, the scenario's normalised rows (amount, currency, status, merchant, country) match `expected.json`, rows 15 and 16 leave exactly one booked NETFLIX row and no UBER row, and a re-run changes nothing.\n- [ ] AT: after a live sync, the newest JobRun has no `rejected_*` counts, the live account has transactions, and no pending row has a posted twin.\n- [ ] AT: each active live account has a `BalanceSnapshot` dated today or yesterday (London)."
+    },
+    {
+      "key": "M2-4",
+      "existing": 18,
+      "title": "FX stage: ECB rates via Frankfurter, exact GBP conversion",
+      "human": false,
+      "depends_on": [
+        "M2-3"
+      ],
+      "body": "**Goal.** Give every transaction and balance an exact `amount_gbp`. Rates are ECB reference rates fetched EUR-based from Frankfurter and derived in `Decimal`. A booking is converted only once the ECB has published for its day, so a converted amount never changes. `to_gbp` can no longer round silently.\n\n**Plan:** [docs/plans/m2-enable-banking-ledger.md](https://github.com/eduardanghel/spending/blob/main/docs/plans/m2-enable-banking-ledger.md), chunk 4, tasks 4.1–4.4. **Spec:** [docs/specs/m2-enable-banking-ledger.md](https://github.com/eduardanghel/spending/blob/main/docs/specs/m2-enable-banking-ledger.md). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: `to_gbp` multiplies under an `Inexact` trap, refuses GBP at a rate other than 1, and gives `-322` for `Money(-1500, \"RON\")` at `0.215`.\n- [ ] CI: EUR rates equal EURGBP. Cross rates are quantised to 10 places (EURGBP 0.83415, EURRON 5.3405 gives `0.1561932403`). Weekends use Friday, today waits for publication, and gaps over 7 days and unknown currencies stay unconverted.\n- [ ] CI: GBP rows convert without rates. A converted row never changes on re-run, only missing days are fetched, and a Frankfurter outage fails the stage but still converts GBP.\n- [ ] AT: after `daily`, staging has ECB rates for EUR, RON, USD and CHF on each of the last 5 business days the ECB published.\n- [ ] AT: the scenario's `amount_gbp`, `fx_rate` and `fx_source` match `expected.json`, including row 11 (`-322`) and row 9 (`49500`).\n- [ ] AT: every booked live row older than 4 days, in GBP or an ECB currency, has `amount_gbp`.\n\nArchitecture §4's `Money` comparison text is corrected to match the code (M1 follow-up)."
+    },
+    {
+      "key": "M2-5",
+      "existing": 19,
+      "title": "Transfer matching and flow-kind classification",
+      "human": false,
+      "depends_on": [
+        "M2-4"
+      ],
+      "body": "**Goal.** Make money moving between Eddie's own accounts cancel out. Transfers pair only when the match is unambiguous on both sides, everything else that looks like a transfer goes to review, and every booked row gets a flow kind. **This decides whether the totals are right.**\n\n**Plan:** [docs/plans/m2-enable-banking-ledger.md](https://github.com/eduardanghel/spending/blob/main/docs/plans/m2-enable-banking-ledger.md), chunk 5, tasks 5.1–5.5. **Spec:** [docs/specs/m2-enable-banking-ledger.md](https://github.com/eduardanghel/spending/blob/main/docs/specs/m2-enable-banking-ledger.md). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: same-currency pairs match to the penny, cross-currency pairs fall inside or outside the 2% band as pinned, and a 6-day gap gives no edge. An inflow booked before its outflow pairs. Rival inflows on two accounts are ambiguous, interchangeable legs pair by id, and the result doesn't depend on input order.\n- [ ] CI: the stage keeps manual pairs, removes auto pairs that are no longer valid, ignores pending, unconverted and inactive legs, and is idempotent. `TransferPair.clean()` and `RefundLink.clean()` give `ValidationError` for a dangling leg.\n- [ ] CI: the classifier covers every rule in spec §4.7, including `COSTA COFFEE` as spend, `INTEREST CHARGED` as interest, a card credit without a hint as a refund, and an unpaired `PAYMENT RECEIVED` as `debt_repayment` with `transfer_unmatched`. Locked rows are never changed, and `transfer_ambiguous` is never overwritten.\n- [ ] AT: in the scenario on staging, exactly the pairs for rows 8, 9 and 12 exist, all `auto`, and none for rows 13 or 14.\n- [ ] AT: every scenario row's flow kind and review reason match `expected.json`, and a second run changes nothing."
+    },
+    {
+      "key": "M2-6",
+      "existing": 21,
+      "title": "Spend totals and the admin reconciliation page",
+      "human": false,
+      "depends_on": [
+        "M2-5"
+      ],
+      "body": "**Goal.** Show the milestone's number. Spend, income and money moved are defined once in pure code, and an IAP-protected admin page reconciles every account over any date range, with balance drift, so Eddie can hold it against a statement. This replaces the draft `backfill` and `reconcile` commands: backfill is automatic (M2-2), and a page keeps account totals out of Cloud Logging.\n\n**Plan:** [docs/plans/m2-enable-banking-ledger.md](https://github.com/eduardanghel/spending/blob/main/docs/plans/m2-enable-banking-ledger.md), chunk 6, tasks 6.1–6.4. **Spec:** [docs/specs/m2-enable-banking-ledger.md](https://github.com/eduardanghel/spending/blob/main/docs/specs/m2-enable-banking-ledger.md). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: refunds reduce spend, negative interest is spend and positive interest is income, fees are spend, transfers never are, a NULL `amount_gbp` is counted rather than zeroed, pending rows are excluded, rows under review still count, and a total always equals the sum of its rows.\n- [ ] CI: `reconcile()` totals equal the sum of the accounts. Drift is 0 when balances agree, reported when they don't, and absent with no snapshots, and the query count is bounded.\n- [ ] CI: the admin page renders for a staff user, shows a form error for bad dates, formats JPY and GBP without float, and returns 404 on the `api` role.\n- [ ] AT: the scenario's totals on staging are spend 30,238 p and income 261,623 p. Drift is 0 on A, B, C and E and −500 on D, with nothing unconverted or pending.\n- [ ] AT: `reconcile()` over the previous calendar month of live staging data runs without error, and no booked row older than 4 days in GBP or an ECB currency is unconverted.\n- [ ] V: the scenario's canary token appears in no staging log entry.\n\n**Left for Eddie after the prod release** (M2-H2): the real statement check, at all 10 banks, that the spec's exit criterion needs."
+    },
+    {
+      "key": "M2-H2",
+      "title": "[Human] After the M2 prod release: check spend against real statements",
+      "human": true,
+      "depends_on": [
+        "M2-6"
+      ],
+      "body": "**Why.** M2's exit criterion is that the month's spend reconciles with statements to within £5. Staging only sees one low-traffic account, so only you can check this, on prod, against real statements. It closes the milestone.\n\n**Before the prod deploy**\n\n- [ ] Make a prod BankSync API key with only `banks:read` and `institutions:read`, in the workspace that holds your 10 UK/EU banks.\n- [ ] After the prod deploy has created the secret container, add the key: `gcloud secrets versions add banksync-api-key --project <prod project> --data-file=key.txt`, then delete `key.txt`.\n- [ ] Make sure all 10 banks are linked in BankSync.\n\n**After the first prod syncs** (the first one backfills for about 10 minutes; give it a day)\n\n- [ ] Open the prod admin, Ledger → Transactions → Reconciliation. Pick one recent statement per bank and set the date range to that statement's period.\n- [ ] For each account, compare *Spend* on the page with the statement's purchases minus refunds, plus fees and interest charged. Note any difference over £5.\n- [ ] Check that card repayments and transfers between your banks appear under *Moved* and not under *Spend*, and that *Drift* is 0 or explained.\n- [ ] Note each account's *History from* date. Anything later than 12 months ago is a gap that statement imports (M3) will fill.\n- [ ] Comment here with the differences (amounts and bank only, no merchants), then close. Any difference over £5 becomes a bug issue."
+    }
+  ],
+  "retire": [],
+  "trackers": [
+    {
+      "issue": 62,
+      "triage": [
+        {
+          "item": "M2 must use `dedupe_hash()` with `(account, dedupe_hash)` as the conflict target, and should add a run lock so two `sync` runs can't overlap. (from #56)",
+          "decision": "promoted",
+          "reason": "The run lock is task 1.5. Normalise upserts on `(account, dedupe_hash)` (task 3.3).",
+          "where": "M2-1"
+        },
+        {
+          "item": "**The two category checks lock each other** (`docs/plans/m1-foundations.md` task 1.5, step 3). A child must match its parent, and a saved parent can't change `is_spend` while a child still has the old value. So the plan's advice to \"change the children first, then the parent\" fails at the first child, and nobody can flip a branch's `is_spend` through `clean()` or the admin. This doesn't cause drift, so it's safe. But the builder should either drop that sentence or add a small service that flips a parent and its children in one transaction. (from #56)",
+          "decision": "dropped",
+          "reason": "Not M2 work: M2 doesn't touch categories. Deferred to M4 and recorded in the M2 spec §11."
+        },
+        {
+          "item": "**The `occurrence` ordinal assumes a re-fetch returns identical rows in the same order.** Fetch windows are whole days, which makes that likely. M2 importers should still check it per provider and say so in their fixtures. (from #56)",
+          "decision": "folded",
+          "reason": "BankSync always sends an id, so the content-hash path isn't used. The fixtures README says so (task 2.2). M3's file importers must check it.",
+          "where": "M2-2"
+        },
+        {
+          "item": "**The budget is tight.** The estimate is £25–38 a month against the £40 budget, so the 90% alert at £36 may fire routinely. Eddie may want to raise the budget or accept the alerts. (from #56)",
+          "decision": "dropped",
+          "reason": "A cost decision for Eddie, not an agent task. It's raised in the M2 plan PR summary and recorded in spec §11 for M6."
+        },
+        {
+          "item": "**Cloud SQL and Secret Manager prices are still estimates**, because neither pricing page could be read. Confirm them from billing data after the first month of chunk 3. (from #56)",
+          "decision": "dropped",
+          "reason": "Needs a month of billing data. Deferred to M6's cost check (spec §11)."
+        },
+        {
+          "item": "**A one-day destroy delay** (`version_destroy_ttl = \"86400s\"`) is a reasonable call. If the billing turns out to be negligible, consider a longer window. (from #56)",
+          "decision": "dropped",
+          "reason": "Not worth changing: one day is enough to recover a version, and the cost is negligible either way."
+        },
+        {
+          "item": "Admin action for `Category.set_branch_is_spend()`, so a branch can be reclassified from the admin. It should also take a row lock against a child being inserted at the same time. (from #65)",
+          "decision": "dropped",
+          "reason": "Not M2 work: M2 doesn't touch categories. Deferred to M4 and recorded in the M2 spec §11."
+        },
+        {
+          "item": "`test_schema.py`: scope the `pg_constraint` query to table plus name (join `pg_class`). (from #65)",
+          "decision": "dropped",
+          "reason": "Constraint names are unique across this schema, so the unscoped query can't give a false pass. Not worth a change on its own."
+        },
+        {
+          "item": "`to_gbp()`: compute inside a `localcontext()` with high precision and the `Inexact` trap. Today the default 28-digit context could round silently before the final `quantize`. That only happens at unrealistic sizes, but it breaks the \"round once\" promise. (from #65)",
+          "decision": "promoted",
+          "reason": "Task 4.1.",
+          "where": "M2-4"
+        },
+        {
+          "item": "`to_gbp()`: reject GBP money at a rate other than 1. The DB rejects it anyway, but only at write time. (from #65)",
+          "decision": "promoted",
+          "reason": "Task 4.1.",
+          "where": "M2-4"
+        },
+        {
+          "item": "import-linter: cover future `*/domain` packages, either with a wildcard source module or a note in the plan. Today only `ledger.domain` is named. (from #65)",
+          "decision": "promoted",
+          "reason": "Task 1.3 adds `connections.domain` and notes that every new domain package must be listed.",
+          "where": "M2-1"
+        },
+        {
+          "item": "`TransferPair.clean()` and `RefundLink.clean()` raise `RelatedObjectDoesNotExist` on a dangling FK id instead of a `ValidationError`. (from #65)",
+          "decision": "promoted",
+          "reason": "Task 5.2.",
+          "where": "M2-5"
+        },
+        {
+          "item": "M1-3: once the acceptance job gets `DATABASE_URL`, check that `test_schema.py` runs and passes on staging instead of skipping. (from #65)",
+          "decision": "dropped",
+          "reason": "Obsolete: the acceptance job has had `DATABASE_URL` since M1-3, and `db_connection` fails rather than skips on staging."
+        },
+        {
+          "item": "An untracked `gha-creds-*.json` sits in the CI checkout root. It was never committed. It might be worth adding the pattern to `.gitignore`. (from #65)",
+          "decision": "promoted",
+          "reason": "Task 1.5 adds `gha-creds-*.json` to `.gitignore`.",
+          "where": "M2-1"
+        },
+        {
+          "item": "Architecture §4 says comparing `Money` across currencies raises `CurrencyMismatch`, but the code returns False for `==` and raises `TypeError` for `<`. The doc and the code should be made to agree. (from #65)",
+          "decision": "promoted",
+          "reason": "Task 4.1 corrects architecture §4 to match the code.",
+          "where": "M2-4"
+        },
+        {
+          "item": "Architecture §3's import table should allow `models.py` to import its own app's `domain/` package. (from #65)",
+          "decision": "promoted",
+          "reason": "Task 1.3 amends architecture §3 and §6 in the same PR.",
+          "where": "M2-1"
+        },
+        {
+          "item": "`to_gbp()` should run in a `localcontext()` with the `Inexact` trap, so very wide rates or amounts can't be rounded silently before the `quantize`. (from #65)",
+          "decision": "promoted",
+          "reason": "Task 4.1.",
+          "where": "M2-4"
+        },
+        {
+          "item": "`to_gbp()` accepts GBP at a rate other than 1. The database only refuses that row when it's written. (from #65)",
+          "decision": "promoted",
+          "reason": "Task 4.1.",
+          "where": "M2-4"
+        },
+        {
+          "item": "`TransferPair.clean()` and `RefundLink.clean()` raise `RelatedObjectDoesNotExist` instead of `ValidationError` when a foreign key points at nothing. (from #65)",
+          "decision": "promoted",
+          "reason": "Task 5.2.",
+          "where": "M2-5"
+        },
+        {
+          "item": "`test_schema.py` should join `pg_class`, so each constraint is checked on its own table. (from #65)",
+          "decision": "dropped",
+          "reason": "Constraint names are unique across this schema, so the unscoped query can't give a false pass. Not worth a change on its own."
+        },
+        {
+          "item": "The import-linter Django contract should also cover future `*/domain` packages. (from #65)",
+          "decision": "promoted",
+          "reason": "Task 1.3 adds `connections.domain` and notes that every new domain package must be listed.",
+          "where": "M2-1"
+        },
+        {
+          "item": "Once M1-3 gives the acceptance job a database, confirm `test_schema.py` runs and passes on staging instead of skipping. (from #65)",
+          "decision": "dropped",
+          "reason": "Obsolete: the acceptance job has had `DATABASE_URL` since M1-3, and `db_connection` fails rather than skips on staging."
+        },
+        {
+          "item": "Add `gha-creds-*.json` to `.gitignore`. (from #65)",
+          "decision": "promoted",
+          "reason": "Task 1.5 adds `gha-creds-*.json` to `.gitignore`.",
+          "where": "M2-1"
+        },
+        {
+          "item": "Add an admin action for `Category.set_branch_is_spend()`, so a branch can be flipped from the admin. (from #65)",
+          "decision": "dropped",
+          "reason": "Not M2 work: M2 doesn't touch categories. Deferred to M4 and recorded in the M2 spec §11."
+        },
+        {
+          "item": "Two gunicorn error lines can still contain a raw URI: \"Error handling request %s %s\" (with the query) at ERROR, and \"Invalid HTTP request line\" at WARNING. Django normally catches view errors first and Google's front end filters bad request lines, so both are rare. A filter on `gunicorn.error` could strip the query. (from #69)",
+          "decision": "dropped",
+          "reason": "M2 adds no HTTP routes. Deferred to M5, which adds `/api/v1` (spec §11)."
+        },
+        {
+          "item": "Django's `django.request` logs \"Not Found: <path>\" and \"Internal Server Error: <path>\". These carry the path but never the query. That's harmless in M1, but it matters before M2 adds routes with merchant-like path segments. (from #69)",
+          "decision": "dropped",
+          "reason": "M2 adds no HTTP routes. Deferred to M5, which adds `/api/v1` (spec §11)."
+        },
+        {
+          "item": "Staging still has to confirm that Cloud Run keeps the client's `traceparent` trace id. If the verifier's trace query finds nothing, also send `X-Cloud-Trace-Context` with the same id. (from #69)",
+          "decision": "dropped",
+          "reason": "Not M2 work: no new request paths. Deferred to M5 (spec §11)."
+        },
+        {
+          "item": "Minor polish: non-dict `fields` are dropped silently, `stack_info` is ignored, and `gunicorn.conf.py` hard-codes `\"json\"`. The trace and error markers reach the job log only because `pytest.ini` has `-rA`, so keep that flag. (from #69)",
+          "decision": "dropped",
+          "reason": "Local convenience only. Not worth a change."
+        },
+        {
+          "item": "Some log lines can still carry a raw path or query, and they need filtering before M2 adds routes with merchant-like path segments. Gunicorn's \"Error handling request %s %s\" includes the query. Django's \"Not Found: <path>\" and \"Internal Server Error: <path>\" include the path. The PR already lists these. (from #69)",
+          "decision": "dropped",
+          "reason": "M2 adds no HTTP routes. Deferred to M5, which adds `/api/v1` (spec §11)."
+        },
+        {
+          "item": "If an exception ever escapes `get_response`, `TraceMiddleware` writes no request line for it. Django normally turns view errors into a response before they reach the middleware, so this is rare. (from #69)",
+          "decision": "dropped",
+          "reason": "Rare, and only on the API. Deferred to M5 (spec §11)."
+        },
+        {
+          "item": "`test_error_event_is_logged` checks the line by formatting the captured record a second time. It doesn't check the bytes actually written to stdout, so whether the line reached Cloud Logging is left to the verifier. (from #69)",
+          "decision": "dropped",
+          "reason": "The verifier checks the real log line on staging every time, and M2-1's canary check adds another."
+        },
+        {
+          "item": "Staging still has to confirm that Cloud Run keeps a client's `traceparent` trace id. If it doesn't, the acceptance test should also send `X-Cloud-Trace-Context` with the same id. The PR already lists this. (from #69)",
+          "decision": "dropped",
+          "reason": "Not M2 work: no new request paths. Deferred to M5 (spec §11)."
+        },
+        {
+          "item": "The body of commit ec295b0 is one paragraph on a single line about 170 characters long, while the other commits wrap at about 72. That is a small style inconsistency. (from #69)",
+          "decision": "dropped",
+          "reason": "Merged history is never rewritten, so there's nothing to do."
+        },
+        {
+          "item": "`gunicorn.conf.py` hard-codes `\"json\"`, so `LOG_FORMAT=text` has no effect under gunicorn locally. That only matters for local convenience. (from #69)",
+          "decision": "dropped",
+          "reason": "Local convenience only. Not worth a change."
+        },
+        {
+          "item": "If `fields` is not a dict, the formatter drops it without any warning. (from #69)",
+          "decision": "dropped",
+          "reason": "Local convenience only. Not worth a change."
+        },
+        {
+          "item": "From the verifier: on staging, gunicorn logs `Control server error: [Errno 13] Permission denied: '/home/app'` at ERROR on every start, because the container user's home directory isn't writable. It's noise in the ERROR logs and should get its own issue. (from #70)",
+          "decision": "promoted",
+          "reason": "Task 1.5.",
+          "where": "M2-1"
+        },
+        {
+          "item": "`tests/test_acceptance_output.py:26` passes the acceptance job's arguments by hand. Someone could change the job's args in `infra/app/main.tf:188` (or `-q` in `tests/acceptance/pytest.ini`) and not update this test. A comment in `main.tf` pointing at the test would help. (from #70)",
+          "decision": "dropped",
+          "reason": "Low value: the test fails loudly if the args drift in a way that matters."
+        },
+        {
+          "item": "`tests/test_acceptance_output.py` runs its subprocess with the dev environment, so pytest-django gets loaded. The acceptance image only installs the `acceptance` group, so this differs slightly from the deployed job. It's harmless today, but worth knowing if the two ever diverge. (from #70)",
+          "decision": "dropped",
+          "reason": "Harmless, as the note itself says."
+        },
+        {
+          "item": "The verifier saw gunicorn log `Control server error: [Errno 13] Permission denied: '/home/app'` at ERROR on every staging start. The PR already notes this. It's noise in the ERROR logs and should become its own issue. (from #70)",
+          "decision": "promoted",
+          "reason": "Task 1.5.",
+          "where": "M2-1"
+        },
+        {
+          "item": "The acceptance grant check covers fewer privileges than the unit test: it doesn't check REFERENCES, TRIGGER or sequences. (from #72)",
+          "decision": "dropped",
+          "reason": "Hardening, not M2. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "`grant_db_access` only adds privileges and never revokes stray manual grants. (from #72)",
+          "decision": "dropped",
+          "reason": "Hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "On staging teardown, the SQL users and the PSA connection use `deletion_policy = DELETE`, which can fail once `jobs-runtime` owns objects. `ABANDON` would avoid that. Also, a deleted instance's name stays reserved for about a week. (from #72)",
+          "decision": "dropped",
+          "reason": "Only matters on teardown. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "The `cloudsql.*` project roles could be limited to the instance with an IAM condition. (from #72)",
+          "decision": "dropped",
+          "reason": "Hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "No unit test ties the real `spending.urls.urlpatterns` to `settings.SERVICE_ROLE`. The staging acceptance test covers it. (from #72)",
+          "decision": "dropped",
+          "reason": "The staging acceptance test already covers it, and task 6.3 adds a role test for the new admin page."
+        },
+        {
+          "item": "An `IAP_AUDIENCE` of only whitespace passes the check. Chunk 6 should `.strip()` it. (from #72)",
+          "decision": "dropped",
+          "reason": "Deferred to M6's IAP hardening (spec §11)."
+        },
+        {
+          "item": "`jobrun` drops the message of a string `SystemExit`, and its `pytest` branch has no unit test. That branch is exercised in Docker and in the local acceptance run. (from #72)",
+          "decision": "promoted",
+          "reason": "Task 1.5 adds the missing `pytest` branch test. The string-`SystemExit` message stays dropped (it's only a message).",
+          "where": "M2-1"
+        },
+        {
+          "item": "`jobrun`'s `logger.exception` logs the full traceback at ERROR. Once M2 sync commands handle transactions, exception messages must not carry merchant or amount data. (from #72)",
+          "decision": "promoted",
+          "reason": "Task 1.1 redacts exception messages in JSON logs unless they're `SafeError`s.",
+          "where": "M2-1"
+        },
+        {
+          "item": "`tests/test_health.py` types `django_assert_num_queries` as `object` with a `type: ignore`. (from #72)",
+          "decision": "dropped",
+          "reason": "Cosmetic typing. Not worth a change."
+        },
+        {
+          "item": "Some commit trailers name Sonnet 5.5, the model that wrote those commits, rather than Opus 5.5. (from #72)",
+          "decision": "dropped",
+          "reason": "Merged history is never rewritten, so there's nothing to do."
+        },
+        {
+          "item": "`GRANT ... ON ALL TABLES` also gives the API role DML on `django_migrations`. Consider revoking that table explicitly. (from #72)",
+          "decision": "dropped",
+          "reason": "Hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "The acceptance grant check covers less than the unit test: it doesn't check REFERENCES, TRIGGER or sequence privileges. (from #72)",
+          "decision": "dropped",
+          "reason": "Hardening, not M2. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "`deletion_policy` on the SQL users and the PSA connection may make staging teardown fail once `jobs-runtime` owns objects. `ABANDON` would avoid that. (from #72)",
+          "decision": "dropped",
+          "reason": "Only matters on teardown. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "The `cloudsql.client` and `cloudsql.instanceUser` roles are granted for the whole project. They could be limited to this instance with an IAM condition. (from #72)",
+          "decision": "dropped",
+          "reason": "Hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "`check_iap_audience` accepts an `IAP_AUDIENCE` that is only whitespace. Strip it in chunk 6. (from #72)",
+          "decision": "dropped",
+          "reason": "Deferred to M6's IAP hardening (spec §11)."
+        },
+        {
+          "item": "`jobrun` drops the message of a string `SystemExit`, and its `pytest` branch has no unit test. (from #72)",
+          "decision": "promoted",
+          "reason": "Task 1.5 adds the missing `pytest` branch test. The string-`SystemExit` message stays dropped (it's only a message).",
+          "where": "M2-1"
+        },
+        {
+          "item": "`jobrun`'s `logger.exception` logs the full traceback at ERROR. Once M2's sync commands handle transactions, exception messages must not carry merchant or amount data. (from #72)",
+          "decision": "promoted",
+          "reason": "Task 1.1 redacts exception messages in JSON logs unless they're `SafeError`s.",
+          "where": "M2-1"
+        },
+        {
+          "item": "`tests/test_health.py` types `django_assert_num_queries` as `object` and needs a `type: ignore`. (from #72)",
+          "decision": "dropped",
+          "reason": "Cosmetic typing. Not worth a change."
+        },
+        {
+          "item": "No unit test ties the real `spending.urls.urlpatterns` to `settings.SERVICE_ROLE`. Only the staging acceptance test covers it. (from #72)",
+          "decision": "dropped",
+          "reason": "The staging acceptance test already covers it, and task 6.3 adds a role test for the new admin page."
+        },
+        {
+          "item": "Some commit trailers name Sonnet 5.5 rather than Opus 5.5. (from #72)",
+          "decision": "dropped",
+          "reason": "Merged history is never rewritten, so there's nothing to do."
+        },
+        {
+          "item": "Watch the first staging apply for slowness (risk K1), for whether `db-f1-micro` accepts PITR (risk K5), and for constant drift on the proxy container's computed `ports`. (from #72)",
+          "decision": "dropped",
+          "reason": "Obsolete: M1 has deployed to staging many times since."
+        },
+        {
+          "item": "The untracked `gha-creds-*.json` in the checkout comes from the auth action. It isn't committed, but a `.gitignore` entry for `gha-creds-*.json` would make it impossible to commit by accident. (from #74)",
+          "decision": "promoted",
+          "reason": "Task 1.5 adds `gha-creds-*.json` to `.gitignore`.",
+          "where": "M2-1"
+        },
+        {
+          "item": "The regex parser in `tests/test_infra_run.py` only handles a `name =` or `depends_on = [...]` written on a line of its own, and `_blocks` would raise `IndexError` on unbalanced braces. That's fine for today's file, but a parser like `python-hcl2` would be more robust if more checks of this kind get added. (from #74)",
+          "decision": "dropped",
+          "reason": "Not needed yet. Revisit if more Terraform checks are added."
+        },
+        {
+          "item": "The jobs now have no ordering between containers at all. If finer readiness is ever wanted, a probe on the proxy's `/startup` endpoint (port 9090, already exposed via `--health-check`) plus `depends_on` would give it. That would also keep the jobs' proxy layout in step with the API service. (from #74)",
+          "decision": "dropped",
+          "reason": "Not needed: jobs wait for the proxy in `spending.jobrun`."
+        },
+        {
+          "item": "Re-fetch the IAP certs once when a token's `kid` is unknown, serve the stale cache if gstatic is down, and check the shape of the certs payload. Today a key rotation can cause up to an hour of 403s. (from #75)",
+          "decision": "dropped",
+          "reason": "IAP hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "An allowlisted user with `is_active=False` loops between `admin/login/` and `/admin/`. They should get a 403. (from #75)",
+          "decision": "dropped",
+          "reason": "IAP hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "Remove the `startswith(\"https://\")` check in `fetch_certs`. It tests a constant, so it can never fail. (from #75)",
+          "decision": "dropped",
+          "reason": "Cosmetic. Deferred to M6's IAP clean-up (spec §11)."
+        },
+        {
+          "item": "Admin logout does nothing useful, because IAP signs you straight back in. Worth a note somewhere. (from #75)",
+          "decision": "dropped",
+          "reason": "Expected IAP behaviour. Not worth a change."
+        },
+        {
+          "item": "Two first requests at the same moment can race in `get_or_create` and one gets a 500. It's rare with one user on one instance. (from #75)",
+          "decision": "dropped",
+          "reason": "Rare with one user. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "Add a `validation` to `var.env` so a typo can't switch off the settings guard that needs `IAP_AUDIENCE`. (from #75)",
+          "decision": "dropped",
+          "reason": "Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "Tighten `tests/test_infra_run.py`: (from #75)",
+          "decision": "dropped",
+          "reason": "Test hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "match any `allUsers` binding on admin, not just bodies naming `service.admin`; (from #75)",
+          "decision": "dropped",
+          "reason": "Test hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "pin the invoker member, the `IAP_AUDIENCE` format and the accessor role; (from #75)",
+          "decision": "dropped",
+          "reason": "Test hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "use a regex for the `max_instance_count` check. (from #75)",
+          "decision": "dropped",
+          "reason": "Test hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "In `test_admin.py`, check the `Location` hostname exactly, and accept 303/307 redirects as well as 302. (from #75)",
+          "decision": "dropped",
+          "reason": "Test hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "Pre-existing, outside this PR: `SESSION_COOKIE_SECURE`/`CSRF_COOKIE_SECURE` aren't set, `ALLOWED_HOSTS=\"*\"`, and nobody has checked yet that the admin's static files render on Cloud Run. (from #75)",
+          "decision": "dropped",
+          "reason": "Admin hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "`spending/iap.py:389`: re-fetch the certs once when a token's `kid` is unknown, and serve the stale cache if gstatic is down. Today a key rotation can cause up to an hour of 403s. (from #75)",
+          "decision": "dropped",
+          "reason": "IAP hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "`spending/iap.py:396`: the `startswith(\"https://\")` check tests a constant, so it can never fail. Remove it. (from #75)",
+          "decision": "dropped",
+          "reason": "Cosmetic. Deferred to M6's IAP clean-up (spec §11)."
+        },
+        {
+          "item": "`spending/iap.py:463`: an allowlisted user with `is_active=False` gets logged in, then loops between `admin/login/` and `/admin/`. They should get a 403. (from #75)",
+          "decision": "dropped",
+          "reason": "IAP hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "`spending/iap.py:463`: two first requests at the same moment can race in `get_or_create`, and one gets a 500. This is rare with one user on one instance. (from #75)",
+          "decision": "dropped",
+          "reason": "Rare with one user. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "`tests/acceptance/test_admin.py:565`: accept 303/307 as well as 302, and check the `Location` hostname exactly instead of a substring. (from #75)",
+          "decision": "dropped",
+          "reason": "Test hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "`tests/test_infra_run.py`: pin the invoker member and the accessor role. Match any `allUsers` binding, not only bodies that name `service.admin`, and use a regex for `max_instance_count`. (from #75)",
+          "decision": "dropped",
+          "reason": "Test hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "Add a `validation` to `var.env`, so a typo can't switch off the settings guard that needs `IAP_AUDIENCE`. (from #75)",
+          "decision": "dropped",
+          "reason": "Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "Check on staging that the admin's static files render on Cloud Run. (from #75)",
+          "decision": "dropped",
+          "reason": "Task 6.3's admin page is the next admin change. If its static files don't render, the verifier sees it then."
+        },
+        {
+          "item": "Pre-existing, outside this PR: `ALLOWED_HOSTS=\"*\"`, and `SESSION_COOKIE_SECURE`/`CSRF_COOKIE_SECURE` aren't set. These matter more now that a session-backed admin exists. (from #75)",
+          "decision": "dropped",
+          "reason": "Admin hardening. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "Risk K2 is still open: the first IAP apply on this project, which has no organisation, may need a one-time console step. The verifier should watch the staging deploy for an IAP OAuth or brand error. (from #75)",
+          "decision": "dropped",
+          "reason": "Obsolete: the IAP OAuth client was set up by hand (#76, #81)."
+        },
+        {
+          "item": "On the first apply, KMS IAM can take a few seconds to propagate. If `CreateSecret` fails with FAILED_PRECONDITION on the staging deploy, a rerun fixes it and nothing is destroyed. If it happens, add a short `time_sleep` between the KMS binding and the secrets. (from #77)",
+          "decision": "dropped",
+          "reason": "Obsolete: staging has applied cleanly since."
+        },
+        {
+          "item": "The acceptance test reads the version list right after writing. Secret Manager listing should be consistent, but if it ever flakes, retry the read once. (from #77)",
+          "decision": "dropped",
+          "reason": "It hasn't flaked. Revisit only if it does."
+        },
+        {
+          "item": "Cosmetic: the IAM `for_each` key for the probe viewer role (`acceptance-probe-roles/secretmanager.viewer`) could be built the same way as the other keys. (from #77)",
+          "decision": "dropped",
+          "reason": "Cosmetic."
+        },
+        {
+          "item": "The untracked `gha-creds-*.json` workflow auth file in the checkout root isn't in `.gitignore`. Adding `gha-creds-*.json` there would stop a future `git add -A` from staging it. (from #77)",
+          "decision": "promoted",
+          "reason": "Task 1.5 adds `gha-creds-*.json` to `.gitignore`.",
+          "where": "M2-1"
+        },
+        {
+          "item": "The §7 `write -> str` change to `docs/architecture.md` landed in commit 2, but commit 1 already introduced `write -> str`. It would sit more naturally in commit 1. It's only a doc-placement nit, and commit 2's decision record covers it. (from #77)",
+          "decision": "dropped",
+          "reason": "Merged history is never rewritten, so there's nothing to do."
+        },
+        {
+          "item": "Ruling D means a lasting `PermissionDenied` on destroy shows up only as a WARNING on each write. Consider an Error Reporting alert, or a counter, if pruning keeps failing. (from #77)",
+          "decision": "dropped",
+          "reason": "Deferred to M6's alerting work (spec §11)."
+        },
+        {
+          "item": "`_REF_RE` has `^...$` anchors, which are redundant with `fullmatch`. This is cosmetic. (from #77)",
+          "decision": "dropped",
+          "reason": "Cosmetic."
+        },
+        {
+          "item": "The IAM `for_each` key for the probe viewer role is built differently from the others. The PR already notes this. (from #77)",
+          "decision": "dropped",
+          "reason": "Cosmetic."
+        },
+        {
+          "item": "The KMS IAM grant may take a while to propagate on the first apply, which could make `CreateSecret` fail once. Watch the first staging deploy, and add a `time_sleep` if it does. The PR already notes this. (from #77)",
+          "decision": "dropped",
+          "reason": "Obsolete: staging has applied cleanly since."
+        },
+        {
+          "item": "Add `gha-creds-*.json` to `.gitignore`. The PR already notes this. (from #77)",
+          "decision": "promoted",
+          "reason": "Task 1.5 adds `gha-creds-*.json` to `.gitignore`.",
+          "where": "M2-1"
+        },
+        {
+          "item": "**Exception text in ERROR tracebacks.** M2 stages should keep transaction contents out of their exception messages, or the logging setup should redact them. Either way it needs an issue before the first stage lands. (from #78)",
+          "decision": "promoted",
+          "reason": "Task 1.1 redacts exception messages in JSON logs unless they're `SafeError`s.",
+          "where": "M2-1"
+        },
+        {
+          "item": "**A deploy that crosses a scheduled tick.** The deploy applies Terraform before it runs `migrate`. If an apply finishes within about a minute of a sync tick, that one run can fail because `ops_jobrun` doesn't exist yet. The next tick works. (from #78)",
+          "decision": "folded",
+          "reason": "Known and self-healing. The run lock (task 1.5) prevents double runs, and spec §9 K8 records it.",
+          "where": "M2-1"
+        },
+        {
+          "item": "**Runs killed part-way.** A run killed by a timeout or OOM stays `running` with no `finished_at`. A \"last successful sync\" query should filter on `status=ok`, not just take the newest row. (from #78)",
+          "decision": "folded",
+          "reason": "Backfill progress survives a kill (`history_start`, task 1.4), and acceptance checks filter on `status=ok`.",
+          "where": "M2-2"
+        },
+        {
+          "item": "**Scheduled run status.** The 7-hour acceptance check could also assert that the newest scheduled run is `ok`. (from #78)",
+          "decision": "promoted",
+          "reason": "M2-2 has a V criterion that the newest scheduled sync is `ok`.",
+          "where": "M2-2"
+        },
+        {
+          "item": "**Housekeeping.** An untracked `gha-creds-*.json` from the CI auth step sits in the checkout root. It was not committed. (from #78)",
+          "decision": "promoted",
+          "reason": "Task 1.5 adds `gha-creds-*.json` to `.gitignore`.",
+          "where": "M2-1"
+        },
+        {
+          "item": "`ops/services.py:581`: the ERROR log with `exc_info` includes the exception message in the traceback. Before M2 adds stages, they need to keep transaction contents out of their exception messages, or logging needs to redact them. The PR already lists this; it needs an issue. (from #78)",
+          "decision": "promoted",
+          "reason": "Task 1.1 redacts exception messages in JSON logs unless they're `SafeError`s.",
+          "where": "M2-1"
+        },
+        {
+          "item": "`infra/app/run.tf:112-244`: the `sync` and `daily` blocks are near-identical, about 65 lines each. A `for_each` over a map of name, args and timeout would remove the duplication. (from #78)",
+          "decision": "dropped",
+          "reason": "A refactor with no behaviour change. Not worth the deploy risk in M2."
+        },
+        {
+          "item": "`ops/services.py:585`: `transaction.atomic()` around a single `save()` adds nothing. (from #78)",
+          "decision": "dropped",
+          "reason": "Cosmetic."
+        },
+        {
+          "item": "Commit `fcf8bc0`: the first body paragraph is one unwrapped line of about 170 characters. The hook passed it, so the hook may not check line width. (from #78)",
+          "decision": "dropped",
+          "reason": "Merged history is never rewritten, so there's nothing to do."
+        },
+        {
+          "item": "The plan says the manual-trigger note goes in \"the job's description\". It is an HCL comment instead, because the provider has no description field. The PR has a Ruling for this. The plan text could be updated to match. (from #78)",
+          "decision": "dropped",
+          "reason": "The PR's Ruling already records it."
+        },
+        {
+          "item": "The acceptance recency check could also assert that the newest scheduled sync is `ok`, as the PR itself notes. (from #78)",
+          "decision": "promoted",
+          "reason": "M2-2 has a V criterion that the newest scheduled sync is `ok`.",
+          "where": "M2-2"
+        },
+        {
+          "item": "A run killed by timeout or OOM stays `running`. \"Last successful sync\" queries should filter on `status=ok`, as the PR notes. (from #78)",
+          "decision": "folded",
+          "reason": "Backfill progress survives a kill (`history_start`, task 1.4), and acceptance checks filter on `status=ok`.",
+          "where": "M2-2"
+        },
+        {
+          "item": "**Acceptance job exit code (new bug issue needed):** `acceptance-lp5lg` logged `1 failed, 16 passed` and then exited 0, according to the previous verifier. Until that's fixed, a green acceptance job on staging can't be fully trusted. (from #79)",
+          "decision": "promoted",
+          "reason": "Task 1.5 pins with a unit test that `spending.jobrun pytest` returns pytest's failure code. If staging still shows exit 0 after that, the verifier files a bug.",
+          "where": "M2-1"
+        },
+        {
+          "item": "**Cloud SQL proxy metrics:** the proxy in the jobs gets `monitoring.timeSeries.create denied` for `jobs-runtime`. Either grant `roles/monitoring.metricWriter` or run the proxy with `--enable-builtin-metrics=false`. (from #79)",
+          "decision": "dropped",
+          "reason": "Noise, not a fault. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "**Scheduler drift:** `google_cloud_scheduler_job.job` shows a `retry_config` change on every plan. This comes from main (#78), not this PR. (from #79)",
+          "decision": "dropped",
+          "reason": "Harmless drift. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "**Orphan branch:** `claude/issue-9-20261128-1244` can be deleted once this merges. (from #79)",
+          "decision": "dropped",
+          "reason": "Branch housekeeping for Eddie. Not a code change."
+        },
+        {
+          "item": "**Prod:** before the prod deploy, the prod project needs the same console OAuth-client steps Eddie did for staging. (from #79)",
+          "decision": "dropped",
+          "reason": "A prod release step for Eddie (#85). It's in `docs/decisions.md` and spec §11."
+        },
+        {
+          "item": "**Acceptance job exit code:** the previous verifier saw `1 failed, 16 passed` followed by exit 0. This needs its own bug issue, because until it's fixed a green acceptance job on staging can't be trusted. This is the most important follow-up. (from #79)",
+          "decision": "promoted",
+          "reason": "Task 1.5 pins with a unit test that `spending.jobrun pytest` returns pytest's failure code. If staging still shows exit 0 after that, the verifier files a bug.",
+          "where": "M2-1"
+        },
+        {
+          "item": "**Scheduler drift:** `google_cloud_scheduler_job` shows a `retry_config` change on every plan. It comes from main (#78), not this PR. (from #79)",
+          "decision": "dropped",
+          "reason": "Harmless drift. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "**Cloud SQL proxy metrics:** the proxy gets `monitoring.timeSeries.create` denied for `jobs-runtime`. Either grant `roles/monitoring.metricWriter` or turn off the built-in metrics. (from #79)",
+          "decision": "dropped",
+          "reason": "Noise, not a fault. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "**Prod OAuth client:** the prod project needs the same console OAuth-client setup before Eddie's prod deploy. Otherwise prod IAP will return the same K2 502. (from #79)",
+          "decision": "dropped",
+          "reason": "A prod release step for Eddie (#85). It's in `docs/decisions.md` and spec §11."
+        },
+        {
+          "item": "**Orphan branch:** delete `claude/issue-9-20261128-1244` once this merges. (from #79)",
+          "decision": "dropped",
+          "reason": "Branch housekeeping for Eddie. Not a code change."
+        },
+        {
+          "item": "**Commit title (nit):** the title of `3c16f2b` doesn't mention the plan tick. It's minor, since the tick belongs to the same step. (from #79)",
+          "decision": "dropped",
+          "reason": "Merged history is never rewritten, so there's nothing to do."
+        },
+        {
+          "item": "Prod needs the same OAuth client setup before the M1 prod deploy. The steps are in the new `docs/decisions.md` row and in the issue comment. (from #81)",
+          "decision": "dropped",
+          "reason": "A prod release step for Eddie (#85). It's in `docs/decisions.md` and spec §11."
+        },
+        {
+          "item": "The Cloud SQL proxy in the jobs logs `monitoring.timeSeries.create denied` for `jobs-runtime`. It's harmless, but noisy. Either grant `roles/monitoring.metricWriter` or run the proxy with `--enable-builtin-metrics=false`. (from #81)",
+          "decision": "dropped",
+          "reason": "Noise, not a fault. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "Add a prerequisite note to the header comment in `infra/app/iap.tf` pointing at the new decisions row. Someone reading the IAP Terraform before a prod deploy would then see the manual OAuth-client step. (from #81)",
+          "decision": "dropped",
+          "reason": "Deferred to M6's IAP clean-up (spec §11)."
+        },
+        {
+          "item": "The row's redirect URI contains a literal `CLIENT_ID` placeholder. Say explicitly that it gets replaced with the new client's id, since it's easy to paste verbatim. (from #81)",
+          "decision": "dropped",
+          "reason": "Documentation polish for the prod release steps (#85). Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "The row says audience External but doesn't say whether the consent screen should stay in Testing or be published. Note which one is expected, because Testing limits sign-in to listed test users and could surprise anyone setting up prod. (from #81)",
+          "decision": "dropped",
+          "reason": "Documentation polish for the prod release steps (#85). Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "`jobs-runtime` lacks `roles/monitoring.metricWriter`, so the Cloud SQL proxy logs a \"denied\" error on every job run. Either grant that role or run the proxy with `--enable-builtin-metrics=false` (already listed in the PR). (from #81)",
+          "decision": "dropped",
+          "reason": "Noise, not a fault. Deferred to M6 (spec §11)."
+        },
+        {
+          "item": "Add a release-note or checklist item for the M1 prod deploy so the OAuth client is set up in prod before IAP goes live there. (from #81)",
+          "decision": "dropped",
+          "reason": "A prod release step for Eddie (#85). It's in `docs/decisions.md` and spec §11."
+        }
+      ]
+    }
+  ]
+}
