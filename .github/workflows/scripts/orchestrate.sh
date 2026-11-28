@@ -15,6 +15,7 @@
 #      final fix. Eddie is asked only if that fails, or if CI won't go green.
 #   3. Merged plan PR not yet applied                           -> create/rewrite issues
 #   4. Last staging deploy failed                               -> file a bug
+#      (a deploy fix in verification: no deploy since -> redeploy; it failed again -> rebuild)
 #   5. Issue merged + deployed, awaiting verification           -> verify
 #      (unless its verifier said "not yet" and that time hasn't come)
 #   6. Milestone finished                                       -> release email
@@ -258,12 +259,31 @@ done
 
 # --- 4. Broken staging? -------------------------------------------------------------
 last=$(gh run list -R "$R" --workflow deploy-staging.yml --branch main --limit 1 \
-        --json conclusion,headSha,databaseId,url --jq '.[0] // empty')
+        --json conclusion,headSha,databaseId,url,createdAt --jq '.[0] // empty')
 last_ok=false
 if [ -n "$last" ] && [ "$(jq -r .conclusion <<<"$last")" = success ]; then last_ok=true; fi
-if [ -n "$last" ] && [ "$(jq -r .conclusion <<<"$last")" = failure ]; then
-  open=$(gh issue list -R "$R" --label deploy-failure --state open --json number --jq 'length')
-  if [ "$open" = 0 ]; then
+if [ -n "$last" ] && [ "$last_ok" = false ]; then
+  conclusion=$(jq -r .conclusion <<<"$last")
+  open=$(gh issue list -R "$R" --label deploy-failure --state open --json number,labels)
+  # A deploy fix waiting for verification. If staging hasn't been deployed since it went
+  # into verification (a docs-only merge, or a "nothing to fix" build), or that deploy
+  # was cancelled, deploy now. If it failed, the fix didn't hold: back to a build.
+  fixing=$(jq -r '[.[] | select([.labels[].name] | index("verifying") and (index("needs-human") or index("hold") | not))] | .[0].number // empty' <<<"$open")
+  if [ -n "$fixing" ]; then
+    since=$(gh api "repos/$R/issues/$fixing/timeline" --paginate \
+      --jq '.[] | select(.event == "labeled" and .label.name == "verifying") | .created_at' | tail -1)
+    # No label time found: assume a deploy since, so this can't redeploy forever.
+    if [ "$conclusion" = cancelled ] || { [ -n "$since" ] && [[ ! "$(jq -r .createdAt <<<"$last")" > "$since" ]]; }; then
+      log "#$fixing is waiting for a deploy to verify against"; deploy; exit 0
+    fi
+    for l in $(jq -r --argjson n "$fixing" '.[] | select(.number == $n) | .labels[].name | select(startswith("wait-"))' <<<"$open"); do
+      act gh issue edit "$fixing" -R "$R" --remove-label "$l"
+    done
+    act gh issue edit "$fixing" -R "$R" --remove-label verifying --add-label ready
+    act gh issue comment "$fixing" -R "$R" --body "The staging deploy failed again at $(jq -r '.headSha[:7]' <<<"$last") ($conclusion): $(jq -r .url <<<"$last"). Back to a build."
+    exit $AGAIN
+  fi
+  if [ "$conclusion" = failure ] && [ "$(jq length <<<"$open")" = 0 ]; then
     sha=$(jq -r .headSha <<<"$last"); url=$(jq -r .url <<<"$last"); id=$(jq -r .databaseId <<<"$last")
     logs=$(gh run view "$id" -R "$R" --log-failed 2>/dev/null | tail -n 150 | cut -c1-300 || true)
     ms=$(gh api "repos/$R/milestones?state=open&sort=due_on" --jq 'sort_by(.title) | .[0].title // empty')
@@ -327,7 +347,12 @@ done <<<"$milestones"
 # --- 7. Next issue -------------------------------------------------------------------
 # Chunks build on each other, so nothing new starts while an agent PR waits on Eddie,
 # except fixing a broken staging deploy.
-if [ "$parked" = true ]; then log "an agent PR is waiting on Eddie; only deploy fixes can start"; fi
+# Nor while a deploy fix waits for verification: a new chunk's deploy failing would look
+# like that fix failing again.
+if [ "$parked" = false ] && [ "$(gh issue list -R "$R" --label deploy-failure --label verifying --state open --json number --jq length)" != 0 ]; then
+  parked=true; log "a deploy fix is waiting for verification"
+fi
+if [ "$parked" = true ]; then log "an agent PR or a deploy fix is waiting; only deploy fixes can start"; fi
 issues=$(gh issue list -R "$R" --label ready --state open --limit 300 --json number,labels,body,milestone)
 
 # Release issues whose agent run died without cleaning up (nothing is running now).

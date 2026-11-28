@@ -99,6 +99,21 @@ Issue: #$NUMBER · $run
     fi
     gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
 
+  build:no_change)
+    # Nothing to fix, so there's no PR. Check the issue again on staging instead; the
+    # orchestrator redeploys first for a failed deploy. The attempt cap still applies.
+    if ! gh issue view "$NUMBER" -R "$R" --json labels | jq -e '[.labels[].name] | index("bug")' >/dev/null; then
+      gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
+      gh issue comment "$NUMBER" -R "$R" --body "The build said no change was needed, but that's only for bugs. Retrying · $run" >/dev/null
+      exit 1
+    fi
+    gh issue edit "$NUMBER" -R "$R" --remove-label in-progress --remove-label ready --add-label verifying >/dev/null
+    gh issue comment "$NUMBER" -R "$R" --body "### No code change needed · $run
+
+$summary
+
+Back to verification on staging." >/dev/null ;;
+
   plan:incomplete|build:incomplete)
     # Progress is pushed; the orchestrator re-dispatches it (attempt cap still applies).
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
@@ -239,6 +254,12 @@ The verifier keeps saying it can't check this yet. Reply with how to proceed, fo
     # Unparseable or in the past: an hour. Further than a week out: a week.
     if [ -z "$after" ] || [ "$after" -le "$now" ]; then after=$(( now + 3600 )); fi
     if [ "$after" -gt $(( now + 7 * 86400 )) ]; then after=$(( now + 7 * 86400 )); fi
+    # A deploy fix in verification holds up all new builds, so it never waits long:
+    # after a few short waits Eddie is asked instead.
+    if gh issue view "$NUMBER" -R "$R" --json labels | jq -e '[.labels[].name] | index("deploy-failure")' >/dev/null &&
+       [ "$after" -gt $(( now + 6 * 3600 )) ]; then
+      after=$(( now + 6 * 3600 ))
+    fi
     gh label create "wait-$((waits + 1))" -R "$R" --color EDEDED --force >/dev/null
     gh issue edit "$NUMBER" -R "$R" --add-label "wait-$((waits + 1))" >/dev/null
     gh issue comment "$NUMBER" -R "$R" --body "### Not verifiable yet on staging ($SHA) · $run
