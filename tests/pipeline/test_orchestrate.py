@@ -2168,3 +2168,16 @@ def test_only_the_newest_triage_marker_counts(tmp_path: Path) -> None:
     result, _ = _run(tmp_path, _state([_tracker(body)]))
     assert result.returncode == 0, result.stderr
     assert TRIAGE not in _acts(result)
+
+
+def test_fresh_triage_is_not_started_twice(tmp_path: Path) -> None:
+    # The last pass started a triage (try-2) whose run isn't listed yet. Only the try-1
+    # run is listed, and it completed before that label landed, so it isn't the change.
+    tracker = _tracker(TRACKER_BODY, "try-1", "try-2")
+    tracker["updatedAt"] = _now_iso(-20)
+    state = _state([tracker])
+    done = {**_listed("Agent triage #88", _now_iso(-200)), "updatedAt": _now_iso(-60)}
+    state["runs"]["agent.yml"] = [done]
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 11, result.stderr
+    assert TRIAGE not in _acts(result)

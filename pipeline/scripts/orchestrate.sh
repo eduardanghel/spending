@@ -430,7 +430,8 @@ if [ "$runs_complete" != true ]; then
   [ "$n_runs" -ge "$MAX_RUNS" ] || n_runs=$MAX_RUNS
 fi
 # An item an earlier pass started may have a run that isn't listed yet. Its labels then
-# changed in the last 2 minutes: an in-progress issue (a build), a verifying one (try-N), or
+# changed in the last 2 minutes: an in-progress issue (a build), one with try-N (a verify,
+# triage or human-task run), or
 # any agent PR (try-N, fix-N, rebase-N). It counts as running, so it isn't freed, stepped or
 # started again. The snapshot's updatedAt stands in for the label's time, which costs no
 # calls. A change made before a run for the item (or a PR's issue) completed is that run's
@@ -445,7 +446,7 @@ snap -r --argjson cut "$((pass_start - 120))" '
   (.recent_runs // []) as $done
   | def fresh($nums): (.updatedAt | t) as $u
       | $u > $cut and ([$done[] | select(.number as $r | $nums | index($r)) | .updatedAt | t | select(. >= $u)] | length == 0);
-    (.issues[] | select([.labels[].name] | (index("in-progress") or index("verifying")))
+    (.issues[] | select([.labels[].name] | (index("in-progress") or index("verifying") or any(startswith("try-"))))
        | select(fresh([.number])) | "issue \(.number) \(.updatedAt | t) \(.number)"),
     (.prs[] | select([.labels[].name] | index("agent-pr"))
        # A parked PR starts nothing, so a fresh change there (asking Eddie, a hold) is no run.
