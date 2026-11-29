@@ -308,7 +308,7 @@ pension entry on prod; after chunks 2–5 reach prod).
   `manage.py import_statement PATH [--connection ID | --institution NAME] [--now ISO]`
   printing the counts as `key=value` lines and exiting 1 on a refusal.
 
-- [ ] **Step 1: Write failing tests** (all with fixed `now`):
+- [x] **Step 1: Write failing tests** (all with fixed `now`):
   - `test_first_import_needs_a_home`: no connection or name → `StatementError("unknown_account")`,
     no `RawRecord`, no `Account`.
   - `test_new_institution_created`: `new_institution="acc-UBS"` creates
@@ -335,12 +335,12 @@ pension entry on prod; after chunks 2–5 reach prod).
     later import leaves his name. An account still carrying the importer's own name is
     updated if the importer's name changes.
   - `test_command_prints_counts`: `call_command("import_statement", path, "--institution", "x", "--now", "2026-11-15T12:00:00Z")` prints `new=5`.
-- [ ] **Step 2:** `uv run pytest tests/ledger/test_imports.py -v` — FAIL.
-- [ ] **Step 3: Implement** in the order of S§4.2's flow. Count duplicates by querying
+- [x] **Step 2:** `uv run pytest tests/ledger/test_imports.py -v` — FAIL.
+- [x] **Step 3: Implement** in the order of S§4.2's flow. Count duplicates by querying
   existing `dedupe_hash`es for the incoming rows before normalising. Log one INFO line per
   import: format, size, connection id, counts.
-- [ ] **Step 4:** `make check` — PASS (import-linter must accept `ledger → spending.locks`).
-- [ ] **Step 5: Commit** `Import statement files into the ledger`.
+- [x] **Step 4:** `make check` — PASS (import-linter must accept `ledger → spending.locks`).
+- [x] **Step 5: Commit** `Import statement files into the ledger`.
 
 ### Task 2.5: The admin import page
 

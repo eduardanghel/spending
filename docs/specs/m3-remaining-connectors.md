@@ -183,8 +183,10 @@ Alpian, plus the currency for Alpian's sub-accounts; the card *account* number f
 UBS card file; the masked card number for Swisscard, which has nothing better; the
 masked account number for Robinhood). It's hashed because ingest and normalise log
 account external ids. The importer gives a display name built from the last four
-characters of the identifier, and Eddie can rename it; the import only overwrites a name
-it set itself (it compares with the name it would have given).
+characters of the identifier, and Eddie can rename it. The import remembers the name it
+last gave in `Account.provider_name` and only overwrites the account's name while the two
+still match; comparing with the name it would give now can't tell a rename from a change
+in the importer's naming.
 
 **Dedupe and occurrence.** A row's `external_id` is the bank's reference when the format
 has one (MT940's bank reference after `//`), else `None`. Without one,

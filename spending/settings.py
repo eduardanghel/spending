@@ -155,3 +155,6 @@ BANKSYNC_SECRET_REF = os.environ.get(
     "BANKSYNC_SECRET_REF", f"projects/{GCP_PROJECT or 'local'}/secrets/banksync-api-key"
 )
 BANKSYNC_REQUESTS_PER_MINUTE = int(os.environ.get("BANKSYNC_REQUESTS_PER_MINUTE", "8"))
+
+# Statement files bigger than this are refused before anything reads them.
+IMPORT_MAX_BYTES = 5 * 1024 * 1024

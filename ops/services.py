@@ -7,8 +7,8 @@ from django.db import transaction
 from django.utils import timezone
 
 from ledger.pipeline import Stage, StageContext, StageFailed, StageResult, run_stages
-from ops.locks import job_lock
 from ops.models import JobRun
+from spending.locks import job_lock
 
 logger = logging.getLogger(__name__)
 

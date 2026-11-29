@@ -10,7 +10,7 @@ import logging
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from django.db import transaction
@@ -21,6 +21,7 @@ from connections.connectors.files import importer_named
 from connections.domain.banksync import NormalisedTransaction, ParsedWindow, parse_window
 from connections.domain.raw import file_bytes
 from connections.domain.statements import (
+    Statement,
     StatementAccount,
     StatementBalance,
     StatementError,
@@ -72,23 +73,50 @@ def normalise(ctx: StageContext, *, today: date) -> StageResult:
     counts: Counter[str] = Counter(dict.fromkeys(_ALWAYS_COUNTED, 0))
     failed: set[tuple[int, str]] = set()
     for record_id in _record_ids(ctx):
-        with transaction.atomic():
-            record = (
-                RawRecord.objects.select_for_update(of=("self",))
-                .select_related("connection__institution")
-                .get(id=record_id)
-            )
-            if ctx.since is None and record.normalised_at is not None:
-                continue  # an inline import applied it after it was listed
-            reasons = _normalise_record(record, counts)
+        applied = _locked_apply(record_id, counts, again=ctx.since is not None)
+        if applied is None:
+            continue  # an inline import applied it after it was listed
+        connection_id, reasons = applied
         counts["records"] += 1
         # Outside the record's transaction, and as soon as it's seen, so a later bad
         # record that stops the run can't lose the failure of one already marked done.
         for reason in reasons:
-            if (record.connection_id, reason) not in failed:
-                failed.add((record.connection_id, reason))
-                record_connection_failure(record.connection_id, f"normalise:{reason}", today=today)
+            if (connection_id, reason) not in failed:
+                failed.add((connection_id, reason))
+                record_connection_failure(connection_id, f"normalise:{reason}", today=today)
     return StageResult(NAME, ok=not failed, counts=dict(counts))
+
+
+def normalise_record(record_id: int, *, today: date) -> dict[str, int] | None:
+    """Apply one stored record now, as the stage would, unless it is already applied.
+
+    Returns the record's counts, or None if a sync got to it first. Rejected rows mark
+    its connection failed, as the stage does.
+    """
+    counts: Counter[str] = Counter()
+    applied = _locked_apply(record_id, counts, again=False)
+    if applied is None:
+        return None
+    connection_id, reasons = applied
+    for reason in reasons:
+        record_connection_failure(connection_id, f"normalise:{reason}", today=today)
+    return dict(counts)
+
+
+def _locked_apply(
+    record_id: int, counts: Counter[str], *, again: bool
+) -> tuple[int, list[str]] | None:
+    """Apply one record with its raw row locked. None if it was already applied and
+    `again` is False. Else its connection id and distinct rejection reasons."""
+    with transaction.atomic():
+        record = (
+            RawRecord.objects.select_for_update(of=("self",))
+            .select_related("connection__institution")
+            .get(id=record_id)
+        )
+        if not again and record.normalised_at is not None:
+            return None
+        return record.connection_id, _normalise_record(record, counts)
 
 
 def _record_ids(ctx: StageContext) -> list[int]:
@@ -169,8 +197,26 @@ def _file_units(record: RawRecord, counts: Counter[str]) -> list[_Unit]:
         raise NormaliseError(f"raw record {record.id} has an unknown file format") from None
     except (ValueError, StatementError):
         raise NormaliseError(f"raw record {record.id} has a file that no longer parses") from None
+    return _statement_units(statement, record.fetched_at, counts)
+
+
+def statement_keys(
+    statement: Statement, fetched_at: datetime, counts: Counter[str]
+) -> dict[str, list[str]]:
+    """The dedupe keys normalise will give each statement account's rows, by the account's
+    external id, for a file fetched at `fetched_at`. Rows too old to keep are counted
+    `too_old` and have no key."""
+    return {
+        unit.window.account_external_id: [row_key(row) for row in unit.window.rows]
+        for unit in _statement_units(statement, fetched_at, counts)
+    }
+
+
+def _statement_units(
+    statement: Statement, fetched_at: datetime, counts: Counter[str]
+) -> list[_Unit]:
     # The same 12 months a BankSync backfill reaches, from the day the file was imported.
-    target = backfill_target(timezone.localdate(record.fetched_at))
+    target = backfill_target(timezone.localdate(fetched_at))
     return [_statement_unit(account, target, counts) for account in statement.accounts]
 
 
@@ -251,18 +297,23 @@ def _apply(record: RawRecord, window: ParsedWindow, account: Account, counts: Co
         counts["pending_swept"] += _delete(vanished)
 
 
+def row_key(row: NormalisedTransaction) -> str:
+    """The row's `Transaction.dedupe_hash`."""
+    return dedupe_hash(
+        external_id=row.external_id,
+        booked_on=row.booked_on,
+        amount=row.amount,
+        currency=row.currency,
+        description=row.description,
+        occurrence=row.occurrence,
+    )
+
+
 def _transaction(account: Account, row: NormalisedTransaction) -> Transaction:
     return Transaction(
         account=account,
         external_id=row.external_id,
-        dedupe_hash=dedupe_hash(
-            external_id=row.external_id,
-            booked_on=row.booked_on,
-            amount=row.amount,
-            currency=row.currency,
-            description=row.description,
-            occurrence=row.occurrence,
-        ),
+        dedupe_hash=row_key(row),
         booked_on=row.booked_on,
         value_on=row.value_on,
         amount=row.amount,
