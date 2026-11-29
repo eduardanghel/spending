@@ -10,8 +10,9 @@ from django.db import connection as db_connection
 from django.test.utils import CaptureQueriesContext
 
 from connections.models import Account, Connection, Institution
-from ledger.models import Transaction, TransferPair
+from ledger.models import Category, Rule, Transaction, TransferPair
 from ledger.pipeline import StageContext
+from ledger.services.categorise import categorise_window
 from ledger.services.flow import classify_window
 from ledger.stages import FlowKindStage, TransfersStage
 
@@ -323,3 +324,62 @@ def test_row_locked_during_the_run_is_not_overwritten(monkeypatch: pytest.Monkey
     monkeypatch.setattr(flow, "_investing_names", lock_then_names)
     _run()
     assert _fresh(row).flow_kind == "transfer"
+
+
+def _kind_rule(merchant: str, kind: str = "saving_investing") -> Rule:
+    return Rule.objects.create(match_merchant_exact=merchant, set_flow_kind=kind)
+
+
+def test_flow_stage_applies_rule_kind() -> None:
+    a = _account()
+    row = _txn(a, -5000, merchant="Synthetic Top Up")
+    _kind_rule("synthetic top up")
+    _run()
+    fresh = _fresh(row)
+    assert (fresh.flow_kind, fresh.needs_review, fresh.review_reason) == (
+        "saving_investing",
+        False,
+        "",
+    )
+
+
+def test_rule_kind_does_not_override_a_pair() -> None:
+    cur, sav = _account(), _account(type="savings")
+    out, into = _txn(cur, -500, merchant="Synthetic Move"), _txn(sav, 500)
+    _pair(out, into)
+    _kind_rule("synthetic move", "spend")
+    _run()
+    assert _fresh(out).flow_kind == "saving_investing"
+
+
+def test_rule_kind_clears_a_flagged_transfer_unmatched() -> None:
+    a = _account()
+    row = _txn(a, -500, merchant="Synthetic Move", flow_hint="transfer")
+    _run()
+    flagged = _fresh(row)
+    assert (flagged.review_reason, flagged.needs_review) == ("transfer_unmatched", True)
+    _kind_rule("synthetic move")
+    _run()
+    fresh = _fresh(row)
+    assert (fresh.flow_kind, fresh.review_reason, fresh.needs_review) == (
+        "saving_investing",
+        "",
+        False,
+    )
+
+
+def test_rule_kind_then_categorise_clears_the_category() -> None:
+    a = _account()
+    cat = Category.objects.get(parent__name="Groceries", name="Supermarket")
+    row = _txn(a, -500, merchant="Synthetic Shop", category=cat, category_source="model")
+    _run()
+    assert _fresh(row).flow_kind == "spend"
+    _kind_rule("synthetic shop")
+    _run()
+    categorise_window(StageContext())
+    fresh = _fresh(row)
+    assert (fresh.flow_kind, fresh.category_id, fresh.category_source) == (
+        "saving_investing",
+        None,
+        "",
+    )

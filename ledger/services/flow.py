@@ -14,9 +14,11 @@ from django.utils import timezone
 
 from connections.models import Account, Institution
 from ledger.domain.flow import TRANSFER_UNMATCHED, FlowInput, classify
+from ledger.domain.rules import RuleTarget, first_flow_kind
 from ledger.domain.transfers import MAX_DAY_GAP
 from ledger.models import Transaction, TransferPair
 from ledger.pipeline import StageContext, StageResult
+from ledger.services.categorise import load_rules
 
 NAME = "flow_kind"
 _INVESTING_ACCOUNTS = {Account.Type.BROKER.value, Account.Type.PENSION.value}
@@ -71,10 +73,19 @@ def classify_window(ctx: StageContext) -> StageResult:
             pair_type[out_id] = pair_type[in_id] = in_type
 
         names = _investing_names()
+        rules = load_rules()
         writes: dict[tuple[str, str], list[int]] = {}
         for row in rows:
             own = row.account.connection.institution_id
             investing = frozenset(n for i, n in names.items() if i != own and n)
+            ruled = first_flow_kind(
+                rules,
+                RuleTarget(
+                    merchant=row.merchant or row.description,
+                    account_id=row.account_id,
+                    amount=row.amount,
+                ),
+            )
             kind, reason = classify(
                 FlowInput(
                     amount=row.amount,
@@ -83,6 +94,7 @@ def classify_window(ctx: StageContext) -> StageResult:
                     hint=row.flow_hint,
                     pair_in_account_type=pair_type.get(row.id),
                     current_reason=row.review_reason,
+                    rule_kind=ruled.flow_kind if ruled is not None else "",
                 ),
                 investing,
             )

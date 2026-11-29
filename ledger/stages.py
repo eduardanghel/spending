@@ -16,6 +16,7 @@ from connections.models import Connection
 from connections.services.ingest import ingest_connection
 from ledger.pipeline import StageContext, StageResult
 from ledger.services.balances import snapshot_balances
+from ledger.services.categorise import categorise_window
 from ledger.services.failures import record_connection_failure, record_connection_ok
 from ledger.services.flow import classify_window
 from ledger.services.fx import convert_to_reporting, ensure_rates
@@ -196,6 +197,15 @@ class FlowKindStage:
 
     def run(self, ctx: StageContext) -> StageResult:
         return classify_window(ctx)
+
+
+class CategoriseStage:
+    """Apply Eddie's rules to booked rows' categories (spec S4.2)."""
+
+    name = "categorise"
+
+    def run(self, ctx: StageContext) -> StageResult:
+        return categorise_window(ctx)
 
 
 class FxRatesTask:

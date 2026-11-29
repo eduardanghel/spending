@@ -133,6 +133,13 @@ class Transaction(models.Model):
         TRANSFER_AMBIGUOUS = "transfer_ambiguous", "Transfer ambiguous"
         TRANSFER_UNMATCHED = "transfer_unmatched", "Transfer unmatched"
 
+    class CategorySource(models.TextChoices):
+        NONE = "", "Not yet categorised"
+        RULE = "rule", "Rule"
+        MODEL = "model", "Model"
+        MANUAL = "manual", "Manual"
+        REFUND = "refund", "Refund"
+
     class FxSource(models.TextChoices):
         NONE = "none", "Already in the reporting currency"
         ECB = "ecb", "ECB reference rate"
@@ -175,6 +182,20 @@ class Transaction(models.Model):
     category = models.ForeignKey(
         Category, null=True, blank=True, on_delete=models.SET_NULL, related_name="transactions"
     )
+    category_source = models.CharField(
+        max_length=10, choices=CategorySource.choices, blank=True, default="", db_default=""
+    )
+    category_rule = models.ForeignKey(
+        "ledger.Rule", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    # The model's low-confidence guess, shown in the inbox. `category` stays empty.
+    category_suggestion = models.ForeignKey(
+        Category, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    category_confidence = models.DecimalField(max_digits=4, decimal_places=3, null=True, blank=True)
+    category_review = models.BooleanField(default=False, db_default=False)
+    # Model calls that failed for this row, which caps retries.
+    category_attempts = models.PositiveSmallIntegerField(default=0, db_default=0)
     trip = models.ForeignKey(
         Trip, null=True, blank=True, on_delete=models.SET_NULL, related_name="transactions"
     )
@@ -201,6 +222,11 @@ class Transaction(models.Model):
             models.Index(
                 fields=["needs_review"], condition=Q(needs_review=True), name="txn_needs_review"
             ),
+            models.Index(
+                fields=["category_review"],
+                condition=Q(category_review=True),
+                name="txn_category_review",
+            ),
         ]
         constraints = [
             models.UniqueConstraint(
@@ -214,6 +240,11 @@ class Transaction(models.Model):
                 name="txn_external_id_null_not_empty",
             ),
             models.CheckConstraint(condition=~Q(dedupe_hash=""), name="txn_dedupe_hash_not_empty"),
+            models.CheckConstraint(
+                condition=Q(category_confidence__isnull=True)
+                | (Q(category_confidence__gte=0) & Q(category_confidence__lte=1)),
+                name="txn_confidence_0_1",
+            ),
             models.CheckConstraint(
                 condition=Q(fx_rate__isnull=True) | Q(fx_rate__gt=0), name="txn_fx_rate_positive"
             ),
@@ -376,6 +407,8 @@ class Rule(models.Model):
         LEARNED = "learned", "Learned"
 
     match_merchant_regex = models.CharField(max_length=255, blank=True)
+    # A learned rule matches the merchant exactly, after case and space folding.
+    match_merchant_exact = models.CharField(max_length=255, blank=True, default="", db_default="")
     match_account = models.ForeignKey(
         "connections.Account", null=True, blank=True, on_delete=models.CASCADE, related_name="+"
     )
@@ -392,6 +425,8 @@ class Rule(models.Model):
     priority = models.IntegerField(default=0)
     source = models.CharField(max_length=10, choices=Source.choices, default=Source.MANUAL)
     is_active = models.BooleanField(default=True)
+    # How many manual choices a learned rule has been built from.
+    confirmations = models.PositiveIntegerField(default=0, db_default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -409,6 +444,7 @@ class Rule(models.Model):
             ),
             models.CheckConstraint(
                 condition=~Q(match_merchant_regex="")
+                | ~Q(match_merchant_exact="")
                 | Q(match_account__isnull=False)
                 | Q(match_amount_min__isnull=False)
                 | Q(match_amount_max__isnull=False),

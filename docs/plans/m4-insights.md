@@ -114,7 +114,7 @@ the Apple sign-in settings, then clear the first inbox.
   `first_flow_kind(rules, target) -> RuleSpec | None`, `matches(rule, target) -> bool`.
   `rules` passed to `first_*` are already ordered. A regex that fails to compile never matches.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_order_manual_before_learned_then_priority_then_id`: manual p0, learned p100, manual p5 order as manual p5, manual p0, learned p100.
   - `test_fields_come_from_different_rules`: rule A (p10, flow_kind `saving_investing`, no category) and rule B (p1, category 7). `first_flow_kind` is A and `first_category` is B.
   - `test_all_conditions_must_match`: regex + account + range. Each failing on its own means no match. Range bounds are inclusive at -500 and -100.
@@ -122,10 +122,10 @@ the Apple sign-in settings, then clear the first inbox.
   - `test_exact_matches_folded_whole_merchant_only`: `merchant_exact="acme ltd"` matches `"ACME  Ltd"` and not `"ACME Ltd 42"`.
   - `test_invalid_regex_never_matches`: `"("` doesn't match and doesn't raise.
   - `test_blank_merchant_matches_only_rules_without_merchant_condition`.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/domain/test_rules.py -q`. Expected: FAIL (module missing).
-- [ ] **Step 3: Implement** in `ledger/domain/rules.py`. Compile patterns with `functools.lru_cache(maxsize=512)` on the pattern string, and catch `re.error` to return None.
-- [ ] **Step 4: Run** the same command. Expected: PASS.
-- [ ] **Step 5: Commit** "Add a pure rule matcher for categories and flow kinds".
+- [x] **Step 2: Run** `uv run pytest tests/ledger/domain/test_rules.py -q`. Expected: FAIL (module missing).
+- [x] **Step 3: Implement** in `ledger/domain/rules.py`. Compile patterns with `functools.lru_cache(maxsize=512)` on the pattern string, and catch `re.error` to return None.
+- [x] **Step 4: Run** the same command. Expected: PASS.
+- [x] **Step 5: Commit** "Add a pure rule matcher for categories and flow kinds".
 
 ### Task 1.2: Transaction and Rule columns
 
@@ -145,11 +145,11 @@ the Apple sign-in settings, then clear the first inbox.
   (PositiveIntegerField, `db_default=0`). The `rule_matches_something` check gains `match_merchant_exact`.
   Check `txn_confidence_0_1`.
 
-- [ ] **Step 1: Write failing tests**: `test_category_confidence_must_be_between_0_and_1` (IntegrityError at 1.001), `test_rule_with_only_exact_merchant_is_valid`, `test_category_source_choices_match_domain` (the values equal the constants `ledger/domain/rules.py` exports: `SOURCE_RULE` etc.).
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/test_categorise_models.py -q`. Expected: FAIL.
-- [ ] **Step 3: Add the fields**, then `uv run python manage.py makemigrations ledger -n categorisation`.
-- [ ] **Step 4: Run** the tests and `uv run python manage.py makemigrations --check`. Expected: PASS, "No changes detected".
-- [ ] **Step 5: Commit** "Record who set each category and why a row waits for review".
+- [x] **Step 1: Write failing tests**: `test_category_confidence_must_be_between_0_and_1` (IntegrityError at 1.001), `test_rule_with_only_exact_merchant_is_valid`, `test_category_source_choices_match_domain` (the values equal the constants `ledger/domain/rules.py` exports: `SOURCE_RULE` etc.).
+- [x] **Step 2: Run** `uv run pytest tests/ledger/test_categorise_models.py -q`. Expected: FAIL.
+- [x] **Step 3: Add the fields**, then `uv run python manage.py makemigrations ledger -n categorisation`.
+- [x] **Step 4: Run** the tests and `uv run python manage.py makemigrations --check`. Expected: PASS, "No changes detected".
+- [x] **Step 5: Commit** "Record who set each category and why a row waits for review".
 
 ### Task 1.3: Categorise stage, rules part
 
@@ -167,7 +167,7 @@ the Apple sign-in settings, then clear the first inbox.
   `CategoriseStage(categoriser_factory: Callable[[], Categoriser | None] | None = None)`.
 - Counts: `rule_applied`, `rule_cleared`, `unmatched`, `moved_cleared`, `rule_invalid`.
 
-- [ ] **Step 1: Write failing DB tests**
+- [x] **Step 1: Write failing DB tests**
   - `test_rule_sets_category_and_source`: the row gets category, `category_source="rule"`, `category_rule` and `category_review=False`.
   - `test_manual_category_survives_rules_and_refunds`: a manual row with a matching rule is unchanged after two runs. (Task 4.2 extends it with the refunds stage.)
   - `test_model_category_overridden_by_new_rule`.
@@ -175,10 +175,10 @@ the Apple sign-in settings, then clear the first inbox.
   - `test_moved_kinds_lose_non_manual_category`: a `transfer` row with a rule category is cleared, and a manual one is kept.
   - `test_window_and_connection_scoping`: rows outside `since`/`until` or outside `connection_ids` are untouched.
   - `test_second_run_writes_nothing`: `updated_at` is unchanged.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/test_categorise_stage.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Candidate filter: `status=booked`, `flow_kind__in=CATEGORISED_KINDS`, `category_source__in=("", "rule", "model")`, plus the window and connection filters as in `ledger/services/flow.py::_considered` (without the pad). Group writes with `bulk_update` on changed rows only. One `transaction.atomic()`.
-- [ ] **Step 4: Run** the stage tests, then `uv run pytest tests/ops -q` (the stage order test). Expected: PASS.
-- [ ] **Step 5: Commit** "Categorise rows by Eddie's rules in the sync".
+- [x] **Step 2: Run** `uv run pytest tests/ledger/test_categorise_stage.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Candidate filter: `status=booked`, `flow_kind__in=CATEGORISED_KINDS`, `category_source__in=("", "rule", "model")`, plus the window and connection filters as in `ledger/services/flow.py::_considered` (without the pad). Group writes with `bulk_update` on changed rows only. One `transaction.atomic()`.
+- [x] **Step 4: Run** the stage tests, then `uv run pytest tests/ops -q` (the stage order test). Expected: PASS.
+- [x] **Step 5: Commit** "Categorise rows by Eddie's rules in the sync".
 
 ### Task 1.4: Rule flow kinds, and acceptance
 
@@ -191,12 +191,12 @@ the Apple sign-in settings, then clear the first inbox.
 - Consumes: `load_rules`, `first_flow_kind`.
 - Produces: `classify` precedence is pair, then rule kind, then hints, then sign. A rule kind returns reason `""`.
 
-- [ ] **Step 1: Write failing tests**: `test_rule_kind_beats_hint_but_not_pair`, `test_rule_kind_clears_transfer_unmatched` (domain), and `test_flow_stage_applies_rule_kind` (DB: an outflow with a `saving_investing` rule; after the stage, the kind is `saving_investing` and `needs_review=False`).
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/domain/test_flow.py tests/ledger/test_flow_stage.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** The flow stage loads rules once per run and builds `RuleTarget(merchant=row.merchant or row.description, account_id, amount)`.
-- [ ] **Step 4: Write the acceptance test** `test_rule_categorises_on_staging`. Create a throwaway institution (`connector_type="file"`), connection, a `current` account in `settings.REPORTING_CURRENCY`, 2 booked rows with merchant `f"Acceptance Merchant {uuid}"`, a manual Rule with `match_merchant_exact` set to it, and the category `Groceries / Supermarket` (looked up by parent and name, as seeded). Run `FxStage, FlowKindStage, CategoriseStage` scoped to the connection. Assert both rows have the category with source `rule`, then a second run leaves `updated_at` unchanged. Clean up the rule, rows and institution.
-- [ ] **Step 5: Run** `uv run pytest tests -q -k "flow or rules"` and `make check`. Expected: PASS.
-- [ ] **Step 6: Commit** "Let rules set a row's flow kind and check rules on staging".
+- [x] **Step 1: Write failing tests**: `test_rule_kind_beats_hint_but_not_pair`, `test_rule_kind_clears_transfer_unmatched` (domain), and `test_flow_stage_applies_rule_kind` (DB: an outflow with a `saving_investing` rule; after the stage, the kind is `saving_investing` and `needs_review=False`).
+- [x] **Step 2: Run** `uv run pytest tests/ledger/domain/test_flow.py tests/ledger/test_flow_stage.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** The flow stage loads rules once per run and builds `RuleTarget(merchant=row.merchant or row.description, account_id, amount)`.
+- [x] **Step 4: Write the acceptance test** `test_rule_categorises_on_staging`. Create a throwaway institution (`connector_type="file"`), connection, a `current` account in `settings.REPORTING_CURRENCY`, 2 booked rows with merchant `f"Acceptance Merchant {uuid}"`, a manual Rule with `match_merchant_exact` set to it, and the category `Groceries / Supermarket` (looked up by parent and name, as seeded). Run `FxStage, FlowKindStage, CategoriseStage` scoped to the connection. Assert both rows have the category with source `rule`, then a second run leaves `updated_at` unchanged. Clean up the rule, rows and institution.
+- [x] **Step 5: Run** `uv run pytest tests -q -k "flow or rules"` and `make check`. Expected: PASS.
+- [x] **Step 6: Commit** "Let rules set a row's flow kind and check rules on staging".
 
 ## Chunk 2: The model categoriser
 
