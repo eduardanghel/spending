@@ -7,7 +7,7 @@ from decimal import Decimal
 import pytest
 
 from connections.models import Account, BalanceSnapshot, Connection, Institution, RawRecord
-from ledger.models import Transaction
+from ledger.models import Transaction, TransferPair
 from ledger.pipeline import StageContext, StageResult
 from notify.models import Notification
 from tests.acceptance.scenario import (
@@ -17,6 +17,8 @@ from tests.acceptance.scenario import (
     leftovers,
     load_expected,
     no_network_fx,
+    pair_mismatches,
+    pairs_touching,
     pending_rule_problems,
     round_1_problems,
     scenario,
@@ -41,6 +43,8 @@ def test_both_rounds_match_expected_and_rerun_changes_nothing() -> None:
         assert transaction_mismatches(sc, EXPECTED) == []
         assert snapshot_mismatches(sc, EXPECTED) == []
         assert pending_rule_problems(sc) == []
+        assert pair_mismatches(sc, EXPECTED) == []
+        assert pairs_touching(sc, [13, 14], EXPECTED) == []
         # Account A's window is long enough to be served over two pages.
         window = RawRecord.objects.filter(
             connection_id=sc.connection_ids[0], kind="transactions"
@@ -68,6 +72,13 @@ def test_mismatches_are_reported() -> None:
         problems = transaction_mismatches(sc, EXPECTED)
         assert any("r03" in p and "amount" in p for p in problems)
         assert any("r07" in p and "missing" in p for p in problems)
+        # A dropped pair, and a kind that moved, are reported too.
+        TransferPair.objects.filter(out_txn__external_id="r08-out").delete()
+        Transaction.objects.filter(external_id="r13-out").update(review_reason="")
+        assert any("r08-out" in p and "missing" in p for p in pair_mismatches(sc, EXPECTED))
+        assert any(
+            "r13-out" in p and "review_reason" in p for p in transaction_mismatches(sc, EXPECTED)
+        )
     assert leftovers(sc) == {}
 
 

@@ -1131,9 +1131,9 @@ Every other row keeps its kind and has no reason. `needs_review` is true exactly
 interchangeable, so the test checks that each pair joins a row-12 outflow to a row-12
 inflow and that every row-12 leg is in exactly one pair, not which id pairs with which.
 
-- [ ] **Step 1: Write the tests** — `test_scenario_pairs` (exactly the pairs of rows 8, 9 and 12, with methods `auto`; none for 13 or 14), `test_scenario_kinds_and_reasons` (every row's kind, reason and `needs_review` as in the table), `test_scenario_rerun_changes_nothing` extended to pairs and kinds.
-- [ ] **Step 2: Run** `uv run pytest tests/test_scenario_harness.py -v` — PASS.
-- [ ] **Step 3: Commit** — `Check transfer pairs and flow kinds on staging`
+- [x] **Step 1: Write the tests** — `test_scenario_pairs` (exactly the pairs of rows 8, 9 and 12, with methods `auto`; none for 13 or 14), `test_scenario_kinds_and_reasons` (every row's kind, reason and `needs_review` as in the table), `test_scenario_rerun_changes_nothing` extended to pairs and kinds.
+- [x] **Step 2: Run** `uv run pytest tests/test_scenario_harness.py -v` — PASS.
+- [x] **Step 3: Commit** — `Check transfer pairs and flow kinds on staging`
 
 ---
 
