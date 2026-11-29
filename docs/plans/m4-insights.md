@@ -607,11 +607,11 @@ the Apple sign-in settings, then clear the first inbox.
   `monthly_rate(month_end_balances: Sequence[int]) -> int | None`, `promo_warning(terms, today) -> bool` (≤ 60 days, ≥ 0).
   `MAX_MONTHS = 600`.
 
-- [ ] **Step 1: Write failing tests**: `test_zero_rate_is_balance_over_payment` (1,000.00 at 100.00 takes 10 months), `test_promo_then_apr` (hand-computed 3-month example in the test's docstring), `test_payment_not_above_interest_never`, `test_cap_600_months`, `test_interest_rounded_half_even_each_month`, `test_promo_warning_60_yes_61_no`, `test_rate_none_when_balance_not_falling`, `test_min_payment_used_without_history`.
-- [ ] **Step 2: Run** `uv run pytest tests/insights/domain/test_debt.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Interest is `(Decimal(balance) * apr / Decimal(1200)).quantize(Decimal(1), ROUND_HALF_EVEN)`, and months advance by calendar month from `today`.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Project debt payoff through a promo rate change".
+- [x] **Step 1: Write failing tests**: `test_zero_rate_is_balance_over_payment` (1,000.00 at 100.00 takes 10 months), `test_promo_then_apr` (hand-computed 3-month example in the test's docstring), `test_payment_not_above_interest_never`, `test_cap_600_months`, `test_interest_rounded_half_even_each_month`, `test_promo_warning_60_yes_61_no`, `test_rate_none_when_balance_not_falling`, `test_min_payment_used_without_history`.
+- [x] **Step 2: Run** `uv run pytest tests/insights/domain/test_debt.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Interest is `(Decimal(balance) * apr / Decimal(1200)).quantize(Decimal(1), ROUND_HALF_EVEN)`, and months advance by calendar month from `today`.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Project debt payoff through a promo rate change".
 
 ### Task 9.2: Debts selector, terms validation and promo warnings
 
