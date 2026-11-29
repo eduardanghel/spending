@@ -263,7 +263,7 @@ the Apple sign-in settings, then clear the first inbox.
   `"<parent> / <child>"`. New counts: `model_applied`, `model_review`, `model_failed`,
   `bad_answer`, `deferred`, `no_merchant_review`, `disabled_review`.
 
-- [ ] **Step 1: Write failing tests** with `FakeCategoriser`:
+- [x] **Step 1: Write failing tests** with `FakeCategoriser`:
   - `test_confidence_at_threshold_applied` (0.800 gives source `model`).
   - `test_below_threshold_goes_to_review_with_suggestion` (0.799 gives a null category, the suggestion, `category_review=True`).
   - `test_failure_counts_attempts_then_reviews`: `fail="http_500"`, run 3 times. Attempts go 1, 2, 3, and after the third `category_review=True`. The stage is `ok` each time.
@@ -272,10 +272,10 @@ the Apple sign-in settings, then clear the first inbox.
   - `test_max_calls_defers_rest` (batch 1, max calls 2, 3 distinct merchants gives `deferred == 1`).
   - `test_identical_rows_share_one_query`.
   - `test_model_never_overrides_rule_or_manual`.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/test_categorise_stage.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Catch only `CategoriserError` around each call. Log `logger.warning("categoriser call failed: %s", exc.code)`.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Ask the model for what the rules leave and queue doubtful answers".
+- [x] **Step 2: Run** `uv run pytest tests/ledger/test_categorise_stage.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Catch only `CategoriserError` around each call. Log `logger.warning("categoriser call failed: %s", exc.code)`.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Ask the model for what the rules leave and queue doubtful answers".
 
 ### Task 2.4: Terraform, IAM and acceptance
 

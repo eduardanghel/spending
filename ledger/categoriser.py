@@ -64,6 +64,10 @@ class VertexCategoriser:
     def __repr__(self) -> str:
         return f"<VertexCategoriser {self._url}>"
 
+    def close(self) -> None:
+        """Close the HTTP client. The categorise stage calls this when its run ends."""
+        self._http.close()
+
     def categorise(
         self, items: Sequence[CategoryQuery], options: Sequence[CategoryOption]
     ) -> list[CategoryAnswer]:

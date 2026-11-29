@@ -137,6 +137,13 @@ def test_empty_batch_makes_no_call() -> None:
     assert _adapter(httpx.MockTransport(handle)).categorise([], OPTIONS) == []
 
 
+def test_close_closes_the_http_client() -> None:
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    adapter = VertexCategoriser(http=http, project="p", location="eu", model="m", token=str)
+    adapter.close()
+    assert http.is_closed
+
+
 def test_token_is_fetched_per_call() -> None:
     tokens = iter(["one", "two"])
     seen: list[str] = []

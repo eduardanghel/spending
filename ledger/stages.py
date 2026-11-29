@@ -14,6 +14,7 @@ from connections.connectors.frankfurter import make_frankfurter_client
 from connections.connectors.registry import ConnectionFailure, ConnectorFactory, RunPlan
 from connections.models import Connection
 from connections.services.ingest import ingest_connection
+from ledger.categoriser import Categoriser, make_categoriser
 from ledger.pipeline import StageContext, StageResult
 from ledger.services.balances import snapshot_balances
 from ledger.services.categorise import categorise_window
@@ -201,12 +202,24 @@ class FlowKindStage:
 
 
 class CategoriseStage:
-    """Apply Eddie's rules to booked rows' categories (spec S4.2)."""
+    """Categorise booked rows with Eddie's rules, then the model (spec S4.2, S4.3).
+
+    The categoriser is built once per run and closed when the run ends.
+    """
 
     name = "categorise"
 
+    def __init__(self, categoriser_factory: Callable[[], Categoriser | None] | None = None) -> None:
+        self._factory = categoriser_factory or make_categoriser
+
     def run(self, ctx: StageContext) -> StageResult:
-        return categorise_window(ctx)
+        categoriser = self._factory()
+        try:
+            return categorise_window(ctx, categoriser=categoriser)
+        finally:
+            close = getattr(categoriser, "close", None)
+            if callable(close):
+                close()
 
 
 class TripsStage:
