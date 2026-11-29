@@ -653,11 +653,11 @@ def parse_window(envelope: Mapping[str, Any]) -> ParsedWindow: ...
   as strings (task 2.1) or `Decimal`; `Decimal(str(x))` either way, and a `float`
   raises `bad_row`. `index` counts across pages.
 
-- [ ] **Step 1: Write the failing tests** — table-driven from `parse_cases.json`, at least: debit row → negative; credit row → positive; `test_sign_disagreement_is_rejected` (`amount "-12.34"`, `debitAmount "0"`, `creditAmount "12.34"` is accepted as +1234 only if `abs` agrees; `amount "12.30"` with `debitAmount "12.34"` is `amount_mismatch`); both set → `ambiguous_direction`; both zero → amount 0; `"19.999"` GBP → `bad_precision`; JPY and KWD; `date` with a time part keeps the calendar date; missing `id` → `bad_row`; `pendingTransactionId` → `pending_of`; `merchantName` preferred over `description` for `merchant_raw`.
-- [ ] **Step 2: Run them to verify they fail**
-- [ ] **Step 3: Implement**
-- [ ] **Step 4: Run** `uv run pytest tests/test_money.py tests/connections/domain -v` — PASS.
-- [ ] **Step 5: Commit** — `Parse BankSync windows without trusting the amount's sign`
+- [x] **Step 1: Write the failing tests** — table-driven from `parse_cases.json`, at least: debit row → negative; credit row → positive; `test_sign_disagreement_is_rejected` (`amount "-12.34"`, `debitAmount "0"`, `creditAmount "12.34"` is accepted as +1234 only if `abs` agrees; `amount "12.30"` with `debitAmount "12.34"` is `amount_mismatch`); both set → `ambiguous_direction`; both zero → amount 0; `"19.999"` GBP → `bad_precision`; JPY and KWD; `date` with a time part keeps the calendar date; missing `id` → `bad_row`; `pendingTransactionId` → `pending_of`; `merchantName` preferred over `description` for `merchant_raw`.
+- [x] **Step 2: Run them to verify they fail**
+- [x] **Step 3: Implement**
+- [x] **Step 4: Run** `uv run pytest tests/test_money.py tests/connections/domain -v` — PASS.
+- [x] **Step 5: Commit** — `Parse BankSync windows without trusting the amount's sign`
 
 ### Task 3.2: Merchant and country from the provider's fields
 

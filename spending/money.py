@@ -63,6 +63,36 @@ def minor_exponent(currency: str) -> int:
     return exponent
 
 
+def minor_units(value: Decimal, currency: str) -> int:
+    """Exact `Decimal` to minor units. Never rounds: raises `ValueError` instead.
+
+    Raises if the value is not finite or has more decimal places than the currency's
+    exponent allows once trailing zeros are dropped.
+    """
+    exponent = minor_exponent(currency)
+    if not value.is_finite():
+        raise ValueError("amount must be finite")
+    # Integer arithmetic on the digit tuple, so the ambient decimal context (precision,
+    # traps) can neither round the value nor raise something other than ValueError.
+    sign, digits, exp = value.as_tuple()
+    assert isinstance(exp, int)  # finite
+    coefficient = int("".join(map(str, digits)))
+    if coefficient == 0:
+        return 0
+    shift = exp + exponent
+    if shift >= 0:
+        if len(digits) + shift > _MAX_MINOR_DIGITS:
+            raise ValueError("amount is too large")
+        magnitude = coefficient * 10**shift
+    else:
+        if -shift > len(digits):
+            raise ValueError(f"{value} has more decimal places than {currency} allows")
+        magnitude, remainder = divmod(coefficient, 10**-shift)
+        if remainder:
+            raise ValueError(f"{value} has more decimal places than {currency} allows")
+    return int(-magnitude if sign else magnitude)
+
+
 @dataclass(frozen=True, slots=True)
 class Money:
     minor: int

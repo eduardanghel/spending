@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from spending.money import CurrencyMismatch, Money, convert, minor_exponent
+from spending.money import CurrencyMismatch, Money, convert, minor_exponent, minor_units
 
 
 @pytest.mark.parametrize("bad", [1.0, True, Decimal("1"), "1"])
@@ -153,3 +153,37 @@ def test_convert_rounds_once_even_beyond_default_decimal_precision() -> None:
     half = 10**10 // 2
     expected = quotient + (remainder > half or (remainder == half and quotient % 2 == 1))
     assert convert(Money(minor, "EUR"), rate, "GBP") == Money(expected, "GBP")
+
+
+@pytest.mark.parametrize(
+    ("value", "currency", "expected"),
+    [
+        ("19.990", "GBP", 1999),
+        ("-19.99", "GBP", -1999),
+        ("0", "GBP", 0),
+        ("1500", "JPY", 1500),
+        ("1.234", "KWD", 1234),
+        ("1E+2", "GBP", 10000),
+    ],
+)
+def test_minor_units_is_exact(value: str, currency: str, expected: int) -> None:
+    assert minor_units(Decimal(value), currency) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "currency"),
+    [
+        ("19.999", "GBP"),
+        ("1500.5", "JPY"),
+        ("1.2345", "KWD"),
+        ("NaN", "GBP"),
+        ("Infinity", "GBP"),
+        ("-Infinity", "GBP"),
+        ("1234567890123456789012345678.99", "GBP"),
+        ("1E+999999", "GBP"),
+        ("1E-999999", "GBP"),
+    ],
+)
+def test_minor_units_refuses_to_round(value: str, currency: str) -> None:
+    with pytest.raises(ValueError):
+        minor_units(Decimal(value), currency)
