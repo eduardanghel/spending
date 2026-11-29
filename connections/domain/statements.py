@@ -154,9 +154,44 @@ def signed_amount(magnitude: int, direction: Direction) -> int:
     return -magnitude if direction is Direction.DEBIT else magnitude
 
 
+def debit_credit_amount(debit: int, credit: int) -> int:
+    """The signed amount of a row printed with separate Debit and Credit cells, in minor
+    units: credit less debit. Raises `ValueError` for a negative cell, whose sign would
+    otherwise flip the row's direction."""
+    return signed_amount(credit, Direction.CREDIT) + signed_amount(debit, Direction.DEBIT)
+
+
+def debit_credit_direction(debit: int, credit: int) -> Direction | None:
+    """Which way a Debit and Credit row moves money. None when both cells or neither are
+    set, since the row's direction is then unclear. Raises `ValueError` like
+    `debit_credit_amount`."""
+    debit_credit_amount(debit, credit)
+    if (debit == 0) == (credit == 0):
+        return None
+    return Direction.CREDIT if credit else Direction.DEBIT
+
+
 def check_running_total(opening: int, rows: Sequence[int], closing: int) -> bool:
     """True when the opening balance plus every amount is exactly the closing balance."""
     return opening + sum(rows) == closing
+
+
+def check_running_balances(opening: int, amounts: Sequence[int], balances: Sequence[int]) -> bool:
+    """True when each row's printed running balance is exactly the previous one (the
+    opening balance, for the first row) plus the row's amount. Balances may be negative."""
+    if len(amounts) != len(balances):
+        return False
+    previous = opening
+    for amount, balance in zip(amounts, balances, strict=True):
+        if previous + amount != balance:
+            return False
+        previous = balance
+    return True
+
+
+def check_sum(parts: Sequence[int], total: int) -> bool:
+    """True when the parts, each with its own sign, add up to exactly the total."""
+    return sum(parts) == total
 
 
 _SYMBOLS = "$£€"
@@ -174,12 +209,16 @@ def _integer_part(text: str, thousands: str) -> str:
     raise ValueError("misplaced thousands separator")
 
 
-def parse_amount(text: str, currency: str, *, decimal: str = ".") -> int:
+def parse_amount(text: str, currency: str, *, decimal: str = ".", symbols: bool = True) -> int:
     """Parse an amount printed in a file into minor units. Raises `ValueError`.
 
-    Accepts a sign, a leading `$ £ €`, and thousands separators (`'`, a space, and `,` when
-    the decimal mark is `.`) in groups of three. Refuses empty text, exponents, extra
-    decimal marks, misplaced separators and extra decimal places.
+    Accepts a sign, a leading `$ £ €` (unless `symbols` is False), and thousands separators
+    (`'`, a space, and `,` when the decimal mark is `.`) in groups of three. Refuses empty
+    text, exponents, extra decimal marks, misplaced separators and extra decimal places.
+
+    The symbol isn't checked against `currency`. Pass `symbols=False` for a column whose
+    currency comes from elsewhere, so `$5.00` in a CHF column is refused rather than read
+    as CHF, or use `parse_symbol_amount` when the symbol is the currency's only mark.
     """
     if decimal not in (".", ","):
         raise ValueError("decimal mark must be '.' or ','")
@@ -187,7 +226,7 @@ def parse_amount(text: str, currency: str, *, decimal: str = ".") -> int:
     sign = ""
     if cleaned[:1] in ("-", "+"):
         sign, cleaned = cleaned[0], cleaned[1:].lstrip()
-    if cleaned[:1] and cleaned[0] in _SYMBOLS:
+    if symbols and cleaned[:1] and cleaned[0] in _SYMBOLS:
         cleaned = cleaned[1:].lstrip()
     parts = cleaned.split(decimal)
     if len(parts) > 2:
@@ -199,3 +238,19 @@ def parse_amount(text: str, currency: str, *, decimal: str = ".") -> int:
         raise ValueError("not an amount")
     value = Decimal(integer if fraction is None else f"{integer}.{fraction}")
     return minor_units(-value if sign == "-" else value, currency)
+
+
+def parse_symbol_amount(text: str, symbol: str, currency: str) -> int:
+    """Parse an amount that must carry `symbol` between its sign and its digits, like
+    `$1,234.56` or `-$1,234.56`, into minor units. Raises `ValueError` for no symbol,
+    another symbol (a `£` statement must not read as dollars) or a sign after the symbol."""
+    cleaned = text.strip()
+    sign = ""
+    if cleaned[:1] in ("-", "+"):
+        sign, cleaned = cleaned[0], cleaned[1:].lstrip()
+    if not symbol or not cleaned.startswith(symbol):
+        raise ValueError("missing currency symbol")
+    rest = cleaned[len(symbol) :].lstrip()
+    if rest[:1] in ("-", "+"):
+        raise ValueError("sign after the currency symbol")
+    return parse_amount(sign + rest, currency, symbols=False)

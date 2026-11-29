@@ -276,6 +276,17 @@ def test_alpian_currency_after_the_overview_stores_nothing() -> None:
     assert BalanceSnapshot.objects.count() == 0
 
 
+def test_alpian_currency_symbol_in_a_cell_stores_nothing() -> None:
+    # "$50.00" in a CHF table must not be read as fifty francs.
+    data = (FIXTURES.parent / "alpian_pdf" / "symbol_amount.pdf").read_bytes()
+    with pytest.raises(StatementError) as exc:
+        import_statement(filename="alpian.pdf", data=data, new_institution="Alpian", now=NOW)
+    assert _code(exc) == "bad_file"
+    assert _stored() == (0, 0, 0, 0)
+    assert BalanceSnapshot.objects.count() == 0
+    assert Transaction.objects.count() == 0
+
+
 def test_unknown_format_refused() -> None:
     with pytest.raises(StatementError) as exc:
         import_statement(filename="x.csv", data=b"a,b\n1,2\n", new_institution="x", now=NOW)

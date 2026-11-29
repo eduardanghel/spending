@@ -7,10 +7,15 @@ from connections.domain.statements import (
     StatementError,
     StatementRow,
     card_original,
+    check_running_balances,
     check_running_total,
+    check_sum,
+    debit_credit_amount,
+    debit_credit_direction,
     mt940_direction,
     occurrences,
     parse_amount,
+    parse_symbol_amount,
     signed_amount,
     statement_account_id,
 )
@@ -126,6 +131,114 @@ def test_parse_amount(text: str, currency: str, decimal: str, expected: int) -> 
 def test_parse_amount_refuses(text: str, currency: str, decimal: str) -> None:
     with pytest.raises(ValueError):
         parse_amount(text, currency, decimal=decimal)
+
+
+@pytest.mark.parametrize("text", ["$5.00", "£5.00", "€ 5.00", "-$5.00", "+€5", "5.00$", "CHF 5"])
+def test_parse_amount_without_symbols_refuses_any(text: str) -> None:
+    with pytest.raises(ValueError):
+        parse_amount(text, "CHF", symbols=False)
+
+
+def test_parse_amount_without_symbols_still_reads_plain_amounts() -> None:
+    assert parse_amount("1'234.50", "CHF", symbols=False) == 123450
+    assert parse_amount("-0.01", "CHF", symbols=False) == -1
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("$1,234.56", 123456),
+        ("-$1,234.56", -123456),
+        ("- $0.01", -1),
+        ("+$5", 500),
+        ("$0.00", 0),
+    ],
+)
+def test_parse_symbol_amount(text: str, expected: int) -> None:
+    assert parse_symbol_amount(text, "$", "USD") == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1,234.56",
+        "-1.00",
+        "£5.00",
+        "-£5.00",
+        "€5.00",
+        "$-5.00",
+        "$+5",
+        "$$5",
+        "-$",
+        "$",
+        "",
+        "US$5",
+    ],
+)
+def test_parse_symbol_amount_refuses_another_symbol_or_none(text: str) -> None:
+    with pytest.raises(ValueError):
+        parse_symbol_amount(text, "$", "USD")
+
+
+def test_debit_credit_amount_is_credit_less_debit() -> None:
+    assert debit_credit_amount(0, 5000) == 5000
+    assert debit_credit_amount(3000, 0) == -3000
+    assert debit_credit_amount(1, 0) == -1
+    assert debit_credit_amount(0, 0) == 0
+    assert debit_credit_amount(1000, 6000) == 5000
+
+
+@pytest.mark.parametrize(("debit", "credit"), [(-1, 0), (0, -1), (-3000, 5000)])
+def test_debit_credit_amount_refuses_a_signed_cell(debit: int, credit: int) -> None:
+    # A minus sign inside a Debit or Credit column would flip the row's direction.
+    with pytest.raises(ValueError):
+        debit_credit_amount(debit, credit)
+
+
+def test_debit_credit_direction() -> None:
+    assert debit_credit_direction(0, 1) is Direction.CREDIT
+    assert debit_credit_direction(1, 0) is Direction.DEBIT
+    assert debit_credit_direction(0, 0) is None
+    assert debit_credit_direction(1, 1) is None
+    with pytest.raises(ValueError):
+        debit_credit_direction(-1, 0)
+
+
+def test_running_balances_follow_each_row() -> None:
+    assert check_running_balances(10000, [5000, -3000], [15000, 12000])
+    assert check_running_balances(10000, [], [])
+    # Negative balances, crossing zero both ways.
+    assert check_running_balances(-500, [-1000, 2500, -1000], [-1500, 1000, 0])
+
+
+@pytest.mark.parametrize(
+    ("opening", "amounts", "balances"),
+    [
+        (10000, [5000, -3000], [15001, 12000]),  # one minor unit off, then back on track
+        (10000, [5000, -3000], [15000, 11999]),  # the last one off by one
+        (10000, [5000, -3000], [5000, 2000]),  # the first amount's sign flipped
+        (10000, [-5000, 3000], [15000, 12000]),  # both signs flipped
+        (-500, [-1000], [500]),  # a negative opening read as positive
+        (-500, [-1000], [-500]),  # the amount dropped
+        (10000, [5000], []),  # a balance missing
+        (10000, [], [10000]),  # a balance with no row
+    ],
+)
+def test_running_balances_that_do_not_follow(
+    opening: int, amounts: list[int], balances: list[int]
+) -> None:
+    assert not check_running_balances(opening, amounts, balances)
+
+
+def test_sum_of_parts() -> None:
+    assert check_sum([20000, 3456, 100000], 123456)
+    assert check_sum([-20000, 3456, 100000], 83456)  # a negative part, a margin debit
+    assert check_sum([], 0)
+    assert check_sum([-5, 5], 0)
+    assert not check_sum([20000, 3456, 100000], 123457)
+    assert not check_sum([20000, 3456, 100000], 123455)
+    assert not check_sum([-20000, 3456, 100000], 123456)  # the sign dropped
+    assert not check_sum([], 1)
 
 
 def test_statement_error_is_safe_and_shows_its_code() -> None:

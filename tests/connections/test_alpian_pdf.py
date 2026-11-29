@@ -51,7 +51,7 @@ def generated(
     monkeypatch.setattr(module, "TABLE_ROWS", list(rows))
     path = tmp_path / "s.pdf"
     end_chf = next((row[4] for row in overview if row[0] == "CHF"), "")
-    module._build(path, end_chf=end_chf)
+    module._build(path, end_chf=end_chf, encoding="windows-1252")
     return path.read_bytes()
 
 
@@ -340,3 +340,118 @@ def test_no_iban_under_the_title_is_bad_file(tmp_path: Path) -> None:
     path = tmp_path / "s.pdf"
     module._build(path, iban="", above_title=f"IBAN {IBAN}")
     assert refusal(path.read_bytes()) == "bad_file"
+
+
+def test_negative_balances_import(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Overdrawn all month: the start, every running balance and the end are below zero.
+    overview = [("CHF", "-100.00", "50.00", "30.00", "-80.00"), OVERVIEW[1], OVERVIEW[2]]
+    rows = [
+        (
+            (
+                "2026-10-05",
+                "2026-10-05",
+                "Incoming Payment",
+                "A. Example",
+                "0.00",
+                "50.00",
+                "-50.00",
+            ),
+            None,
+        ),
+        (
+            ("2026-10-20", "2026-10-20", "Outgoing Local", "B. Example", "30.00", "0.00", "-80.00"),
+            "Payment",
+        ),
+    ]
+    chf = ALPIAN_PDF_IMPORTER.parse(generated(tmp_path, monkeypatch, overview, rows)).accounts[0]
+    assert chf.currency == "CHF"
+    assert [r.amount for r in chf.rows] == [5000, -3000]
+    assert chf.closing == StatementBalance(date(2026, 10, 31), -8000, "CHF")
+
+
+def test_a_negative_balance_read_as_positive_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The first running balance lost its minus sign; everything else adds up.
+    overview = [("CHF", "-100.00", "50.00", "30.00", "-80.00"), OVERVIEW[1], OVERVIEW[2]]
+    rows = [
+        (
+            (
+                "2026-10-05",
+                "2026-10-05",
+                "Incoming Payment",
+                "A. Example",
+                "0.00",
+                "50.00",
+                "50.00",
+            ),
+            None,
+        ),
+        (
+            ("2026-10-20", "2026-10-20", "Outgoing Local", "B. Example", "30.00", "0.00", "-80.00"),
+            "Payment",
+        ),
+    ]
+    assert refusal(generated(tmp_path, monkeypatch, overview, rows)) == "balance_mismatch"
+
+
+def test_a_currency_with_activity_that_ends_at_zero_is_an_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    overview = [("CHF", "100.00", "50.00", "150.00", "0.00"), OVERVIEW[1], OVERVIEW[2]]
+    rows = [
+        ROWS[0],
+        (
+            ("2026-10-20", "2026-10-20", "Outgoing Local", "B. Example", "150.00", "0.00", "0.00"),
+            "Payment",
+        ),
+    ]
+    statement = ALPIAN_PDF_IMPORTER.parse(generated(tmp_path, monkeypatch, overview, rows))
+    assert [a.currency for a in statement.accounts] == ["CHF", "USD"]
+    chf = statement.accounts[0]
+    assert [r.amount for r in chf.rows] == [5000, -15000]
+    assert chf.closing == StatementBalance(date(2026, 10, 31), 0, "CHF")
+
+
+@pytest.mark.parametrize("symbol", ["$", "£", "€"])
+@pytest.mark.parametrize("cell", [_DEBIT := 4, _CREDIT := 5, _BALANCE := 6])
+def test_a_currency_symbol_in_a_table_cell_is_bad_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, symbol: str, cell: int
+) -> None:
+    # A CHF cell printed as "$50.00" must not be read as fifty francs.
+    values, wrapped = ROWS[1]
+    marked = tuple(symbol + v if i == cell else v for i, v in enumerate(values))
+    rows = [ROWS[0], (marked, wrapped)]
+    assert refusal(generated(tmp_path, monkeypatch, OVERVIEW, rows)) == "bad_file"
+
+
+@pytest.mark.parametrize("symbol", ["$", "£", "€"])
+@pytest.mark.parametrize("cell", [1, 2, 3, 4])
+def test_a_currency_symbol_in_an_overview_cell_is_bad_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, symbol: str, cell: int
+) -> None:
+    marked = tuple(symbol + v if i == cell else v for i, v in enumerate(OVERVIEW[0]))
+    assert refusal(generated(tmp_path, monkeypatch, [marked, *OVERVIEW[1:]], ROWS)) == "bad_file"
+
+
+def test_the_symbol_fixture_is_bad_file() -> None:
+    assert refusal(fixture("symbol_amount.pdf")) == "bad_file"
+
+
+@pytest.mark.parametrize(("cell", "printed"), [(4, "-30.00"), (5, "-50.00")])
+def test_a_signed_debit_or_credit_cell_is_bad_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cell: int, printed: str
+) -> None:
+    # A sign inside a Debit or Credit column would flip the row's direction.
+    rows = [
+        (tuple(printed if i == cell and v != "0.00" else v for i, v in enumerate(values)), wrap)
+        for values, wrap in ROWS
+    ]
+    assert refusal(generated(tmp_path, monkeypatch, OVERVIEW, rows)) == "bad_file"
+
+
+def test_a_signed_overview_total_is_bad_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    overview = [("CHF", "100.00", "-50.00", "-70.00", "120.00"), OVERVIEW[1], OVERVIEW[2]]
+    assert refusal(generated(tmp_path, monkeypatch, overview, ROWS)) == "bad_file"
