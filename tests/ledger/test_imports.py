@@ -267,6 +267,15 @@ def test_refused_file_stores_nothing() -> None:
     assert _stored() == (0, 0, 0, 0)
 
 
+def test_alpian_currency_after_the_overview_stores_nothing() -> None:
+    data = (FIXTURES.parent / "alpian_pdf" / "currency_after_subtotal.pdf").read_bytes()
+    with pytest.raises(StatementError) as exc:
+        import_statement(filename="alpian.pdf", data=data, new_institution="Alpian", now=NOW)
+    assert _code(exc) == "bad_file"
+    assert _stored() == (0, 0, 0, 0)
+    assert BalanceSnapshot.objects.count() == 0
+
+
 def test_unknown_format_refused() -> None:
     with pytest.raises(StatementError) as exc:
         import_statement(filename="x.csv", data=b"a,b\n1,2\n", new_institution="x", now=NOW)

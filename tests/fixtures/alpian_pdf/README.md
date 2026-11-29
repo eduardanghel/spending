@@ -26,3 +26,7 @@ transactions 42.5, 119.1, 195.6, 283.5, 396.9, 453.5, 515.9.
 | `statement.pdf` | as above |
 | `bad_total.pdf` | CHF end balance in the Overview is 121.00 |
 | `changed_header.pdf` | the "Debit" header reads "Amount" |
+| `footer.pdf` | a two-line page footer (`Alpian SA, … Page 2 of 2`, `Confidential`) at the foot of page 2, across the Type and Narrative columns |
+| `currency_after_subtotal.pdf` | after the Overview rows, a `Total` line, then `GBP 5.00 0.00 0.00 5.00` |
+| `second_iban.pdf` | `Correspondent IBAN GB82WEST12345698765432` (valid checksum) above the title |
+| `bad_iban.pdf` | the account IBAN is `CH5604835012345678008`, which fails the mod-97 check |

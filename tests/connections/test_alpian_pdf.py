@@ -4,6 +4,7 @@ from datetime import date
 from pathlib import Path
 from types import ModuleType
 
+import pdfplumber
 import pytest
 from fpdf import FPDF
 
@@ -253,3 +254,89 @@ def test_a_row_with_both_debit_and_credit_is_rejected(
     chf = ALPIAN_PDF_IMPORTER.parse(generated(tmp_path, monkeypatch, overview, rows)).accounts[0]
     assert [r.amount for r in chf.rows] == [-3000]
     assert [(r.index, r.reason) for r in chf.rejected] == [(0, "ambiguous_direction")]
+
+
+def test_a_page_footer_inside_a_table_leaves_the_last_row_alone() -> None:
+    # The footer sits in the Type and Narrative columns with nothing else on its lines,
+    # just like a wrapped cell, but far below the last row.
+    chf = ALPIAN_PDF_IMPORTER.parse(fixture("footer.pdf")).accounts[0]
+    assert chf.rows == ALPIAN_PDF_IMPORTER.parse(fixture()).accounts[0].rows
+    last = chf.rows[-1]
+    assert last.merchant_raw == "B. Example"
+    assert last.description == "Outgoing Local Payment: B. Example"
+
+
+def test_a_table_resumes_after_a_footer_on_the_next_page(tmp_path: Path) -> None:
+    # The footer ends the table for its page only: the next page's header starts it again.
+    module = _generator()
+    path = tmp_path / "s.pdf"
+    module._build(path, footer=module.FOOTER, rows_per_page=1)
+    with pdfplumber.open(path) as pdf:
+        assert len(pdf.pages) == 3
+    chf = ALPIAN_PDF_IMPORTER.parse(path.read_bytes()).accounts[0]
+    assert chf.rows == ALPIAN_PDF_IMPORTER.parse(fixture()).accounts[0].rows
+
+
+def test_a_footer_just_under_a_full_page_leaves_the_last_row_alone(tmp_path: Path) -> None:
+    # The table runs down to the footer band, so the footer is barely below the wrap.
+    module = _generator()
+    path = tmp_path / "s.pdf"
+    module._build(path, footer=module.FOOTER, first_row=268)
+    chf = ALPIAN_PDF_IMPORTER.parse(path.read_bytes()).accounts[0]
+    assert chf.rows == ALPIAN_PDF_IMPORTER.parse(fixture()).accounts[0].rows
+
+
+def test_a_wrapped_cell_further_down_still_joins_its_row(tmp_path: Path) -> None:
+    # Twice the fixture's spacing: only the footer band, not distance, marks a footer.
+    module = _generator()
+    path = tmp_path / "s.pdf"
+    module._build(path, footer=module.FOOTER, wrap_gap=8)
+    second = ALPIAN_PDF_IMPORTER.parse(path.read_bytes()).accounts[0].rows[1]
+    assert second.description == "Outgoing Local Payment: B. Example"
+
+
+def test_a_currency_after_the_overview_stops_is_bad_file() -> None:
+    # The Overview ends at the "Total" line, and the GBP balance after it would be lost.
+    assert refusal(fixture("currency_after_subtotal.pdf")) == "bad_file"
+
+
+def test_page_one_text_after_the_overview_is_still_allowed(tmp_path: Path) -> None:
+    # Only a line shaped like an Overview row is refused, not any capitalised word.
+    module = _generator()
+    path = tmp_path / "s.pdf"
+    module._build(
+        path,
+        overview_tail=(("Total", "", "", "", ""), ("BIC", "ALPICHGG"), ("TEL", "022 555 01 23")),
+    )
+    assert ALPIAN_PDF_IMPORTER.parse(path.read_bytes()) == ALPIAN_PDF_IMPORTER.parse(fixture())
+
+
+def test_a_currency_with_blank_cells_after_the_overview_stops_is_bad_file(
+    tmp_path: Path,
+) -> None:
+    module = _generator()
+    path = tmp_path / "s.pdf"
+    module._build(path, overview_tail=(("Total", "", "", "", ""), ("GBP", "5.00", "", "", "5.00")))
+    assert refusal(path.read_bytes()) == "bad_file"
+
+
+def test_the_account_key_is_the_iban_under_the_title() -> None:
+    # The other IBAN comes first on the page and passes its checksum, so only the
+    # title anchor tells them apart.
+    accounts = ALPIAN_PDF_IMPORTER.parse(fixture("second_iban.pdf")).accounts
+    assert [a.external_id for a in accounts] == [
+        statement_account_id("alpian_pdf", f"{IBAN} {currency}") for currency in ("CHF", "USD")
+    ]
+    assert accounts[0].name.endswith("8009 CHF")
+
+
+def test_an_iban_with_a_bad_checksum_is_bad_file() -> None:
+    assert refusal(fixture("bad_iban.pdf")) == "bad_file"
+
+
+def test_no_iban_under_the_title_is_bad_file(tmp_path: Path) -> None:
+    # An IBAN elsewhere on the page doesn't stand in for the account's.
+    module = _generator()
+    path = tmp_path / "s.pdf"
+    module._build(path, iban="", above_title=f"IBAN {IBAN}")
+    assert refusal(path.read_bytes()) == "bad_file"
