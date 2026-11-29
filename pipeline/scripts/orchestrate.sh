@@ -46,7 +46,8 @@
 # blocked-by-pipeline, or a dependency still open), or, for ordinary issues, while a priority
 # issue holds the pipeline or a deploy fix waits for verification. A review, fix, verify or
 # build that ends without a result 3 times files a pipeline bug (pipeline_bug.py), and the
-# item waits on it, labelled blocked-by-pipeline.
+# item waits on it, labelled blocked-by-pipeline. That bug is per mode, not per item, and
+# while it's open the mode starts nothing except pipeline work.
 #
 # Side steps (the corrections apply, follow-up collection, the release email) file a
 # pipeline bug when they fail, and are skipped while a pipeline bug for them is open.
@@ -180,10 +181,13 @@ fi
 # An agent run that keeps ending without a result may be the pipeline's fault or the
 # agent's. Either way it becomes a pipeline bug carrying the last runs' logs, and the item
 # waits on it (blocked-by-pipeline) instead of looping. The fix agent works out the cause.
-file_capped() {  # $1 = mode, $2 = issue or PR, $3 = runs so far
+# The signature names the mode but not the item: ten items failing the same way are one
+# fault, so they share one bug, and each later item adds itself to it. The mode pauses at
+# once, for the rest of this pass too.
+file_capped() {  # $1 = mode, $2 = issue or PR
   local err logs id url bug jobs jid jname
   err=$(mktemp); logs=$(mktemp)
-  echo "agent-$1 run ended without a result $3 times for #$2" > "$err"
+  echo "run ended without a result $MAX_ATTEMPTS times" > "$err"
   gh run list -R "$R" --workflow agent.yml --limit 100 --json databaseId,displayTitle,url |
     jq -r --arg t "Agent $1 #$2" '[.[] | select(.displayTitle == $t)][:3][] | "\(.databaseId) \(.url)"' |
     while read -r id url; do
@@ -202,7 +206,30 @@ file_capped() {  # $1 = mode, $2 = issue or PR, $3 = runs so far
       done <<<"$jobs"
     done > "$logs"
   bug=$(file_bug "agent-$1" "$err" "$logs" "$2")
-  log "#$2: the $1 agent ended without a result $3 times; it waits on pipeline bug #$bug"
+  log "#$2: the $1 agent ended without a result $MAX_ATTEMPTS times; it waits on pipeline bug #$bug"
+  open_steps=$(printf '%s\nagent-%s\n' "$open_steps" "$1" | sed '/^$/d' | sort -u)
+}
+
+# Whether an issue, or a PR's issue, is labelled pipeline, read from the snapshot.
+is_pipeline_item() {  # $1 = number, $2 = pr|issue
+  local n="$1"
+  if [ "$2" = pr ]; then
+    n=$(snap --argjson p "$1" '[.prs[] | select(.number == $p)][0].headRefName // ""
+          | capture("^claude/issue-(?<n>[0-9]+)$").n // empty')
+    [ -n "$n" ] || return 1
+  fi
+  [ "$(snap --argjson n "$n" '[.issues[] | select(.number == $n)][0].labels // [] | any(.name == "pipeline")')" = true ]
+}
+
+# An open pipeline bug for a mode (step agent-<mode>) pauses that mode for every item until
+# it's fixed: there's one bug, so there's one fix, and runs that would fail the same way
+# don't start. Pipeline work is exempt in every mode, or a paused build or review would
+# stop the pipeline from fixing itself. Call it before an item's labels change.
+mode_paused() {  # $1 = mode, $2 = number, $3 = pr|issue
+  grep -qxF "agent-$1" <<<"$open_steps" || return 1
+  if is_pipeline_item "$2" "$3"; then return 1; fi
+  if [ "$3" = pr ]; then log "PR #$2: $1 runs are paused until the agent-$1 pipeline bug is fixed"
+  else log "#$2: $1 runs are paused until the agent-$1 pipeline bug is fixed"; fi
 }
 
 # Whether an issue, or a PR's issue, is a pipeline bug. Its own runs hitting the cap go to
@@ -227,11 +254,12 @@ dispatch_capped() {  # $1 = mode, $2 = number, $3 = pr|issue
       act gh "$3" edit "$2" -R "$R" --add-label needs-human
       act gh "$3" comment "$2" -R "$R" --body "@$OWNER The $1 agent failed $MAX_ATTEMPTS times in a row without a result on this pipeline fix, so it's parked. The run logs are in the Actions tab. Reply here to retry."
     else
-      file_capped "$1" "$2" "$tries"
+      file_capped "$1" "$2"
     fi
     asked=true
     return
   fi
+  if mode_paused "$1" "$2" "$3"; then return; fi
   ensure_label "try-$((tries + 1))"
   act gh "$3" edit "$2" -R "$R" --add-label "try-$((tries + 1))"
   dispatch "$1" "$2"
@@ -538,6 +566,7 @@ ships() { awk 'NF && !/^docs\// && !/\.md$/ { f = 1 } END { exit !f }'; }
 # The agent's rebase run, twice in a row at most, then Eddie. $info is the PR's snapshot.
 dispatch_rebase() {  # $1 = PR
   local n
+  if mode_paused rebase "$1" pr; then return; fi
   n=$(count_labels rebase- <<<"$info")
   if [ "$n" -lt 2 ]; then
     ensure_label "rebase-$((n + 1))" BFD4F2
@@ -795,7 +824,12 @@ if [ "$deploy_busy" = false ] && [ -n "$last" ] && [ "$last_ok" = false ]; then
     for l in $(jq -r --argjson n "$fixing" '.[] | select(.number == $n) | .labels[].name | select(startswith("wait-"))' <<<"$open"); do
       act gh issue edit "$fixing" -R "$R" --remove-label "$l"
     done
-    act gh issue edit "$fixing" -R "$R" --remove-label verifying --add-label ready
+    # Its builds produced a fix that merged, so they don't count towards the attempt cap.
+    back=(--remove-label verifying --add-label ready)
+    for l in $(jq -r --argjson n "$fixing" '.[] | select(.number == $n) | .labels[].name | select(startswith("attempt-"))' <<<"$open"); do
+      back+=(--remove-label "$l")
+    done
+    act gh issue edit "$fixing" -R "$R" "${back[@]}"
     act gh issue comment "$fixing" -R "$R" --body "The staging deploy failed again at $(jq -r '.headSha[:7]' <<<"$last") ($conclusion): $(jq -r .url <<<"$last"). Back to a build."
     exit $AGAIN
   fi
@@ -971,10 +1005,11 @@ start_issue() {  # $1 = issue, $2 = urgent|ordinary
       return
     fi
     # The new pipeline bug goes first on the next pass.
-    file_capped "$mode" "$n" "$a"
+    file_capped "$mode" "$n"
     asked=true
     return
   fi
+  if mode_paused "$mode" "$n" issue; then return; fi
   if ! room "$2"; then log "#$n waits for a free run"; return; fi
   ensure_label "attempt-$((a + 1))"
   act gh issue edit "$n" -R "$R" --add-label in-progress --add-label "attempt-$((a + 1))"
@@ -1002,6 +1037,7 @@ start_pr() {  # $1 = PR, $2 = urgent|ordinary
       # Eddie commented on the PR: do what he asked now, whatever CI or the review say. This
       # isn't a numbered fix round, so it doesn't count towards the cap. The label is removed
       # in the same pass, or the next pass would dispatch the same fix again.
+      if mode_paused fix "$pr" pr; then return; fi
       log "PR #$pr: Eddie commented; dispatching a fix for his feedback"
       # Whatever the fix run does, this head needs a fresh review that reads his points.
       # Without this, an approved head could merge if the fix run died without pushing.
@@ -1037,6 +1073,7 @@ start_pr() {  # $1 = PR, $2 = urgent|ordinary
       [ "${pr_step[$pr]}" = fix-ci ] || blocked_reason="the independent review requested changes"
       n=$(count_labels fix- <<<"$info")
       if [ "$n" -lt "$MAX_FIX" ]; then
+        if mode_paused fix "$pr" pr; then return; fi
         ensure_label "fix-$((n + 1))" BFD4F2
         act gh pr edit "$pr" -R "$R" --add-label "fix-$((n + 1))"
         dispatch fix "$pr"
@@ -1049,6 +1086,7 @@ start_pr() {  # $1 = PR, $2 = urgent|ordinary
           if has_label final-fix <<<"$info"; then
             ask_pr "$pr" "The arbiter asked for one final fix, but no new commit came of it. Needs your judgement."
           else
+            if mode_paused fix "$pr" pr; then return; fi
             ensure_label final-fix B60205
             act gh pr edit "$pr" -R "$R" --add-label final-fix
             dispatch fix "$pr"
@@ -1056,6 +1094,7 @@ start_pr() {  # $1 = PR, $2 = urgent|ordinary
         elif has_label arbitrated <<<"$info"; then
           ask_pr "$pr" "The review still finds blocking problems after the arbiter ruled. The arbiter's ruling and the latest review are above."
         else
+          if mode_paused arbitrate "$pr" pr; then return; fi
           ensure_label arbitrated 5319E7
           act gh pr edit "$pr" -R "$R" --add-label arbitrated
           dispatch_capped arbitrate "$pr" pr
@@ -1068,9 +1107,15 @@ start_pr() {  # $1 = PR, $2 = urgent|ordinary
 
 # Start-list item 5: Eddie replied on a human task, and an agent reads it against the task's
 # steps. It starts whatever `holding` says, since his reply may be what unblocks things.
+# human-reply stays until a run is really starting. A capped item joins the pipeline bug
+# with its reply unread, so the release after the fix brings it back to the start list.
 start_human() {  # $1 = issue
+  local tries
   outcome=skipped
   if has_run "$1"; then log "#$1 has an agent run in flight"; return; fi
+  tries=$(snap --argjson n "$1" '[.issues[] | select(.number == $n)][0]' | count_labels try-)
+  if [ "$tries" -ge "$MAX_ATTEMPTS" ]; then dispatch_capped human "$1" issue; return; fi
+  if mode_paused human "$1" issue; then return; fi
   if ! room ordinary; then log "#$1 waits for a free run"; return; fi
   log "#$1: Eddie replied on a human task; reading it"
   act gh issue edit "$1" -R "$R" --remove-label human-reply

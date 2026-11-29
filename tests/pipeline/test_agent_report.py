@@ -107,6 +107,141 @@ def test_build_done_from_result_file_opens_the_pr(tmp_path: Path) -> None:
     assert ["workflow", "run", "ci.yml", "-R", "o/r", "--ref", "claude/issue-42"] in calls
 
 
+ATTEMPTS = json.dumps({"labels": [{"name": "bug"}, {"name": "attempt-1"}, {"name": "attempt-2"}]})
+
+
+def _cleared(calls: list[list[str]]) -> list[str]:
+    """The attempt-N labels the report took off the issue."""
+    out = []
+    for c in calls:
+        if c[:2] == ["issue", "edit"]:
+            out += [c[i + 1] for i, a in enumerate(c) if a == "--remove-label"]
+    return [lb for lb in out if lb.startswith("attempt-")]
+
+
+def test_a_build_that_opened_a_pr_gives_back_its_attempts(tmp_path: Path) -> None:
+    # The attempt cap counts builds that ended without a result. One that opened a PR did
+    # its job, so a later build of the same issue (its verify failed) starts from zero.
+    result_file = _result_file(tmp_path, {"status": "done", "title": "t", "summary": "s"})
+    result, calls = _run(
+        tmp_path,
+        MODE="build",
+        NUMBER="42",
+        BRANCH="claude/issue-42",
+        RESULT_FILE=result_file,
+        FAKE_VIEW=ATTEMPTS,
+    )
+    assert result.returncode == 0, result.stderr
+    assert sorted(_cleared(calls)) == ["attempt-1", "attempt-2"]
+
+
+def test_a_build_with_no_change_gives_back_its_attempts(tmp_path: Path) -> None:
+    result, calls = _run(
+        tmp_path,
+        MODE="build",
+        NUMBER="42",
+        BRANCH="claude/issue-42",
+        RESULT=json.dumps({"status": "no_change", "summary": "Nothing to fix."}),
+        FAKE_VIEW=ATTEMPTS,
+    )
+    assert result.returncode == 0, result.stderr
+    assert sorted(_cleared(calls)) == ["attempt-1", "attempt-2"]
+
+
+def test_an_incomplete_build_keeps_its_attempts(tmp_path: Path) -> None:
+    # Partial progress still counts, or a build that never finishes would never be capped.
+    result, calls = _run(
+        tmp_path,
+        MODE="build",
+        NUMBER="42",
+        BRANCH="claude/issue-42",
+        RESULT=json.dumps({"status": "incomplete", "summary": "Half done."}),
+        FAKE_VIEW=ATTEMPTS,
+    )
+    assert result.returncode == 0, result.stderr
+    assert _cleared(calls) == []
+
+
+def _vfails(*n: int) -> str:
+    names = ["verifying", "bug", *[f"vfail-{i}" for i in n]]
+    return json.dumps({"labels": [{"name": x} for x in names]})
+
+
+def _labels_changed(calls: list[list[str]], flag: str) -> list[str]:
+    out = []
+    for c in calls:
+        if c[:2] == ["issue", "edit"]:
+            out += [c[i + 1] for i, a in enumerate(c) if a == flag]
+    return out
+
+
+def _verify_fail(
+    tmp_path: Path, view: str
+) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+    return _run(
+        tmp_path,
+        MODE="verify",
+        NUMBER="42",
+        RESULT=json.dumps({"status": "fail", "summary": "The total is wrong."}),
+        FAKE_VIEW=view,
+    )
+
+
+def test_a_failed_verify_is_counted_and_rebuilt(tmp_path: Path) -> None:
+    result, calls = _verify_fail(tmp_path, _vfails(1))
+    assert result.returncode == 0, result.stderr
+    added = _labels_changed(calls, "--add-label")
+    assert "vfail-2" in added and "ready" in added
+    assert "needs-human" not in added
+
+
+def test_the_third_failed_verify_asks_eddie(tmp_path: Path) -> None:
+    # Builds that open a PR or find nothing to change give back their attempts, so only
+    # this count stops verify-fail -> build -> verify-fail from going round for ever.
+    result, calls = _verify_fail(tmp_path, _vfails(1, 2))
+    assert result.returncode == 0, result.stderr
+    added = _labels_changed(calls, "--add-label")
+    assert "vfail-3" in added and "needs-human" in added
+    comments = [c for c in calls if c[:2] == ["issue", "comment"]]
+    assert any(_body(c).startswith("@owner") and "3 times" in _body(c) for c in comments)
+
+    # It keeps asking on every later failure, until a verify passes.
+    (tmp_path / "b").mkdir()
+    result, calls = _verify_fail(tmp_path / "b", _vfails(1, 2, 3))
+    assert result.returncode == 0, result.stderr
+    assert "needs-human" in _labels_changed(calls, "--add-label")
+
+
+def test_builds_keep_the_verify_fail_count(tmp_path: Path) -> None:
+    # Both cycles: a build that finds nothing to change, and one that opens another PR.
+    for status, extra in (("no_change", {}), ("done", {"title": "t"})):
+        (tmp_path / status).mkdir()
+        result, calls = _run(
+            tmp_path / status,
+            MODE="build",
+            NUMBER="42",
+            BRANCH="claude/issue-42",
+            RESULT=json.dumps({"status": status, "summary": "s", **extra}),
+            FAKE_VIEW=_vfails(1, 2),
+        )
+        assert result.returncode == 0, result.stderr
+        assert not [
+            lb for lb in _labels_changed(calls, "--remove-label") if lb.startswith("vfail-")
+        ]
+
+
+def test_a_passed_verify_clears_the_count(tmp_path: Path) -> None:
+    result, calls = _run(
+        tmp_path,
+        MODE="verify",
+        NUMBER="42",
+        RESULT=json.dumps({"status": "pass", "summary": "ok"}),
+        FAKE_VIEW=_vfails(1, 2),
+    )
+    assert result.returncode == 0, result.stderr
+    assert {"vfail-1", "vfail-2"} <= set(_labels_changed(calls, "--remove-label"))
+
+
 def _rate(left: int, reset_in: int) -> str:
     reset = int(time.time()) + reset_in
     bucket = {"limit": 1000, "remaining": left, "reset": reset}

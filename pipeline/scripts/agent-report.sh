@@ -24,6 +24,8 @@ field() { jq -r --arg k "$1" '.[$k] // empty' <<<"$json"; }
 status=$(field status); title=$(field title); summary=$(field summary)
 question=$(field question); why=$(field why)
 run="[run]($RUN_URL)"
+# Failed verifications of one issue before Eddie is asked (vfail-N, cleared when it passes).
+MAX_VFAILS=3
 
 clear_tries() {  # $1 = pr|issue: a completed review/verify resets its retry counter
   local l
@@ -33,6 +35,17 @@ clear_tries() {  # $1 = pr|issue: a completed review/verify resets its retry cou
 }
 
 has_correction() { jq -e '[.labels[].name] | index("correction") != null' >/dev/null; }
+
+# The attempt cap counts plan and build runs that ended without a result. A build that
+# opened or updated a PR, or found nothing to change, did its job, so a later build of the
+# same issue (after a failed verify, say) starts again from zero. An incomplete one still
+# counts, or a build that never finishes would never be capped.
+clear_attempts() {
+  local l
+  for l in $(gh issue view "$NUMBER" -R "$R" --json labels | jq -r '.labels[].name | select(startswith("attempt-"))'); do
+    gh issue edit "$NUMBER" -R "$R" --remove-label "$l" >/dev/null || true
+  done
+}
 
 clear_waits() {  # verify "not yet" rounds on this issue
   local l
@@ -179,17 +192,20 @@ Issue: #$NUMBER · $run
       gh pr create -R "$R" --base staging --head "$BRANCH" --title "$title" --body "$body" "${labels[@]}" >/dev/null
     fi
     if [ "$carry" = true ]; then gh issue edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true; fi
+    clear_attempts
     gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
 
   build:no_change)
     # Nothing to fix, so there's no PR. Check the issue again on staging instead; the
-    # orchestrator redeploys first for a failed deploy. The attempt cap still applies.
+    # orchestrator redeploys first for a failed deploy. The build did its job, so its
+    # attempts are given back; the vfail-N count caps the verify-fail cycle instead.
     if ! gh issue view "$NUMBER" -R "$R" --json labels | jq -e '[.labels[].name] | index("bug")' >/dev/null; then
       gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
       gh issue comment "$NUMBER" -R "$R" --body "The build said no change was needed, but that's only for bugs. Retrying · $run" >/dev/null
       exit 1
     fi
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress --remove-label ready --add-label verifying >/dev/null
+    clear_attempts
     gh issue comment "$NUMBER" -R "$R" --body "### No code change needed · $run
 
 $summary
@@ -330,6 +346,9 @@ $summary$marker" >/dev/null
 
   verify:pass)
     clear_tries issue; clear_waits
+    for l in $(gh issue view "$NUMBER" -R "$R" --json labels | jq -r '.labels[].name | select(startswith("vfail-"))'); do
+      gh issue edit "$NUMBER" -R "$R" --remove-label "$l" >/dev/null || true
+    done
     gh issue comment "$NUMBER" -R "$R" --body "### Verified on staging ($SHA) · $run
 
 $summary" >/dev/null
@@ -337,13 +356,22 @@ $summary" >/dev/null
     gh issue close "$NUMBER" -R "$R" --reason completed >/dev/null ;;
 
   verify:fail)
+    # Builds that open a PR or find nothing to change give back their attempts, so this
+    # count is what stops verify-fail, build, verify-fail from going round for ever. From
+    # the third failure on, Eddie is asked each time; his reply lets the build go ahead.
     clear_tries issue; clear_waits
+    vfails=$(gh issue view "$NUMBER" -R "$R" --json labels | jq '[.labels[].name | select(startswith("vfail-"))] | length')
+    vfails=$((vfails + 1))
+    gh label create "vfail-$vfails" -R "$R" --color EDEDED --force >/dev/null || true
     gh issue comment "$NUMBER" -R "$R" --body "### Verification failed on staging ($SHA) · $run
 
 $summary
 
 Re-queued as a bug. The next build run reads this report." >/dev/null
-    gh issue edit "$NUMBER" -R "$R" --remove-label verifying --add-label bug --add-label ready >/dev/null ;;
+    gh issue edit "$NUMBER" -R "$R" --remove-label verifying --add-label bug --add-label ready --add-label "vfail-$vfails" >/dev/null
+    if [ "$vfails" -ge "$MAX_VFAILS" ]; then
+      ask_owner "$NUMBER" "Verification failed $vfails times" "The fix for this issue has failed verification on staging $vfails times, so it's parked before another build. The latest report is above. Reply with how to proceed, and the build goes ahead with your reply."
+    fi ;;
 
   verify:wait)
     # Not checkable yet (a scheduled job hasn't fired, say). Stay in verification and

@@ -154,7 +154,10 @@ else:
     sys.stdout.write(out.stdout)
 """
 
-FAKE_PIPELINE_BUG = """import os, shutil, sys
+FAKE_PIPELINE_BUG = """import json, os, shutil, sys
+if os.environ.get("FAKE_BUG_ARGS"):
+    with open(os.environ["FAKE_BUG_ARGS"], "a") as f:
+        f.write(json.dumps(sys.argv[1:]) + "\\n")
 if "--open-steps" in sys.argv:
     sys.stdout.write(os.environ.get("FAKE_OPEN_STEPS", ""))
     sys.exit(int(os.environ.get("FAKE_OPEN_STEPS_RC", "0")))
@@ -387,6 +390,26 @@ def test_no_release_while_the_bug_is_unfixed(tmp_path: Path) -> None:
     assert RELEASE not in _acts(result)
 
 
+def test_closed_mode_bug_releases_every_item_it_blocked(tmp_path: Path) -> None:
+    # One bug for a mode blocks every item that hit its cap: issues and PRs alike.
+    state = _state(
+        [
+            _issue(10, "blocked-by-pipeline", "attempt-3"),
+            _issue(11, "blocked-by-pipeline", "attempt-3"),
+            _issue(77, "pipeline", "bug", state="CLOSED"),
+        ],
+        prs=[_pr(20, 12, "agent-pr", "blocked-by-pipeline", "try-3")],
+        comments={n: ["Waiting on pipeline bug #77."] for n in ("10", "11", "20")},
+    )
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    acts = _acts(result)
+    freed = (("issue", 10, "attempt-3"), ("issue", 11, "attempt-3"), ("pr", 20, "try-3"))
+    for kind, n, counter in freed:
+        edit = f"gh {kind} edit {n} -R o/r --remove-label blocked-by-pipeline"
+        assert f"{edit} --remove-label {counter}" in acts
+
+
 # --- step 7 order ----------------------------------------------------------------------
 
 
@@ -560,6 +583,156 @@ def test_capped_run_tails_each_failed_job(tmp_path: Path) -> None:
     assert "publish report line 199" in text
     assert "publish report line 149" not in text  # each job is capped on its own
     assert "brief should not be read" not in text
+
+
+def _bug_calls(path: Path) -> list[list[str]]:
+    """pipeline_bug.py's argument lists, filing calls only."""
+    calls = [json.loads(ln) for ln in path.read_text().splitlines()]
+    return [c for c in calls if "--open-steps" not in c]
+
+
+def _arg(call: list[str], name: str) -> str:
+    return call[call.index(name) + 1]
+
+
+def test_capped_runs_share_one_bug_per_mode(tmp_path: Path) -> None:
+    # Ten items failing the same way are one pipeline fault, so they share one signature:
+    # the mode, with no item number. Each item is passed as related, to wait on that bug.
+    capped = ("ready", "kind:chunk", "attempt-1", "attempt-2", "attempt-3")
+    args = tmp_path / "bug-args.jsonl"
+    result, _ = _run(
+        tmp_path, _state([_issue(1, *capped), _issue(2, *capped)]), FAKE_BUG_ARGS=str(args)
+    )
+    assert result.returncode == 10, result.stderr
+    calls = _bug_calls(args)
+    assert [_arg(c, "--related") for c in calls] == ["1", "2"]
+    assert {_arg(c, "--step") for c in calls} == {"agent-build"}
+    errors = {Path(_arg(c, "--error-file")).read_text() for c in calls}
+    assert errors == {"run ended without a result 3 times\n"}
+
+
+def test_capped_mode_pauses_the_rest_of_the_pass(tmp_path: Path) -> None:
+    # The bug filed for #1 pauses builds at once: #2 doesn't start a build that would
+    # most likely end the same way.
+    capped = _issue(1, "ready", "kind:chunk", "attempt-1", "attempt-2", "attempt-3")
+    result, _ = _run(tmp_path, _state([capped, _issue(2, "ready", "kind:chunk")]))
+    assert result.returncode == 10, result.stderr
+    assert _started(result) == []
+    assert "#2: build runs are paused" in result.stdout
+
+
+def _paused_state() -> dict[str, Any]:
+    green = _green_prs((20, 1), (21, 3))
+    issues = [
+        _issue(1, "kind:chunk"),
+        _issue(3, "pipeline", "bug"),
+        _issue(10, "ready", "kind:chunk"),
+        _issue(11, "ready", "pipeline", "bug"),
+    ]
+    state = _state(issues, prs=green["prs"])
+    state["runs"]["ci.yml"] = green["ci"]
+    return state
+
+
+def test_open_mode_bug_pauses_that_mode_only(tmp_path: Path) -> None:
+    # An open agent-review bug stops reviews for every ordinary PR, but builds go on.
+    result, _ = _run(tmp_path, _paused_state(), FAKE_OPEN_STEPS="agent-review\n")
+    assert result.returncode == 0, result.stderr
+    started = _started(result)
+    assert "review #20" not in started
+    assert "build #10" in started
+    assert "PR #20: review runs are paused" in result.stdout
+    # No try-N either: the paused review didn't use one of its tries.
+    assert "gh pr edit 20 -R o/r --add-label try-1" not in _acts(result)
+
+
+def test_paused_review_still_reviews_a_pipeline_fix(tmp_path: Path) -> None:
+    # PR #21 fixes pipeline bug #3. Pausing it too would leave the pipeline unable to fix
+    # the very fault that paused reviews.
+    result, _ = _run(tmp_path, _paused_state(), FAKE_OPEN_STEPS="agent-review\n")
+    assert result.returncode == 0, result.stderr
+    assert "review #21" in _started(result)
+
+
+def test_paused_build_still_builds_a_pipeline_issue(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _paused_state(), FAKE_OPEN_STEPS="agent-build\n")
+    assert result.returncode == 0, result.stderr
+    started = _started(result)
+    assert "build #11" in started
+    assert "build #10" not in started
+    assert "#10: build runs are paused" in result.stdout
+    assert not any(a.startswith("gh issue edit 10") for a in _acts(result))
+    # Reviews aren't paused by a build bug.
+    assert "review #20" in started
+
+
+def test_item_capped_while_paused_joins_the_open_bug(tmp_path: Path) -> None:
+    # An item already at its cap still joins the open bug, so it's labelled
+    # blocked-by-pipeline and gets fresh tries when the bug closes.
+    capped = _issue(1, "ready", "kind:chunk", "attempt-1", "attempt-2", "attempt-3")
+    args = tmp_path / "bug-args.jsonl"
+    result, _ = _run(
+        tmp_path, _state([capped]), FAKE_OPEN_STEPS="agent-build\n", FAKE_BUG_ARGS=str(args)
+    )
+    assert result.returncode == 10, result.stderr
+    calls = _bug_calls(args)
+    assert [(_arg(c, "--step"), _arg(c, "--related")) for c in calls] == [("agent-build", "1")]
+
+
+TRIES = ("try-1", "try-2", "try-3")
+
+
+def test_capped_human_run_keeps_its_reply_through_the_bug(tmp_path: Path) -> None:
+    # Pass 1: the human run is at its cap. It joins the bug and keeps human-reply, or
+    # Eddie's unread reply would be lost once the bug's release clears the tries.
+    args = tmp_path / "bug-args.jsonl"
+    capped = _issue(8, "human-task", "needs-human", "human-reply", *TRIES)
+    result, _ = _run(tmp_path / "a", _state([capped]), FAKE_BUG_ARGS=str(args))
+    assert result.returncode == 10, result.stderr
+    assert [(_arg(c, "--step"), _arg(c, "--related")) for c in _bug_calls(args)] == [
+        ("agent-human", "8")
+    ]
+    assert CLEAR_REPLY not in _acts(result)
+    assert HUMAN_RUN not in _acts(result)
+
+    # Pass 2: the bug closed, so the item is released with fresh tries.
+    waiting = _issue(8, "human-task", "needs-human", "human-reply", "blocked-by-pipeline", *TRIES)
+    state = _state(
+        [waiting, _issue(77, "pipeline", "bug", state="CLOSED")],
+        comments={"8": ["Waiting on pipeline bug #77."]},
+    )
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode in (0, 10), result.stderr
+    release = "gh issue edit 8 -R o/r --remove-label blocked-by-pipeline"
+    assert f"{release} --remove-label try-1 --remove-label try-2 --remove-label try-3" in _acts(
+        result
+    )
+
+    # Pass 3: the reply is still unread, so the human run starts again.
+    result, _ = _run(tmp_path / "c", _state(_reply()))
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["human #8"]
+
+
+def test_capped_human_run_joins_the_bug_while_paused(tmp_path: Path) -> None:
+    # At try-3 while agent-human is paused, it joins the open bug instead of waiting. If it
+    # waited, its next run after the fix would hit the cap and reopen the bug at once.
+    args = tmp_path / "bug-args.jsonl"
+    capped = _issue(8, "human-task", "needs-human", "human-reply", *TRIES)
+    result, _ = _run(
+        tmp_path, _state([capped]), FAKE_OPEN_STEPS="agent-human\n", FAKE_BUG_ARGS=str(args)
+    )
+    assert result.returncode == 10, result.stderr
+    assert [_arg(c, "--related") for c in _bug_calls(args)] == ["8"]
+    assert "human runs are paused" not in result.stdout
+    assert CLEAR_REPLY not in _acts(result)
+
+
+def test_paused_human_run_keeps_its_reply(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _state(_reply()), FAKE_OPEN_STEPS="agent-human\n")
+    assert result.returncode == 0, result.stderr
+    assert "#8: human runs are paused" in result.stdout
+    assert _acts(result) == []
 
 
 # --- an agent PR's step, read from the snapshot ------------------------------------------
@@ -919,9 +1092,10 @@ def test_caps_are_clamped(tmp_path: Path) -> None:
 
 
 def test_filed_bug_looks_again_even_after_starting(tmp_path: Path) -> None:
-    # The capped build files a pipeline bug, which only a new pass will start.
+    # The capped build files a pipeline bug, which only a new pass will start. #2 is
+    # pipeline work, so the build pause that bug brings doesn't stop it.
     capped = _issue(1, "ready", "kind:chunk", "attempt-1", "attempt-2", "attempt-3")
-    result, _ = _run(tmp_path, _state([capped, _issue(2, "ready", "kind:chunk")]))
+    result, _ = _run(tmp_path, _state([capped, _issue(2, "ready", "pipeline", "bug")]))
     assert result.returncode == 10, result.stderr
     assert _started(result) == ["build #2"]
 
@@ -1578,6 +1752,29 @@ def test_only_deploy_fix_merges_when_broken(tmp_path: Path) -> None:
     result, _ = _run(tmp_path / "c", state)
     assert result.returncode == 0, result.stderr
     assert _merged(result) == []
+
+
+def test_deploy_fix_sent_back_twice_is_not_a_pipeline_failure(tmp_path: Path) -> None:
+    # Its builds opened PRs that merged, and each deploy failed again. Each time it goes
+    # back to a build with its attempts given back, so a third build is a build like any
+    # other, not "ended without a result 3 times".
+    state = _state([_issue(6, "verifying", "bug", "deploy-failure", "attempt-1", "attempt-2")])
+    _broken(state)
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 10, result.stderr
+    back = [
+        a for a in _acts(result) if a.startswith("gh issue edit 6") and "--add-label ready" in a
+    ]
+    assert back, _acts(result)
+    assert "--remove-label attempt-1" in back[0] and "--remove-label attempt-2" in back[0]
+
+    state["issues"] = [_issue(6, "ready", "bug", "deploy-failure")]
+    state["prs"] = [_pr(30, 6, "agent-pr", state="MERGED")]
+    state["comments"] = {"6": ["Merged in #30. It will be verified on staging after the deploy."]}
+    result, _ = _run(tmp_path / "b", state, FAKE_BUG_ARGS=str(tmp_path / "bugs"))
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["build #6"]
+    assert "--step" not in (tmp_path / "bugs").read_text()  # no pipeline bug filed
 
 
 def test_verify_waits_while_staging_is_broken(tmp_path: Path) -> None:

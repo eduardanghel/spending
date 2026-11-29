@@ -211,3 +211,42 @@ def test_open_steps_skips_bugs_being_verified() -> None:
     # A verifying bug's fix has landed, so its step runs again: that run is the evidence.
     bugs = [_bug(5, "release-email:boom", 1, verifying=True), _bug(5, "agent-fix:x", 2)]
     assert pb.open_steps(bugs) == ["agent-fix"]
+
+
+def _main(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, related: str) -> None:
+    err = tmp_path / "err.txt"
+    err.write_text("run ended without a result 3 times\n")
+    log = tmp_path / "log.txt"
+    log.write_text("log line\n")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("DRY_RUN", "false")
+    argv = ["pipeline_bug.py", "--step", "agent-review", "--error-file", str(err)]
+    argv += ["--log-file", str(log), "--run-url", "https://run/1", "--related", related]
+    monkeypatch.setattr(sys, "argv", argv)
+    pb.main()
+
+
+def test_second_capped_item_joins_the_open_bug(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Another item hitting the same mode's cap is the same fault: no new bug. The bug gets
+    # a comment naming the item, even inside the quiet hour, and the item waits on it.
+    sig = "agent-review:run ended without a result 3 times"
+    monkeypatch.setattr(pb, "open_bugs", lambda repo: [_bug(5, sig, 7)])
+    monkeypatch.setattr(pb, "datetime", type("D", (), {"now": staticmethod(lambda tz: NOW)}))
+    with _FakeGh() as gh:
+        _main(monkeypatch, tmp_path, "42")
+    assert capsys.readouterr().out == "7\n"
+    assert not any(c[:2] == ("issue", "create") for c in gh.calls)
+    on_bug = [c for c in gh.calls if c[:3] == ("issue", "comment", "7")]
+    assert len(on_bug) == 1
+    assert "#42" in on_bug[0][-1]
+    assert ("issue", "edit", "42", "-R", "o/r", "--add-label", "blocked-by-pipeline") in gh.calls
+
+
+def test_joining_the_bug_twice_comments_once() -> None:
+    # A rerun after a half-failed pass mustn't list the same item again.
+    view = '{"comments": [{"body": "#42 also waits on this."}], "labels": []}'
+    with _FakeGh(view=view) as gh:
+        pb.join_bug("o/r", "7", "42")
+    assert not any(c[:2] == ("issue", "comment") for c in gh.calls)
