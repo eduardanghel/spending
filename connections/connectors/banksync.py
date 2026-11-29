@@ -181,7 +181,7 @@ class BankSyncClient:
         if status == 409:
             recovery = body.get("recovery")
             action = recovery.get("action") if isinstance(recovery, dict) else None
-            if action == "reconnect" or body.get("code") == "reauth_required":
+            if action == "reconnect" or pcode == "reauth_required":
                 raise ConnectorError(
                     "reauth_required", status=status, reference=ref, provider_code=pcode
                 )

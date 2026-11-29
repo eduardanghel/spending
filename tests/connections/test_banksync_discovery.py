@@ -647,6 +647,56 @@ def test_every_name_taken_fails_only_that_bank(monkeypatch: pytest.MonkeyPatch) 
     assert result.connection_ids == [Connection.objects.get(external_id="b2").id]
 
 
+def fill_names(base: str, suffix: str, last: int) -> None:
+    """Take base, base + suffix and base + " (2)" ... " (last)" with non-BankSync rows."""
+    names = [base, base + suffix, *(f"{base} ({n})" for n in range(2, last + 1))]
+    Institution.objects.bulk_create(Institution(name=n, connector_type="file") for n in names)
+
+
+def test_the_last_counter_name_is_still_used() -> None:
+    fill_names("Full", " (i1)", 98)
+
+    result = discover(FakeBankSync([bank("b1", "Full", "i1")]).client(), secret_ref=REF)
+
+    assert (result.name_taken, result.institutions_created) == (0, 1)
+    assert Connection.objects.get(external_id="b1").institution.name == "Full (99)"
+
+
+def test_no_name_left_after_99_skips_only_that_bank() -> None:
+    fill_names("Full", " (i1)", 99)
+    before = Institution.objects.count()
+
+    result = discover(
+        FakeBankSync([bank("b1", "Full", "i1"), bank("b2", "Fine", "i2")]).client(),
+        secret_ref=REF,
+    )
+
+    assert result.name_taken == 1
+    assert not Institution.objects.filter(name="Full (100)").exists()
+    assert not Connection.objects.filter(external_id="b1").exists()
+    assert Institution.objects.count() == before + 1  # only Fine's
+    assert result.connection_ids == [Connection.objects.get(external_id="b2").id]
+
+
+def test_name_taken_is_counted_by_the_run_setup(keyed: SecretStore) -> None:
+    fill_names("Full", " (i1)", 99)
+    fake = FakeBankSync([bank("b1", "Full", "i1"), bank("b2", "Fine", "i2")])
+
+    plan = prepare_run(all_connections=True, build_client=fake.client)
+
+    assert plan.error is None
+    assert plan.counts["name_taken"] == 1
+    assert plan.counts["connections_created"] == 1
+
+
+def test_run_setup_has_no_name_taken_count_when_every_name_fits(keyed: SecretStore) -> None:
+    plan = prepare_run(
+        all_connections=True, build_client=FakeBankSync([bank("b1", "Fine", "i1")]).client
+    )
+
+    assert "name_taken" not in plan.counts
+
+
 def test_empty_bank_list_revokes_nothing(
     keyed: SecretStore, caplog: pytest.LogCaptureFixture
 ) -> None:
