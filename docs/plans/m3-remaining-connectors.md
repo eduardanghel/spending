@@ -534,12 +534,12 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
 `$1,080.00 $1,234.56`; an empty Account Activity page. Variant `bad_total.pdf`
 (Portfolio Value `$1,234.57`).
 
-- [ ] **Step 1:** write the generators (fonts: the built-in Helvetica; positions chosen so
+- [x] **Step 1:** write the generators (fonts: the built-in Helvetica; positions chosen so
   columns align as in R§3). Test `test_fixtures_are_current`: regenerating into a temp dir
   gives text (via `pdfplumber`) equal to the committed files' text.
-- [ ] **Step 2:** `uv run python tests/fixtures/alpian_pdf/make_fixtures.py` and the
+- [x] **Step 2:** `uv run python tests/fixtures/alpian_pdf/make_fixtures.py` and the
   Robinhood one; `uv run pytest tests/connections/test_pdf_fixtures.py -v` — PASS.
-- [ ] **Step 3: Commit** `Generate synthetic PDF statements for the importers`
+- [x] **Step 3: Commit** `Generate synthetic PDF statements for the importers`
   (Ruling for `pdfplumber` in the PR summary).
 
 ### Task 4.2: Alpian PDF importer
@@ -548,7 +548,7 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
 - Create: `connections/connectors/files/alpian_pdf.py`; register it
 - Test: `tests/connections/test_alpian_pdf.py`
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - Detection: `statement.pdf` → `alpian_pdf`; the Robinhood fixture → not Alpian; a
     non-PDF → not Alpian.
   - Two accounts: CHF (`type="current"`, rows `[+5000, -3000]`, closing
@@ -558,10 +558,10 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
   - `bad_total.pdf` → `balance_mismatch`; `changed_header.pdf` → `bad_file`.
   - A 21-page PDF (generated in the test) → `too_large`.
   - Account keys differ per currency and are stable across two parses.
-- [ ] **Step 2:** FAIL. **Step 3:** implement with `pdfplumber.open(io.BytesIO(data))`,
+- [x] **Step 2:** FAIL. **Step 3:** implement with `pdfplumber.open(io.BytesIO(data))`,
   `page.extract_words()`, grouping words into rows by `top` and into columns by the
   header words' `x0`. Check Overview totals and every running balance.
-- [ ] **Step 4:** PASS. **Step 5: Commit** `Import Alpian PDF statements`.
+- [x] **Step 4:** PASS. **Step 5: Commit** `Import Alpian PDF statements`.
 
 ### Task 4.3: Robinhood PDF importer
 
@@ -569,25 +569,25 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
 - Create: `connections/connectors/files/robinhood_pdf.py`; register it
 - Test: `tests/connections/test_robinhood_pdf.py`
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - One account, `type="broker"`, currency USD, no rows, closing
     `(2026-10-31, 123456, "USD")`; `skipped["activity_ignored"] == 0`.
   - `bad_total.pdf` → `balance_mismatch`.
   - Date `31/10/2026` reads as 31 October (day first).
-- [ ] **Step 2:** FAIL. **Step 3:** implement from page 1's words: the period line and the
+- [x] **Step 2:** FAIL. **Step 3:** implement from page 1's words: the period line and the
   four Account Summary lines (closing column). **Step 4:** PASS.
-- [ ] **Step 5: Commit** `Import Robinhood statement values`.
+- [x] **Step 5: Commit** `Import Robinhood statement values`.
 
 ### Task 4.4: Acceptance checks for chunk 4
 
 **Files:**
 - Modify: `tests/acceptance/test_imports.py`, `tests/acceptance/fixtures/statements/`
 
-- [ ] **Step 1:** `test_pdf_imports_on_staging`: in the deployed image, import both PDF
+- [x] **Step 1:** `test_pdf_imports_on_staging`: in the deployed image, import both PDF
   fixtures into throwaway connections; Alpian gives 2 accounts, 2 rows and 2 snapshots;
   Robinhood gives 1 broker account and 1 snapshot; after `fx` both snapshots have
   `amount_reporting` set. This proves `pdfplumber` and its native wheels load in Cloud Run.
-- [ ] **Step 2:** `make check` — PASS. **Commit** `Check PDF imports on staging`.
+- [x] **Step 2:** `make check` — PASS. **Commit** `Check PDF imports on staging`.
 
 ---
 

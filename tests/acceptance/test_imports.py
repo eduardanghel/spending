@@ -149,6 +149,59 @@ def test_card_csvs_on_staging(db_connection: BaseDatabaseWrapper) -> None:
     assert throwaway.leftovers() == {}
 
 
+def test_pdf_imports_on_staging(db_connection: BaseDatabaseWrapper) -> None:
+    from connections.models import Account
+    from ledger.pipeline import StageContext
+    from ledger.services.imports import import_statement
+    from ledger.stages import FxStage, NormaliseStage
+
+    if os.environ.get("ENVIRONMENT") == "prod":
+        pytest.skip("the import check writes rows, so it never runs on prod")
+    files = {name: (STATEMENTS_DIR / name).read_bytes() for name in ("alpian.pdf", "robinhood.pdf")}
+    keys = [key for name, data in files.items() for key in statement_account_ids(name, data)]
+
+    with throwaway_import(keys) as throwaway:
+        first = import_statement(
+            filename="alpian.pdf",
+            data=files["alpian.pdf"],
+            new_institution=throwaway.institution,
+            now=NOW,
+        )
+        second = import_statement(
+            filename="robinhood.pdf",
+            data=files["robinhood.pdf"],
+            connection_id=first.connection_id,
+            now=NOW,
+        )
+        assert not first.already_imported and not second.already_imported, (first, second)
+        ctx = StageContext(connection_ids=(first.connection_id,))
+        assert failed_stages([NormaliseStage().run(ctx), FxStage().run(ctx)]) == []
+
+        rows = throwaway.rows()
+        accounts = rows["accounts"]
+        robinhood = accounts.filter(type=Account.Type.BROKER)
+        assert accounts.count() == 3 and robinhood.count() == 1, list(
+            accounts.values_list("type", flat=True)
+        )
+        assert rows["transactions"].count() == 2
+        alpian_keys = statement_account_ids("alpian.pdf", files["alpian.pdf"])
+        alpian = accounts.filter(external_id__in=alpian_keys)
+        assert sorted(alpian.values_list("currency", flat=True)) == ["CHF", "USD"]
+        assert rows["transactions"].filter(account__in=alpian).count() == 2
+        snapshots = rows["snapshots"]
+        assert sorted(
+            snapshots.filter(account__in=alpian).values_list("as_of", "amount", "currency"),
+            key=lambda row: row[2],
+        ) == [(date(2026, 10, 31), 12000, "CHF"), (date(2026, 10, 31), 1000, "USD")]
+        assert snapshots.count() == 3
+        assert list(
+            snapshots.filter(account__in=robinhood).values_list("as_of", "amount", "currency")
+        ) == [(date(2026, 10, 31), 123456, "USD")]
+        assert not snapshots.filter(amount_reporting__isnull=True).exists()
+
+    assert throwaway.leftovers() == {}
+
+
 def test_import_page_behind_iap(fetch: Fetch, admin_url: str) -> None:
     resp = fetch(admin_url + "/admin/ledger/transaction/import/", follow_redirects=False)
     headers = {k.lower(): v for k, v in resp.headers.items()}

@@ -1,0 +1,169 @@
+%PDF-1.3
+%יכס¿
+1 0 obj
+<<
+/Count 2
+/Kids [3 0 R
+5 0 R]
+/MediaBox [0 0 595.28 841.89]
+/Type /Pages
+>>
+endobj
+2 0 obj
+<<
+/OpenAction [3 0 R /FitH null]
+/PageLayout /OneColumn
+/Pages 1 0 R
+/Type /Catalog
+>>
+endobj
+3 0 obj
+<<
+/Contents 4 0 R
+/Parent 1 0 R
+/Resources 9 0 R
+/Type /Page
+>>
+endobj
+4 0 obj
+<<
+/Length 981
+>>
+stream
+2 J
+0.57 w
+BT /F1 16.00 Tf ET
+BT 56.69 771.02 Td (Account Statement) Tj ET
+BT /F2 9.00 Tf ET
+BT 56.69 742.68 Td (IBAN CH5604835012345678009) Tj ET
+BT 56.69 725.67 Td (from 2026-10-01 to 2026-10-31) Tj ET
+BT /F1 12.00 Tf ET
+BT 56.69 683.15 Td (Overview) Tj ET
+BT /F1 9.00 Tf ET
+BT 56.69 657.64 Td (Currency) Tj ET
+BT 141.73 657.64 Td (Start balance) Tj ET
+BT 240.94 657.64 Td (Credits) Tj ET
+BT 325.98 657.64 Td (Debits) Tj ET
+BT 411.02 657.64 Td (End balance) Tj ET
+BT /F2 9.00 Tf ET
+BT 56.69 637.80 Td (CHF) Tj ET
+BT 141.73 637.80 Td (100.00) Tj ET
+BT 240.94 637.80 Td (50.00) Tj ET
+BT 325.98 637.80 Td (30.00) Tj ET
+BT 411.02 637.80 Td (120.00) Tj ET
+BT 56.69 620.79 Td (EUR) Tj ET
+BT 141.73 620.79 Td (0.00) Tj ET
+BT 240.94 620.79 Td (0.00) Tj ET
+BT 325.98 620.79 Td (0.00) Tj ET
+BT 411.02 620.79 Td (0.00) Tj ET
+BT 56.69 603.78 Td (USD) Tj ET
+BT 141.73 603.78 Td (10.00) Tj ET
+BT 240.94 603.78 Td (0.00) Tj ET
+BT 325.98 603.78 Td (0.00) Tj ET
+BT 411.02 603.78 Td (10.00) Tj ET
+
+endstream
+endobj
+5 0 obj
+<<
+/Contents 6 0 R
+/Parent 1 0 R
+/Resources 10 0 R
+/Type /Page
+>>
+endobj
+6 0 obj
+<<
+/Length 935
+>>
+stream
+2 J
+0.57 w
+BT /F1 12.00 Tf ET
+BT 42.52 771.02 Td (Account Transactions - CHF) Tj ET
+BT /F1 8.00 Tf ET
+BT 42.52 742.68 Td (Booking date) Tj ET
+BT 119.06 742.68 Td (Value date) Tj ET
+BT 195.59 742.68 Td (Type) Tj ET
+BT 283.46 742.68 Td (Narrative) Tj ET
+BT 396.85 742.68 Td (Debit) Tj ET
+BT 453.54 742.68 Td (Credit) Tj ET
+BT 515.91 742.68 Td (Balance) Tj ET
+BT /F2 8.00 Tf ET
+BT 42.52 722.83 Td (2026-10-05) Tj ET
+BT 119.06 722.83 Td (2026-10-05) Tj ET
+BT 195.59 722.83 Td (Incoming Payment) Tj ET
+BT 283.46 722.83 Td (A. Example) Tj ET
+BT 396.85 722.83 Td (0.00) Tj ET
+BT 453.54 722.83 Td (50.00) Tj ET
+BT 515.91 722.83 Td (150.00) Tj ET
+BT 42.52 705.83 Td (2026-10-20) Tj ET
+BT 119.06 705.83 Td (2026-10-20) Tj ET
+BT 195.59 705.83 Td (Outgoing Local) Tj ET
+BT 283.46 705.83 Td (B. Example) Tj ET
+BT 396.85 705.83 Td (30.00) Tj ET
+BT 453.54 705.83 Td (0.00) Tj ET
+BT 515.91 705.83 Td (120.00) Tj ET
+BT 195.59 694.49 Td (Payment) Tj ET
+
+endstream
+endobj
+7 0 obj
+<<
+/BaseFont /Helvetica-Bold
+/Encoding /WinAnsiEncoding
+/Subtype /Type1
+/Type /Font
+>>
+endobj
+8 0 obj
+<<
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+/Subtype /Type1
+/Type /Font
+>>
+endobj
+9 0 obj
+<<
+/Font <</F1 7 0 R
+/F2 8 0 R>>
+/ProcSet [/PDF /Text /ImageB /ImageC /ImageI]
+>>
+endobj
+10 0 obj
+<<
+/Font <</F1 7 0 R
+/F2 8 0 R>>
+/ProcSet [/PDF /Text /ImageB /ImageC /ImageI]
+>>
+endobj
+11 0 obj
+<<
+/CreationDate (D:20261101000000Z)
+>>
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000015 00000 n 
+0000000108 00000 n 
+0000000211 00000 n 
+0000000291 00000 n 
+0000001323 00000 n 
+0000001404 00000 n 
+0000002390 00000 n 
+0000002492 00000 n 
+0000002589 00000 n 
+0000002686 00000 n 
+0000002784 00000 n 
+trailer
+<<
+/Size 12
+/Root 2 0 R
+/Info 11 0 R
+/ID [<6D6665F46DCBCC58ADC9D83350BF3E4B><6D6665F46DCBCC58ADC9D83350BF3E4B>]
+>>
+startxref
+2840
+%%EOF
