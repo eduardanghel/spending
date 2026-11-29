@@ -97,6 +97,58 @@ def test_mt940_import_on_staging(db_connection: BaseDatabaseWrapper) -> None:
     assert throwaway.leftovers() == {}
 
 
+def test_card_csvs_on_staging(db_connection: BaseDatabaseWrapper) -> None:
+    from django.conf import settings
+
+    from ledger.pipeline import StageContext
+    from ledger.services.imports import import_statement
+    from ledger.stages import FxStage, NormaliseStage
+
+    if os.environ.get("ENVIRONMENT") == "prod":
+        pytest.skip("the import check writes rows, so it never runs on prod")
+    if settings.REPORTING_CURRENCY != "GBP":
+        pytest.skip("the card fixtures have GBP purchases, so the card-amount check needs GBP")
+    files = {
+        name: (STATEMENTS_DIR / name).read_bytes() for name in ("ubs_card.csv", "swisscard.csv")
+    }
+    keys = [key for name, data in files.items() for key in statement_account_ids(name, data)]
+
+    with throwaway_import(keys) as throwaway:
+        first = import_statement(
+            filename="ubs_card.csv",
+            data=files["ubs_card.csv"],
+            new_institution=throwaway.institution,
+            now=NOW,
+        )
+        second = import_statement(
+            filename="swisscard.csv",
+            data=files["swisscard.csv"],
+            connection_id=first.connection_id,
+            now=NOW,
+        )
+        assert not first.already_imported and not second.already_imported, (first, second)
+        ctx = StageContext(connection_ids=(first.connection_id,))
+        assert failed_stages([NormaliseStage().run(ctx), FxStage().run(ctx)]) == []
+
+        txns = throwaway.rows()["transactions"]
+        in_reporting = txns.filter(original_currency=settings.REPORTING_CURRENCY)
+        assert in_reporting.exists(), "no row in the reporting currency, so the check is vacuous"
+        for txn in in_reporting:
+            assert txn.amount_reporting == txn.original_amount, txn.external_id
+            assert txn.fx_source == "card", txn.external_id
+        assert not txns.filter(amount_reporting__isnull=True).exists()
+
+        before = txns.count()
+        for name, data in files.items():
+            again = import_statement(
+                filename=name, data=data, connection_id=first.connection_id, now=NOW
+            )
+            assert again.already_imported, again
+        assert txns.count() == before
+
+    assert throwaway.leftovers() == {}
+
+
 def test_import_page_behind_iap(fetch: Fetch, admin_url: str) -> None:
     resp = fetch(admin_url + "/admin/ledger/transaction/import/", follow_redirects=False)
     headers = {k.lower(): v for k, v in resp.headers.items()}

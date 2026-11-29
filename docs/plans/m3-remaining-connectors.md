@@ -493,7 +493,7 @@ foreign GBP `5.00`.
 - Test: `tests/ledger/test_import_totals.py`
 - Modify: `tests/acceptance/test_imports.py`, `tests/acceptance/fixtures/statements/`
 
-- [ ] **Step 1: Write the money test** `test_ubs_month_totals`: import `mt940/statement.mt940`
+- [x] **Step 1: Write the money test** `test_ubs_month_totals`: import `mt940/statement.mt940`
   and `ubs_card_csv/card.csv` into one file connection (fixed `now`); seed
   `FxRate(currency="CHF", quote_currency="GBP", rate=Decimal("0.9"))` for every day
   2026-09-28…2026-10-31; run `fx`, `transfers`, `flow_kind` with no network. Assert the
@@ -501,12 +501,12 @@ foreign GBP `5.00`.
   are `debt_repayment`; `totals(...)` for 2026-10 in GBP has `spend == 11655`
   (4095 grocer + 1800 card own GBP + 4500 + 405 + 405 + 450 fee), `income == 225032`
   (2500.00 × 0.9 + 0.35 × 0.9 rounded half-even = 225000 + 32), `unconverted == 0`.
-- [ ] **Step 2:** run; if a figure disagrees, recompute by hand and fix the code, never the
+- [x] **Step 2:** run; if a figure disagrees, recompute by hand and fix the code, never the
   expected value, unless the README's arithmetic is wrong (say so in the commit).
-- [ ] **Step 3: Acceptance** `test_card_csvs_on_staging`: both card fixtures import into a
+- [x] **Step 3: Acceptance** `test_card_csvs_on_staging`: both card fixtures import into a
   throwaway connection; after `fx`, every row with `original_currency == settings.REPORTING_CURRENCY`
   has `amount_reporting == original_amount` and `fx_source == "card"`; re-import adds none.
-- [ ] **Step 4:** `make check` — PASS. **Commit** `Check card imports and their totals`.
+- [x] **Step 4:** `make check` — PASS. **Commit** `Check card imports and their totals`.
 
 ---
 

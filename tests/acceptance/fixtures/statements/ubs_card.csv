@@ -1,0 +1,10 @@
+sep=;
+Account number;Card number;Account/Cardholder;Purchase date;Booking text;Sector;Amount;Original currency;Rate;Currency;Debit;Credit;Booked
+1234 5678 9012;5100 00XX XXXX 0001;Anna Muster;03.10.2026;Café Zéro London;Restaurants;18.00;GBP;1.1111;CHF;20.00;;04.10.2026
+1234 5678 9012;5100 00XX XXXX 0001;Anna Muster;06.10.2026;Piata Mica Bucuresti;Groceries;230.00;RON;0.2174;CHF;50.00;;07.10.2026
+1234 5678 9012;5100 00XX XXXX 0001;Anna Muster;08.10.2026;Kiosk Bern;Newsagents;4.50;CHF;;CHF;4.50;;09.10.2026
+1234 5678 9012;5100 00XX XXXX 0001;Anna Muster;08.10.2026;Kiosk Bern;Newsagents;4.50;CHF;;CHF;4.50;;09.10.2026
+1234 5678 9012;5100 00XX XXXX 0001;Anna Muster;11.10.2026;Payment received;Payments;300.00;CHF;;CHF;;300.00;11.10.2026
+
+Total;;;;;;;;;;;;
+;;;;;;;;;;79.02;300.00;
