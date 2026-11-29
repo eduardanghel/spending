@@ -43,8 +43,9 @@ ops/           job runs, the `sync` and `daily` commands, and the ordered stage 
 
 **Dependency direction is one way:** `spending` ← `connections` ← `ledger` ← `insights` ←
 `ops`. `notify` may be imported by `ledger`, `insights` and `ops`, and imports no other
-app. `identity` imports only `spending`, and nothing imports it except `spending/urls.py`
-and `spending/settings.py` (which names its DRF authentication class). Nothing imports "upwards" (`connections` never imports `ledger`). Model FKs follow the
+app. `identity` imports only `spending`, and nothing reaches it except `spending/urls.py`,
+`spending/settings.py` (which names its DRF authentication class) and `spending/api_urls.py`
+(which mounts `identity.api.urls` through a string `include`, so import-linter can't see it). Nothing imports "upwards" (`connections` never imports `ledger`). Model FKs follow the
 same direction. `ops` sits at the top because the pipeline mixes stages from `ledger` and
 `insights`, so only an app above both can list them in order. This is enforced by
 `import-linter` contracts in `pyproject.toml`, run by `make check`.

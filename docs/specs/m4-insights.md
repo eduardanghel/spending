@@ -268,6 +268,10 @@ def group_queries(rows) -> tuple[list[CategoryQuery], dict[str, list[int]]]
 - **Privacy.** A unit test builds a request from a row carrying every field the ledger
   has, and asserts the serialised body contains only the five values. It contains no
   account, IBAN, description, id or date. Logs carry counts only.
+- **Blank merchant.** A row whose merchant is blank is never sent, and the description is
+  never put in its place, even though the rule step (§4.2) matches rules against the
+  description in that case: rules run locally, and the model may see only the five
+  fields. The row goes straight to review and is counted as `no_merchant_review` (§6).
 - **Config.** Settings `CATEGORISER_MODEL` (default `""`), `CATEGORISER_LOCATION`
   (default `eu`), `CATEGORISER_MIN_CONFIDENCE`, `CATEGORISER_BATCH`,
   `CATEGORISER_MAX_CALLS`. The host is `aiplatform.<loc>.rep.googleapis.com` for `eu`/`us`,
@@ -483,7 +487,8 @@ def detect(merchant, currency, charges, *, today) -> list[Series]
 
 ### 4.11 Identity and API auth (chunk 10)
 
-A new `identity` app, imported by nothing but `spending/urls.py` and `spending/settings.py`:
+A new `identity` app, reached by nothing but `spending/urls.py`, `spending/settings.py` and
+`spending/api_urls.py` (which mounts `identity.api.urls` through a string `include`):
 
 - `POST /api/v1/auth/apple {identity_token, nonce}`. The token is verified with PyJWT's
   `PyJWKClient` (one per process) against Apple's JWKS: RS256, `iss`, `aud` in
@@ -558,7 +563,7 @@ where they differ. A `Money` serializer field in `spending/api.py` (glue, no dom
 # ledger/services/review.py     set_category, pair_with, set_kind, ReviewStale
 # ledger/domain/refunds.py      RefundCandidate, Purchase, link_refunds(candidates, purchases, existing) -> Links
 # ledger/services/refunds.py    link_window(ctx) -> StageResult
-# ledger/domain/trips.py        DayCountries, Span, detect_trips(days, home_on, today) -> list[Span], trip_name(country, start)
+# ledger/domain/trips.py        Span, country_counts(countries), detect_trips(days, home_on, *, today) -> list[Span], trip_name(country, start)
 # ledger/services/trips.py      tag_trips(ctx, today) -> StageResult
 # ledger/domain/totals.py       + spend_by_category(rows, parents, currency)
 # insights/domain/subscriptions.py  Charge, Series, detect

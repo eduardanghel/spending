@@ -110,6 +110,9 @@ forbidden_modules = ["connections", "ledger", "insights", "notify", "ops"]
 [[tool.importlinter.contracts]]
 name = "No app imports identity"
 type = "forbidden"
+# `spending` is left out on purpose: its urls.py, api_urls.py and settings.py are the
+# places allowed to reach identity (architecture section 2). api_urls.py does it through
+# a string include, which import-linter can't see anyway.
 source_modules = ["connections", "ledger", "insights", "notify", "ops"]
 forbidden_modules = ["identity"]
 
