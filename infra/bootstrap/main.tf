@@ -68,7 +68,13 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "attribute.human_dispatch" = "assertion.repository_id + ':' + assertion.ref + ':' + assertion.actor_id + ':' + assertion.event_name"
   }
   # Pin by numeric IDs so a renamed/recreated repo with the same name can't get in.
-  attribute_condition = "assertion.repository_owner_id == '${var.github_owner_user_id}' && assertion.repository_id == '${var.github_repository_id}'"
+  # Prod also refuses jobs on self-hosted runners: the pipeline's own runner box runs
+  # agent-written code, so prod credentials only ever reach GitHub's hosted runners.
+  attribute_condition = join(" && ", compact([
+    "assertion.repository_owner_id == '${var.github_owner_user_id}'",
+    "assertion.repository_id == '${var.github_repository_id}'",
+    var.env == "prod" ? "assertion.runner_environment == 'github-hosted'" : "",
+  ]))
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
   }
