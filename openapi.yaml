@@ -1,0 +1,149 @@
+openapi: 3.0.3
+info:
+  title: Spending API
+  version: '1'
+paths:
+  /api/v1/auth/apple:
+    post:
+      operationId: auth_apple
+      tags:
+      - auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppleSignInBody'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/AppleSignInBody'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/AppleSignInBody'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refusal'
+          description: ''
+  /api/v1/auth/logout:
+    post:
+      operationId: auth_logout
+      tags:
+      - auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshBody'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RefreshBody'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/RefreshBody'
+        required: true
+      responses:
+        '204':
+          description: Logged out
+  /api/v1/auth/me:
+    get:
+      operationId: me
+      tags:
+      - auth
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+          description: ''
+  /api/v1/auth/refresh:
+    post:
+      operationId: auth_refresh
+      tags:
+      - auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshBody'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RefreshBody'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/RefreshBody'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refusal'
+          description: ''
+components:
+  schemas:
+    AppleSignInBody:
+      type: object
+      properties:
+        identity_token:
+          type: string
+        nonce:
+          type: string
+      required:
+      - identity_token
+      - nonce
+    Me:
+      type: object
+      properties:
+        user:
+          type: integer
+      required:
+      - user
+    RefreshBody:
+      type: object
+      properties:
+        refresh:
+          type: string
+      required:
+      - refresh
+    Refusal:
+      type: object
+      properties:
+        detail:
+          type: string
+      required:
+      - detail
+    TokenPair:
+      type: object
+      properties:
+        access:
+          type: string
+        refresh:
+          type: string
+        access_expires_in:
+          type: integer
+      required:
+      - access
+      - access_expires_in
+      - refresh
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer

@@ -3,7 +3,8 @@ out of the default access-token authentication. Refusals never say why."""
 
 from typing import Any
 
-from rest_framework import status
+from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_serializer
+from rest_framework import serializers, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -33,12 +34,34 @@ def _refused(detail: str) -> Response:
     return Response({"detail": detail}, status=status.HTTP_401_UNAUTHORIZED)
 
 
+_TOKEN_PAIR = inline_serializer(
+    "TokenPair",
+    {
+        "access": serializers.CharField(),
+        "refresh": serializers.CharField(),
+        "access_expires_in": serializers.IntegerField(),
+    },
+)
+_REFUSAL = inline_serializer("Refusal", {"detail": serializers.CharField()})
+_REFRESH_BODY = inline_serializer("RefreshBody", {"refresh": serializers.CharField()})
+_APPLE_BODY = inline_serializer(
+    "AppleSignInBody",
+    {"identity_token": serializers.CharField(), "nonce": serializers.CharField()},
+)
+
+
 class _Anonymous(APIView):
     authentication_classes: list[type] = []
     permission_classes = [AllowAny]
 
 
 class AppleSignInView(_Anonymous):
+    @extend_schema(
+        request=_APPLE_BODY,
+        responses={200: _TOKEN_PAIR, 401: _REFUSAL},
+        auth=[],
+        operation_id="auth_apple",
+    )
     def post(self, request: Request) -> Response:
         identity_token, nonce = (_field(request.data, n) for n in ("identity_token", "nonce"))
         if identity_token is None or nonce is None:
@@ -50,6 +73,12 @@ class AppleSignInView(_Anonymous):
 
 
 class RefreshView(_Anonymous):
+    @extend_schema(
+        request=_REFRESH_BODY,
+        responses={200: _TOKEN_PAIR, 401: _REFUSAL},
+        auth=[],
+        operation_id="auth_refresh",
+    )
     def post(self, request: Request) -> Response:
         token = _field(request.data, "refresh")
         if token is None:
@@ -61,6 +90,12 @@ class RefreshView(_Anonymous):
 
 
 class LogoutView(_Anonymous):
+    @extend_schema(
+        request=_REFRESH_BODY,
+        responses={204: OpenApiResponse(description="Logged out")},
+        auth=[],
+        operation_id="auth_logout",
+    )
     def post(self, request: Request) -> Response:
         token = _field(request.data, "refresh")
         if token is not None:
@@ -71,5 +106,9 @@ class LogoutView(_Anonymous):
 class MeView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        responses=inline_serializer("Me", {"user": serializers.IntegerField()}),
+        operation_id="me",
+    )
     def get(self, request: Request) -> Response:
         return Response({"user": request.user.pk})

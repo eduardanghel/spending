@@ -701,10 +701,10 @@ the Apple sign-in settings, then clear the first inbox.
 - Modify: `pyproject.toml` (`drf-spectacular>=0.30.0`), `uv.lock`, `spending/settings.py` (`DEFAULT_SCHEMA_CLASS`), `spending/api_urls.py` (`GET /api/v1/schema` via `SpectacularAPIView`, authenticated)
 - Test: `tests/api/__init__.py`, `tests/api/test_api_base.py`
 
-- [ ] **Step 1: Check drf-spectacular on Django 6.1 first.** `uv add drf-spectacular` and `uv run python manage.py spectacular --file /tmp/s.yaml --validate --fail-on-warn`. If it errors on Django 6.1, stop the chunk and return `needs_approval`, proposing either pinning a fork or writing the schema by hand (S§9 K4).
-- [ ] **Step 2: Write failing tests**: `test_every_route_needs_auth` (walk `get_resolver(build_urlpatterns("api"))`, and every `api/v1/` route except `auth/apple`, `auth/refresh` and `auth/logout` gives 401 without a token, for each of its methods), `test_no_float_in_any_response` (helper `assert_no_float(obj)`, applied to every GET in `tests/api` through a shared fixture `api_client`), and `test_openapi_up_to_date` (generate and compare with the committed `openapi.yaml`; the failure message names `make schema`).
-- [ ] **Step 3: Run** `uv run pytest tests/api -q`. Expected: FAIL. Implement, add a `make schema` target, regenerate, then run again. Expected: PASS.
-- [ ] **Step 4: Commit** "Add the API's money field, pagination and schema".
+- [x] **Step 1: Check drf-spectacular on Django 6.1 first.** `uv add drf-spectacular` and `uv run python manage.py spectacular --file /tmp/s.yaml --validate --fail-on-warn`. If it errors on Django 6.1, stop the chunk and return `needs_approval`, proposing either pinning a fork or writing the schema by hand (S§9 K4).
+- [x] **Step 2: Write failing tests**: `test_every_route_needs_auth` (walk `get_resolver(build_urlpatterns("api"))`, and every `api/v1/` route except `auth/apple`, `auth/refresh` and `auth/logout` gives 401 without a token, for each of its methods), `test_no_float_in_any_response` (helper `assert_no_float(obj)`, applied to every GET in `tests/api` through a shared fixture `api_client`), and `test_openapi_up_to_date` (generate and compare with the committed `openapi.yaml`; the failure message names `make schema`).
+- [x] **Step 3: Run** `uv run pytest tests/api -q`. Expected: FAIL. Implement, add a `make schema` target, regenerate, then run again. Expected: PASS.
+- [x] **Step 4: Commit** "Add the API's money field, pagination and schema".
 
 ### Task 11.2: Summary and widget
 
