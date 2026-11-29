@@ -310,3 +310,45 @@ def test_reminder_task_uses_the_local_date(
         {"reminders_queued": 1},
     )
     assert _keys() == [f"valuation_reminder:{manual.id}:2026-12"]
+
+
+def test_admin_bulk_delete_is_atomic_with_the_snapshot_refresh(
+    manual: Account, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from django.contrib import admin as django_admin
+    from django.test import RequestFactory
+
+    from insights import admin as insights_admin
+
+    ManualValuation.objects.create(account=manual, as_of=DAY, amount=100, currency="GBP")
+    snapshot_valuations()
+    valuations_before = list(ManualValuation.objects.values_list("pk", "as_of", "amount"))
+    snapshots_before = _rows()
+    assert snapshots_before
+
+    def boom(_ids: object) -> None:
+        raise RuntimeError("snapshot refresh failed")
+
+    monkeypatch.setattr(insights_admin, "snapshot_valuations", boom)
+    model_admin = insights_admin.ManualValuationAdmin(ManualValuation, django_admin.site)
+    with pytest.raises(RuntimeError):
+        model_admin.delete_queryset(RequestFactory().post("/"), ManualValuation.objects.all())
+    assert list(ManualValuation.objects.values_list("pk", "as_of", "amount")) == valuations_before
+    assert _rows() == snapshots_before
+
+
+@override_settings(REPORTING_CURRENCY="GBP")
+def test_card_valuation_entered_positive_is_stored_as_negative_snapshot(staff: Client) -> None:
+    card = _account(ConnectorType.MANUAL, "Synthetic Card")
+    card.type = Account.Type.CARD
+    card.save()
+    response = staff.post(ADD_URL, _post(card, amount=50000))
+    assert response.status_code == 302
+    assert ManualValuation.objects.get().amount == 50000
+    assert _rows() == [(card.pk, DAY, -50000, "GBP", -50000, "GBP")]
+
+
+def test_valuation_amount_help_text_says_cards_and_loans_are_stored_as_owed() -> None:
+    help_text = str(ManualValuation._meta.get_field("amount").help_text)
+    assert "negative" in help_text
+    assert "card" in help_text.lower() and "loan" in help_text.lower()

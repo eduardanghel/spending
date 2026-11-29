@@ -82,7 +82,12 @@ class ManualValuation(models.Model):
         "connections.Account", on_delete=models.CASCADE, related_name="valuations"
     )
     as_of = models.DateField()
-    amount = models.BigIntegerField(help_text="Minor units")
+    amount = models.BigIntegerField(
+        help_text=(
+            "Minor units. Card and loan values are stored as money owed, so their "
+            "snapshots are negative whatever sign is entered."
+        )
+    )
     currency = models.CharField(max_length=3)
 
     class Meta:

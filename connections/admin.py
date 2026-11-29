@@ -1,4 +1,5 @@
 from django.contrib import admin
+from django.http import HttpRequest
 
 from connections.models import Account, BalanceSnapshot, Connection, Institution, RawRecord
 
@@ -9,6 +10,17 @@ class InstitutionAdmin(admin.ModelAdmin[Institution]):
     list_filter = ("country", "connector_type", "is_investing")
     search_fields = ("name", "external_id")
     fields = ("name", "connector_type", "external_id", "country", "is_investing", "notes")
+
+    def get_readonly_fields(
+        self, request: HttpRequest, obj: Institution | None = None
+    ) -> tuple[str, ...]:
+        """Freeze the connector type once a connection exists. Switching it would hand the
+        institution's accounts to another reader: the valuations stage would delete a
+        provider's snapshots, or leave valuation snapshots behind going the other way."""
+        fields = tuple(super().get_readonly_fields(request, obj))
+        if obj is not None and obj.connections.exists():
+            fields += ("connector_type",)
+        return fields
 
 
 @admin.register(Connection)
@@ -24,6 +36,15 @@ class AccountAdmin(admin.ModelAdmin[Account]):
     list_filter = ("type", "currency", "is_active", "connection__institution")
     search_fields = ("name",)
     readonly_fields = ("provider_name",)
+
+    def get_readonly_fields(
+        self, request: HttpRequest, obj: Account | None = None
+    ) -> tuple[str, ...]:
+        """Freeze the currency once valuations exist, since they are all in the old one."""
+        fields = tuple(super().get_readonly_fields(request, obj))
+        if obj is not None and obj.valuations.exists():
+            fields += ("currency",)
+        return fields
 
 
 @admin.register(BalanceSnapshot)
