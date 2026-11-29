@@ -69,7 +69,14 @@ class Repo:
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> Repo:
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
+    # The tests read refs straight out of a bare repo. Some machines (CI runners
+    # included) set safe.bareRepository=explicit globally, which makes git refuse
+    # that. Point every git subprocess at a config of our own so the result doesn't
+    # depend on whoever runs the tests.
+    git_config = tmp_path / "gitconfig"
+    git_config.write_text("[safe]\n\tbareRepository = all\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(git_config))
     bare = tmp_path / "origin.git"
     clone = tmp_path / "clone"
     bin_dir = tmp_path / "bin"

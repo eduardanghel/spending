@@ -138,19 +138,19 @@ pension entry on prod; after chunks 2–5 reach prod).
 - Test: `tests/test_jobrun.py`, `tests/pipeline/test_promote.py`
 - Modify (only if the test fails): `spending/jobrun.py`
 
-- [ ] **Step 1: Write the test** `test_pytest_failure_exits_non_zero`: run
+- [x] **Step 1: Write the test** `test_pytest_failure_exits_non_zero`: run
   `python -m spending.jobrun pytest <tmp test file that asserts False>` in a subprocess
   with the proxy quit URL pointed at an unused port; assert `returncode != 0`. A second
   case with a passing file asserts `0`.
-- [ ] **Step 2:** run it. If it fails, fix `jobrun.main` to return the command's exit code.
+- [x] **Step 2:** run it. If it fails, fix `jobrun.main` to return the command's exit code.
   If it passes, the cause is in the workflow: compare the `acceptance` execution's status
   with its log in the last failing run (`gcloud run jobs executions list …`), and if the
   YAML or a workflow script swallows the code, return `needs_approval` with the exact diff.
-- [ ] **Step 3:** make `test_promote.py`'s fixture set `GIT_CONFIG_GLOBAL` to a temp file
+- [x] **Step 3:** make `test_promote.py`'s fixture set `GIT_CONFIG_GLOBAL` to a temp file
   containing `[safe]\n\tbareRepository = all` for its subprocesses. Verify with
   `git config --global safe.bareRepository explicit && uv run pytest tests/pipeline/test_promote.py -v`
   (then unset it) — PASS.
-- [ ] **Step 4: Commit** `Prove job exit codes and isolate the promote test's git config`.
+- [x] **Step 4: Commit** `Prove job exit codes and isolate the promote test's git config`.
 
 ### Task 1.4: Acceptance checks for chunk 1
 
