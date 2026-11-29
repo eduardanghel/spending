@@ -628,9 +628,9 @@ the Apple sign-in settings, then clear the first inbox.
 
 ### Task 9.3: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_insights_debts.py::test_debt_view_on_staging`. Use a synthetic card with month-end snapshots of −3,000.00, −2,700.00, −2,400.00 and −2,100.00 over the last 3 complete months plus today, and `DebtTerms(apr=24.900, promo_apr=0, promo_ends_on=today+30d)`. Assert `monthly_payment == 30000`, `payoff_on` is not None, `promo_warning`, and exactly one `promo:<id>:<date>` notification after running `PromoWarningsTask` twice.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check the debt view on staging".
+- [x] **Step 1: Write** `tests/acceptance/test_insights_debts.py::test_debt_view_on_staging`. Use a synthetic card with month-end snapshots of −3,000.00, −2,700.00, −2,400.00 and −2,100.00 over the last 3 complete months plus today, and `DebtTerms(apr=24.900, promo_apr=0, promo_ends_on=today+30d)`. Assert `monthly_payment == 30000`, `payoff_on` is not None, `promo_warning`, and exactly one `promo:<id>:<date>` notification after running `PromoWarningsTask` twice.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check the debt view on staging".
 
 ## Chunk 10: Identity and API auth
 
