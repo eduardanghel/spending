@@ -569,14 +569,14 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
 - Create: `connections/connectors/files/robinhood_pdf.py`; register it
 - Test: `tests/connections/test_robinhood_pdf.py`
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - One account, `type="broker"`, currency USD, no rows, closing
     `(2026-10-31, 123456, "USD")`; `skipped["activity_ignored"] == 0`.
   - `bad_total.pdf` → `balance_mismatch`.
   - Date `31/10/2026` reads as 31 October (day first).
-- [ ] **Step 2:** FAIL. **Step 3:** implement from page 1's words: the period line and the
+- [x] **Step 2:** FAIL. **Step 3:** implement from page 1's words: the period line and the
   four Account Summary lines (closing column). **Step 4:** PASS.
-- [ ] **Step 5: Commit** `Import Robinhood statement values`.
+- [x] **Step 5: Commit** `Import Robinhood statement values`.
 
 ### Task 4.4: Acceptance checks for chunk 4
 
