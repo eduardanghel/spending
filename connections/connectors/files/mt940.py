@@ -214,7 +214,10 @@ class _Builder:
             raise _Bad
         booked = [row.booked_on for row in rows]
         if not booked:  # balances only: the window is the statements' own period
-            booked = [account.opened_on, account.closing.as_of]
+            booked = [account.opened_on]
+        # Up to the newest closing balance, even when its statement booked nothing, so a
+        # re-normalise from that date still finds the record that writes it.
+        booked.append(account.closing.as_of)
         return StatementAccount(
             external_id=statement_account_id(FORMAT, identifier),
             name="Account …" + "".join(identifier.split())[-4:],

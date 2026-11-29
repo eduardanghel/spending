@@ -375,12 +375,37 @@ def test_converted_row_never_changes_on_rerun() -> None:
     assert _fx(row) == converted
 
     # A backfill over the window recomputes, and gets the same rows from the same rates.
+    # Nothing changed, so nothing is counted as converted.
     FxRate.objects.filter(date=FRI, currency="EUR").update(rate=Decimal("0.83415"))
     ok, counts = _run(_no_fetch(), MON, since=FRI - timedelta(days=3), until=MON)
     assert ok
-    assert counts == _counts(converted_same=1, converted_ecb=1)
+    assert counts == _counts()
     assert _fx(row) == converted
     assert _fx(same) == (-999, "GBP", None, "none")
+
+
+def test_a_windowed_rerun_counts_only_the_rows_it_changes() -> None:
+    acc = _account()
+    window = {"since": FRI - timedelta(days=3), "until": MON}
+    ecb = [_txn(acc, -1250, "EUR", FRI), _txn(acc, -2500, "EUR", FRI)]
+    same = [_txn(acc, -999, "GBP", FRI), _txn(acc, -500, "GBP", FRI)]
+    snaps = [
+        BalanceSnapshot.objects.create(account=a, as_of=FRI, amount=100000, currency=a.currency)
+        for a in (_account("EUR"), _account("GBP"))
+    ]
+    _seed("EUR", "GBP", "0.8341500000", FRI - timedelta(days=7), MON)
+    assert _run(_no_fetch(), MON, **window) == (True, _counts(converted_same=3, converted_ecb=3))
+    assert _run(_no_fetch(), MON, **window) == (True, _counts())
+
+    # One row of each kind drifts; only those are rewritten and counted.
+    Transaction.objects.filter(id=ecb[0].id).update(amount_reporting=-1)
+    Transaction.objects.filter(id=same[0].id).update(fx_source="")
+    BalanceSnapshot.objects.filter(id=snaps[0].id).update(amount_reporting=1)
+    assert _run(_no_fetch(), MON, **window) == (True, _counts(converted_same=1, converted_ecb=2))
+    assert _fx(ecb[0]) == (-1043, "GBP", Decimal("0.8341500000"), "ecb")
+    assert _fx(same[0]) == (-999, "GBP", None, "none")
+    snaps[0].refresh_from_db()
+    assert snaps[0].amount_reporting == 83415
 
 
 def test_fetch_only_missing_days() -> None:

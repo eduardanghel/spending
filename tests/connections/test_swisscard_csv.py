@@ -98,9 +98,13 @@ def test_header_only_file_has_no_accounts() -> None:
     assert refusal(fixture("empty.csv")) == "no_accounts"
 
 
-def test_a_file_of_only_pending_rows_has_no_accounts() -> None:
+def test_a_file_of_only_pending_rows_is_refused_as_only_pending() -> None:
+    # The file names a card, so `no_accounts` would tell the user something untrue.
     lines = fixture().decode().splitlines(keepends=True)
-    assert refusal("".join([lines[0], lines[4]]).encode()) == "no_accounts"
+    assert refusal("".join([lines[0], lines[4]]).encode()) == "only_pending"
+    cardless = lines[4].replace('"3700 00**** *0002"', '""')
+    assert refusal("".join([lines[0], lines[4], cardless]).encode()) == "only_pending"
+    assert refusal("".join([lines[0], cardless]).encode()) == "only_pending"
 
 
 def test_a_file_where_every_row_is_rejected_has_no_valid_rows() -> None:
@@ -255,6 +259,21 @@ def test_a_negative_zero_credit_with_a_foreign_amount_drops_the_original() -> No
 def test_thousands_separators(amount: str, expected: int) -> None:
     [account] = SWISSCARD_CSV_IMPORTER.parse(edited('"3.00"', f'"{amount}"')).accounts
     assert account.rows[0].amount == expected
+
+
+def test_an_all_rejected_cards_rejections_and_pending_go_to_the_first_kept_card() -> None:
+    # The second card keeps no rows, so it isn't imported, but what it held still counts:
+    # otherwise the import would report a clean file and mark the connection ok.
+    lines = fixture().decode().splitlines(keepends=True)
+    other = [line.replace("*0002", "*0003") for line in lines]
+    bad = other[2].replace('"12.40"', '"-12.40"')
+    credit = other[3].replace('"-10.00"', '"10.00"')
+    data = "".join([lines[0], bad, *lines[1:4], other[4], credit]).encode()
+    [account] = SWISSCARD_CSV_IMPORTER.parse(data).accounts
+    assert account.name == "Card …0002"
+    assert account.rejected == [Rejected(0, "amount_mismatch"), Rejected(5, "amount_mismatch")]
+    assert account.skipped == {"pending_skipped": 1}
+    assert [r.amount for r in account.rows] == [-300, -1240, 1000]
 
 
 def test_two_cards_in_one_file() -> None:

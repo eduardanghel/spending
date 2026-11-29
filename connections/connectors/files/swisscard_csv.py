@@ -2,7 +2,9 @@
 
 Excel re-saves the file with a BOM and CRLF line ends, and may add a `sep=` line, so those
 are all read the same way. Pending rows have no amount in the card's currency, so they are
-skipped and counted; one with no card number is counted under the file's first card.
+skipped and counted; one with no card number is counted under the file's first card, as
+is everything a card with no row to keep rejected or skipped. A file whose rows are all
+pending is refused as `only_pending`: it does name a card, so `no_accounts` would be wrong.
 Amounts are mostly magnitudes but some carry a minus sign, so the direction comes from
 `Debit/Credit` and the sign has to agree with it.
 """
@@ -153,10 +155,18 @@ class SwisscardCsvImporter:
             finally:
                 index += 1
         kept = [(number, account) for number, account in accounts.items() if account.rows]
+        # A card with no row to keep isn't imported, so what it rejected and skipped is
+        # counted under the first kept card, like a cardless pending row.
+        dropped = [account for account in accounts.values() if not account.rows]
+        rejected = [r for account in dropped for r in account.rejected]
+        pending = cardless_pending + sum(account.pending for account in dropped)
         if not kept:
-            rejected = any(account.rejected for account in accounts.values())
-            raise StatementError("no_valid_rows" if rejected else "no_accounts")
-        kept[0][1].pending += cardless_pending
+            if rejected:
+                raise StatementError("no_valid_rows")
+            raise StatementError("only_pending" if pending else "no_accounts")
+        first = kept[0][1]
+        first.rejected = sorted([*first.rejected, *rejected], key=lambda r: r.index)
+        first.pending += pending
         return Statement(format=FORMAT, accounts=[self._account(*pair) for pair in kept])
 
     @staticmethod
