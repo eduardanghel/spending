@@ -12,6 +12,7 @@ dependencies = [
     "google-cloud-secret-manager>=2.32.0",
     "gunicorn>=27.0.1",
     "httpx>=0.28.1,<0.30",
+    "iso4217>=1.16.20260101",
     "psycopg[binary]>=3.3.9",
 ]
 

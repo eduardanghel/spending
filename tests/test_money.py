@@ -12,7 +12,7 @@ def test_money_rejects_non_int(bad: Any) -> None:
         Money(bad, "GBP")
 
 
-@pytest.mark.parametrize("code", ["gbp", "GB", "GBPX", ""])
+@pytest.mark.parametrize("code", ["gbp", "GB", "GBPX", "", "ZZZ", "XAU"])
 def test_money_rejects_bad_currency(code: str) -> None:
     with pytest.raises(ValueError):
         Money(1, code)
@@ -63,13 +63,17 @@ def test_equality_differs_by_currency() -> None:
         ("KWD", 3),
         ("BHD", 3),
         ("TND", 3),
+        ("CLF", 4),
+        ("UYW", 4),
+        ("IQD", 3),
+        ("VND", 0),
     ],
 )
 def test_minor_exponent(code: str, exp: int) -> None:
     assert minor_exponent(code) == exp
 
 
-@pytest.mark.parametrize("code", ["gbp", "GB", ""])
+@pytest.mark.parametrize("code", ["gbp", "GB", "", "ZZZ", "XAU", "XXX"])
 def test_minor_exponent_rejects_bad_code(code: str) -> None:
     with pytest.raises(ValueError):
         minor_exponent(code)
