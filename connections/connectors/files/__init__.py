@@ -1,5 +1,6 @@
 """Statement-file importers, one module per file format."""
 
+from connections.connectors.files.alpian_pdf import ALPIAN_PDF_IMPORTER
 from connections.connectors.files.base import FileImporter
 from connections.connectors.files.mt940 import MT940_IMPORTER
 from connections.connectors.files.swisscard_csv import SWISSCARD_CSV_IMPORTER
@@ -10,6 +11,7 @@ IMPORTERS: tuple[FileImporter, ...] = (
     MT940_IMPORTER,
     UBS_CARD_CSV_IMPORTER,
     SWISSCARD_CSV_IMPORTER,
+    ALPIAN_PDF_IMPORTER,
 )
 
 

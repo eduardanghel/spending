@@ -548,7 +548,7 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
 - Create: `connections/connectors/files/alpian_pdf.py`; register it
 - Test: `tests/connections/test_alpian_pdf.py`
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - Detection: `statement.pdf` → `alpian_pdf`; the Robinhood fixture → not Alpian; a
     non-PDF → not Alpian.
   - Two accounts: CHF (`type="current"`, rows `[+5000, -3000]`, closing
@@ -558,10 +558,10 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
   - `bad_total.pdf` → `balance_mismatch`; `changed_header.pdf` → `bad_file`.
   - A 21-page PDF (generated in the test) → `too_large`.
   - Account keys differ per currency and are stable across two parses.
-- [ ] **Step 2:** FAIL. **Step 3:** implement with `pdfplumber.open(io.BytesIO(data))`,
+- [x] **Step 2:** FAIL. **Step 3:** implement with `pdfplumber.open(io.BytesIO(data))`,
   `page.extract_words()`, grouping words into rows by `top` and into columns by the
   header words' `x0`. Check Overview totals and every running balance.
-- [ ] **Step 4:** PASS. **Step 5: Commit** `Import Alpian PDF statements`.
+- [x] **Step 4:** PASS. **Step 5: Commit** `Import Alpian PDF statements`.
 
 ### Task 4.3: Robinhood PDF importer
 
