@@ -5,7 +5,7 @@ from insights.models import Budget, DebtTerms, ManualValuation, Subscription
 
 @admin.register(Budget)
 class BudgetAdmin(admin.ModelAdmin[Budget]):
-    list_display = ("month", "category", "limit_gbp")
+    list_display = ("month", "category", "limit", "currency")
     list_filter = ("month", "category")
 
 

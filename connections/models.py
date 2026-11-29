@@ -3,7 +3,7 @@
 from django.db import models
 from django.db.models import F, Q
 
-from spending.constraints import currency_check
+from spending.constraints import currency_check, reporting_amount_checks
 
 
 class ConnectorType(models.TextChoices):
@@ -135,18 +135,21 @@ class BalanceSnapshot(models.Model):
     as_of = models.DateField()
     amount = models.BigIntegerField(help_text="Minor units")
     currency = models.CharField(max_length=3)
-    amount_gbp = models.BigIntegerField(null=True, blank=True, help_text="Pence")
+    # In `reporting_currency`; the column keeps its first name until a contract migration.
+    amount_reporting = models.BigIntegerField(
+        null=True, blank=True, db_column="amount_gbp", help_text="Minor units"
+    )
+    reporting_currency = models.CharField(max_length=3, blank=True, default="", db_default="")
 
     class Meta:
         ordering = ["-as_of"]
         constraints = [
             models.UniqueConstraint(fields=["account", "as_of"], name="balance_one_per_day"),
             currency_check("balancesnapshot"),
+            *reporting_amount_checks("balancesnapshot"),
             models.CheckConstraint(
-                condition=~Q(currency="GBP")
-                | Q(amount_gbp__isnull=True)
-                | Q(amount_gbp=F("amount")),
-                name="balancesnapshot_gbp_amount_matches",
+                condition=~Q(currency=F("reporting_currency")) | Q(amount_reporting=F("amount")),
+                name="balancesnapshot_same_currency_matches",
             ),
         ]
 

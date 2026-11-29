@@ -1,14 +1,43 @@
 from django.db.backends.base.base import BaseDatabaseWrapper
 
 EXPECTED_CONSTRAINTS = {
-    "txn_gbp_amount_matches",
-    "txn_fx_source_none_is_gbp",
+    # None of these names a currency: the reporting currency is a setting (#101).
+    "txn_reporting_currency_iso4217",
+    "txn_reporting_set_together",
+    "txn_same_currency_not_converted",
+    "txn_fx_source_none_is_same_currency",
+    "txn_unconverted_has_no_rate",
     "txn_converted_has_rate",
-    "txn_gbp_sign_matches",
+    "txn_reporting_sign_matches",
     "txn_country_iso3166",
-    "balancesnapshot_gbp_amount_matches",
+    "balancesnapshot_reporting_currency_iso4217",
+    "balancesnapshot_reporting_set_together",
+    "balancesnapshot_same_currency_matches",
+    "fxrate_one_per_pair_per_day",
+    "fxrate_two_currencies",
+    "fxrate_quote_currency_iso4217",
+    "budget_currency_iso4217",
     "institution_country_iso3166",
 }
+
+
+RETIRED_CONSTRAINTS = {
+    "txn_gbp_amount_matches",
+    "txn_fx_source_none_is_gbp",
+    "txn_gbp_sign_matches",
+    "balancesnapshot_gbp_amount_matches",
+    "fxrate_one_per_day",
+}
+
+
+def test_no_constraint_hardcodes_gbp_any_more(db_connection: BaseDatabaseWrapper) -> None:
+    with db_connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT conname FROM pg_constraint WHERE conname = ANY(%s)",
+            [sorted(RETIRED_CONSTRAINTS)],
+        )
+        left = sorted(row[0] for row in cursor.fetchall())
+    assert not left, f"constraints that name GBP are still in the database: {left}"
 
 
 def test_new_constraints_exist_on_staging(db_connection: BaseDatabaseWrapper) -> None:

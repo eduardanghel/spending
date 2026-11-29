@@ -59,24 +59,24 @@ def test_no_float_fields_anywhere() -> None:
 
 def test_money_columns_are_bigint_with_a_currency() -> None:
     money = {
-        BalanceSnapshot: ["amount", "amount_gbp"],
-        Transaction: ["amount", "amount_gbp"],
+        BalanceSnapshot: ["amount", "amount_reporting"],
+        Transaction: ["amount", "amount_reporting"],
         Subscription: ["typical_amount"],
         ManualValuation: ["amount"],
         DebtTerms: ["min_payment"],
-        Budget: ["limit_gbp"],
+        Budget: ["limit"],
         Rule: ["match_amount_min", "match_amount_max"],
     }
     for model, fields in money.items():
         for name in fields:
             assert isinstance(model._meta.get_field(name), BigIntegerField), name
-        if model not in (Budget, Rule):  # Budget is GBP by name; Rule matches txn currency
+        if model is not Rule:  # a rule matches the transaction's own currency
             currency = model._meta.get_field("currency")
             assert currency.max_length == 3  # type: ignore[union-attr]
 
 
 def test_fx_rates_are_decimal() -> None:
-    assert isinstance(FxRate._meta.get_field("rate_to_gbp"), DecimalField)
+    assert isinstance(FxRate._meta.get_field("rate"), DecimalField)
     assert isinstance(Transaction._meta.get_field("fx_rate"), DecimalField)
 
 
@@ -155,7 +155,14 @@ def test_non_positive_txn_fx_rate_rejected(make_txn: MakeTxn, rate: Decimal) -> 
 
 
 def test_txn_fx_rate_keeps_decimal_precision(make_txn: MakeTxn) -> None:
-    txn = make_txn(currency="EUR", amount=-1000, fx_rate=Decimal("0.8571234567"), fx_source="ecb")
+    txn = make_txn(
+        currency="EUR",
+        amount=-1000,
+        amount_reporting=-857,
+        reporting_currency="GBP",
+        fx_rate=Decimal("0.8571234567"),
+        fx_source="ecb",
+    )
     txn.refresh_from_db()
     assert txn.fx_rate == Decimal("0.8571234567")
 
@@ -268,14 +275,25 @@ def test_institution_in_use_cannot_be_deleted(account: Account) -> None:
 # --- ledger reference data ----------------------------------------------------------
 
 
-def test_one_fx_rate_per_currency_per_day() -> None:
-    day = dt.date(2026, 11, 1)
-    FxRate.objects.create(date=day, currency="EUR", rate_to_gbp=Decimal("0.86"))
-    rejects(lambda: FxRate.objects.create(date=day, currency="EUR", rate_to_gbp=Decimal("0.87")))
+def _rate(currency: str = "EUR", quote: str = "GBP", rate: str = "0.86") -> FxRate:
+    return FxRate.objects.create(
+        date=dt.date(2026, 11, 1), currency=currency, quote_currency=quote, rate=Decimal(rate)
+    )
+
+
+def test_one_fx_rate_per_currency_pair_per_day() -> None:
+    _rate()
+    rejects(lambda: _rate(rate="0.87"))
+    _rate(quote="CHF", rate="0.95")  # the same day, another reporting currency
 
 
 def test_fx_rate_must_be_positive() -> None:
-    rejects(lambda: FxRate.objects.create(date=dt.date(2026, 1, 1), currency="EUR", rate_to_gbp=0))
+    rejects(lambda: _rate(rate="0"))
+
+
+def test_fx_rate_needs_two_different_iso_currencies() -> None:
+    rejects(lambda: _rate(currency="EUR", quote="EUR", rate="1"))
+    rejects(lambda: _rate(quote="gbp"))
 
 
 def test_trip_cannot_end_before_it_starts() -> None:
@@ -331,18 +349,30 @@ def test_rule_regex_validated() -> None:
 
 def test_one_budget_per_category_per_month() -> None:
     cat = Category.objects.get(name="Groceries", parent=None)
-    Budget.objects.create(category=cat, month=dt.date(2026, 11, 1), limit_gbp=30000)
-    rejects(lambda: Budget.objects.create(category=cat, month=dt.date(2026, 11, 1), limit_gbp=1))
+    Budget.objects.create(category=cat, month=dt.date(2026, 11, 1), limit=30000, currency="GBP")
+    rejects(
+        lambda: Budget.objects.create(
+            category=cat, month=dt.date(2026, 11, 1), limit=1, currency="GBP"
+        )
+    )
 
 
 def test_budget_month_must_be_first_of_month() -> None:
     cat = Category.objects.get(name="Groceries", parent=None)
-    rejects(lambda: Budget.objects.create(category=cat, month=dt.date(2026, 11, 2), limit_gbp=1))
+    rejects(
+        lambda: Budget.objects.create(
+            category=cat, month=dt.date(2026, 11, 2), limit=1, currency="GBP"
+        )
+    )
 
 
 def test_budget_limit_cannot_be_negative() -> None:
     cat = Category.objects.get(name="Groceries", parent=None)
-    rejects(lambda: Budget.objects.create(category=cat, month=dt.date(2026, 11, 1), limit_gbp=-1))
+    rejects(
+        lambda: Budget.objects.create(
+            category=cat, month=dt.date(2026, 11, 1), limit=-1, currency="GBP"
+        )
+    )
 
 
 def test_one_manual_valuation_per_account_per_day(account: Account) -> None:
@@ -431,41 +461,105 @@ def test_every_admin_changelist_renders(client: Client, make_txn: MakeTxn) -> No
         assert client.get(url).status_code == 200, url
 
 
-# --- GBP amount consistency ---------------------------------------------------------
+# --- reporting-currency amount consistency -------------------------------------------
+# The reporting currency is a setting (GBP today), so none of these rules may name one.
 
 
-def test_gbp_txn_amount_gbp_must_equal_amount(make_txn: MakeTxn) -> None:
-    rejects(lambda: make_txn(currency="GBP", amount=-500, amount_gbp=-499))
-    make_txn(currency="GBP", amount=-500, amount_gbp=-500)
+@pytest.mark.parametrize("reporting", ["GBP", "EUR", "JPY"])
+def test_same_currency_txn_reporting_amount_must_equal_amount(
+    make_txn: MakeTxn, reporting: str
+) -> None:
+    rejects(
+        lambda: make_txn(
+            currency=reporting, amount=-500, amount_reporting=-499, reporting_currency=reporting
+        )
+    )
+    make_txn(currency=reporting, amount=-500, amount_reporting=-500, reporting_currency=reporting)
 
 
-def test_gbp_txn_cannot_have_fx_rate(make_txn: MakeTxn) -> None:
+def test_same_currency_txn_cannot_have_fx_rate(make_txn: MakeTxn) -> None:
+    rejects(
+        lambda: make_txn(
+            currency="EUR",
+            amount=-500,
+            amount_reporting=-500,
+            reporting_currency="EUR",
+            fx_rate=Decimal("1.1"),
+            fx_source="ecb",
+        )
+    )
+
+
+def test_unconverted_txn_has_no_rate_or_source(make_txn: MakeTxn) -> None:
     rejects(lambda: make_txn(currency="GBP", amount=-500, fx_rate=Decimal("1.1")))
+    rejects(lambda: make_txn(currency="EUR", amount=-500, fx_source="ecb"))
+    make_txn(currency="EUR", amount=-500)
 
 
-def test_fx_source_none_only_for_gbp(make_txn: MakeTxn) -> None:
-    rejects(lambda: make_txn(currency="EUR", amount=-500, fx_source="none"))
-    make_txn(currency="GBP", amount=-500, amount_gbp=-500, fx_source="none")
+def test_reporting_amount_and_currency_are_set_together(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(currency="GBP", amount=-500, amount_reporting=-500))
+    rejects(lambda: make_txn(currency="GBP", amount=-500, reporting_currency="GBP"))
+    rejects(
+        lambda: make_txn(
+            currency="GBP", amount=-500, amount_reporting=-500, reporting_currency="gbp"
+        )
+    )
+
+
+def test_fx_source_none_only_when_already_in_the_reporting_currency(make_txn: MakeTxn) -> None:
+    rejects(
+        lambda: make_txn(
+            currency="EUR",
+            amount=-500,
+            amount_reporting=-420,
+            reporting_currency="GBP",
+            fx_source="none",
+        )
+    )
+    make_txn(
+        currency="EUR",
+        amount=-500,
+        amount_reporting=-500,
+        reporting_currency="EUR",
+        fx_source="none",
+    )
 
 
 def test_converted_txn_needs_rate_and_source(make_txn: MakeTxn) -> None:
-    rejects(lambda: make_txn(currency="EUR", amount=-500, amount_gbp=-420))
-    rejects(lambda: make_txn(currency="EUR", amount=-500, amount_gbp=-420, fx_rate=Decimal("0.84")))
-    rejects(
-        lambda: make_txn(
-            currency="EUR", amount=-500, amount_gbp=-420, fx_rate=Decimal("0.84"), fx_source="xyz"
+    def make(**extra: object) -> object:
+        return make_txn(
+            currency="EUR", amount=-500, amount_reporting=-420, reporting_currency="GBP", **extra
         )
+
+    rejects(lambda: make())
+    rejects(lambda: make(fx_rate=Decimal("0.84")))
+    rejects(lambda: make(fx_rate=Decimal("0.84"), fx_source="xyz"))
+    make(fx_rate=Decimal("0.84"), fx_source="ecb")
+    # GBP converted into a EUR reporting currency follows the same rules.
+    make_txn(
+        currency="GBP",
+        amount=-420,
+        amount_reporting=-500,
+        reporting_currency="EUR",
+        fx_rate=Decimal("1.19"),
+        fx_source="ecb",
     )
-    make_txn(currency="EUR", amount=-500, amount_gbp=-420, fx_rate=Decimal("0.84"), fx_source="ecb")
 
 
-def test_gbp_sign_must_match(make_txn: MakeTxn) -> None:
-    rejects(
-        lambda: make_txn(
-            currency="EUR", amount=-500, amount_gbp=420, fx_rate=Decimal("0.84"), fx_source="ecb"
+def test_reporting_sign_must_match(make_txn: MakeTxn) -> None:
+    def make(amount: int, converted: int) -> object:
+        return make_txn(
+            currency="EUR",
+            amount=amount,
+            amount_reporting=converted,
+            reporting_currency="GBP",
+            fx_rate=Decimal("0.84"),
+            fx_source="ecb",
         )
-    )
-    make_txn(currency="EUR", amount=-1, amount_gbp=0, fx_rate=Decimal("0.84"), fx_source="ecb")
+
+    rejects(lambda: make(-500, 420))
+    rejects(lambda: make(500, -420))
+    make(-1, 0)
 
 
 @pytest.mark.parametrize("country", ["gb", "G", "1A", " B"])
@@ -478,23 +572,32 @@ def test_txn_country_blank_allowed(make_txn: MakeTxn) -> None:
     make_txn(country="GB")
 
 
-def test_gbp_balance_amount_gbp_must_equal_amount(account: Account) -> None:
-    day = dt.date(2026, 11, 1)
+def _snapshot(account: Account, day: int, **fields: object) -> BalanceSnapshot:
+    return BalanceSnapshot.objects.create(
+        account=account, as_of=dt.date(2026, 11, day), amount=100, **fields
+    )
+
+
+@pytest.mark.parametrize("reporting", ["GBP", "CHF"])
+def test_same_currency_balance_reporting_amount_must_equal_amount(
+    account: Account, reporting: str
+) -> None:
     rejects(
-        lambda: BalanceSnapshot.objects.create(
-            account=account, as_of=day, amount=100, currency="GBP", amount_gbp=99
+        lambda: _snapshot(
+            account, 1, currency=reporting, amount_reporting=99, reporting_currency=reporting
         )
     )
 
 
-def test_balance_snapshot_gbp_amount_accepted_when_consistent(account: Account) -> None:
-    day = dt.date(2026, 11, 1)
-    BalanceSnapshot.objects.create(
-        account=account, as_of=day, amount=100, currency="GBP", amount_gbp=100
-    )
-    BalanceSnapshot.objects.create(
-        account=account, as_of=dt.date(2026, 11, 2), amount=100, currency="EUR", amount_gbp=84
-    )
+def test_balance_snapshot_reporting_amount_accepted_when_consistent(account: Account) -> None:
+    _snapshot(account, 1, currency="GBP", amount_reporting=100, reporting_currency="GBP")
+    _snapshot(account, 2, currency="EUR", amount_reporting=84, reporting_currency="GBP")
+    _snapshot(account, 3, currency="EUR")
+
+
+def test_balance_snapshot_reporting_amount_and_currency_set_together(account: Account) -> None:
+    rejects(lambda: _snapshot(account, 1, currency="EUR", amount_reporting=84))
+    rejects(lambda: _snapshot(account, 2, currency="EUR", reporting_currency="GBP"))
 
 
 def test_institution_country_must_be_two_letters() -> None:

@@ -19,7 +19,7 @@ class TripAdmin(admin.ModelAdmin[Trip]):
 
 @admin.register(FxRate)
 class FxRateAdmin(admin.ModelAdmin[FxRate]):
-    list_display = ("date", "currency", "rate_to_gbp")
+    list_display = ("date", "currency", "quote_currency", "rate")
     list_filter = ("currency",)
     date_hierarchy = "date"
 
@@ -32,7 +32,8 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
         "merchant",
         "amount",
         "currency",
-        "amount_gbp",
+        "amount_reporting",
+        "reporting_currency",
         "flow_kind",
         "category",
         "status",
