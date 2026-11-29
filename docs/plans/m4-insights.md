@@ -373,11 +373,11 @@ the Apple sign-in settings, then clear the first inbox.
   `link_refunds(candidates: Sequence[RefundCandidate], purchases: Sequence[Purchase]) -> dict[int, int]`
   (refund id → purchase id). `WINDOW_DAYS = 120`.
 
-- [ ] **Step 1: Write failing tests**: `test_links_same_merchant_same_account`, `test_partial_refunds_fill_in_order` (purchase 100.00, refunds 30.00 then 70.00 both link, and a third of 1.00 doesn't), `test_refund_larger_than_any_purchase_unlinked`, `test_newest_fitting_purchase_wins`, `test_tie_goes_to_higher_id`, `test_120_days_inclusive_121_not`, `test_refund_before_purchase_not_linked`, `test_other_account_or_currency_not_linked`, `test_merchant_match_is_folded_exact_only` (`"Shop  A"` = `"shop a"`, `"Shop A Ltd"` ≠).
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/domain/test_refunds.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Process candidates by (`booked_on`, id), tracking each purchase's remaining room.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Match refunds to the purchase they reverse".
+- [x] **Step 1: Write failing tests**: `test_links_same_merchant_same_account`, `test_partial_refunds_fill_in_order` (purchase 100.00, refunds 30.00 then 70.00 both link, and a third of 1.00 doesn't), `test_refund_larger_than_any_purchase_unlinked`, `test_newest_fitting_purchase_wins`, `test_tie_goes_to_higher_id`, `test_120_days_inclusive_121_not`, `test_refund_before_purchase_not_linked`, `test_other_account_or_currency_not_linked`, `test_merchant_match_is_folded_exact_only` (`"Shop  A"` = `"shop a"`, `"Shop A Ltd"` ≠).
+- [x] **Step 2: Run** `uv run pytest tests/ledger/domain/test_refunds.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Process candidates by (`booked_on`, id), tracking each purchase's remaining room.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Match refunds to the purchase they reverse".
 
 ### Task 4.2: Refunds stage
 
