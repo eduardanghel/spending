@@ -15,7 +15,7 @@ One Django codebase, one container image, four ways to run it:
 | --- | --- | --- | --- |
 | `api` | service, public | `api` | `/health`, `/ready`, `/api/v1/*`, `/callbacks/*`. Never `/admin`. |
 | `admin` | service, IAP-protected | `admin` | `/admin/*`, `/health`, `/ready`. Nothing else. |
-| `sync`, `daily`, `migrate` | jobs | `job` | Management commands. No HTTP. |
+| `sync`, `sync-push`, `daily`, `migrate` | jobs | `job` | Management commands. No HTTP. `sync-push` is `sync --push-only` (section 5a). |
 | `acceptance` | job, staging only | `job` | `pytest tests/acceptance` against the deployed services. |
 
 `spending/urls.py` builds its URL list from `settings.SERVICE_ROLE`. A route that isn't in
@@ -188,6 +188,27 @@ refunds → subscriptions → trips → budgets and alerts) run through the gene
   is free, and otherwise leaves it to the sync. FX, transfers and flow kind run at the
   next sync. `job_lock` lives in `spending/locks.py` so any app can take it.
 
+## 5a. BankSync pushes
+
+BankSync also pushes data: hourly feeds POST signed deliveries to `/callbacks/banksync`
+(design: `docs/specs/banksync-push.md`). The rules:
+
+- **The receiver only verifies and stores.** `connections/services/webhooks.py` checks the
+  Standard Webhooks signature (a pure function in `connections/domain/webhooks.py`), refuses
+  timestamps more than 5 minutes off, and writes one `WebhookDelivery` row per delivery id.
+  It never maps rows to accounts or writes ledger rows, and it sends nothing to BankSync.
+- **Deliveries enter the pipeline as raw records**, like everything else. The ingest stage's
+  first step, `apply_deliveries`, turns stored deliveries into `RawRecord`s with no network
+  call, in every `sync` run. A `transactions_delta` record is upserted by `normalise` and
+  never sweeps pending rows, because it isn't a full read of a window. Only pull windows
+  sweep.
+- **Push runs are a separate job**, `sync-push`, with fixed args, started by the API under
+  its own limit. It takes the same `sync` job lock, so it never overlaps a pull.
+- **The pull stays.** The 6-hourly `sync` run is the reconciler: discovery, connection
+  status, the pending sweep, and the `push_unconfirmed` guard. That guard flags pushed rows
+  no later pull has confirmed. It's its own boolean, separate from `needs_review`, set and
+  cleared by `normalise` and cleared by Eddie's review. Totals leave flagged rows out.
+
 M1 ships the runner, the command wiring and an empty stage list. Each later milestone
 adds stages. After M4 the sync order is ingest, normalise, balances, valuations, fx,
 transfers, flow_kind, categorise, refunds, subscriptions, trips, alerts.
@@ -297,7 +318,8 @@ fixtures or logs.
   `POST /api/v1/auth/apple` and `POST /api/v1/auth/refresh`.
 - Money in responses goes through one serializer field in `spending/api.py`, so no view
   formats money itself.
-- `/callbacks/*` are the only unauthenticated routes. Each validates `state` and nonce.
+- `/callbacks/*` are the only unauthenticated routes. Each proves its sender: an OAuth
+  callback by `state` and nonce, `/callbacks/banksync` by its webhook signature (section 5a).
 
 ## 9. Admin
 
@@ -358,8 +380,8 @@ gets a 403, even if IAP let it through. There is no password login.
 
   | Identity | Used by | Database | Secrets |
   | --- | --- | --- | --- |
-  | `api-runtime` | `api`, `admin` services | DML on app tables | Django key; provider secrets only where a callback writes them |
-  | `jobs-runtime` | `migrate`, `sync`, `daily`, `acceptance` | owner (DDL + DML) | Django key; provider secrets (read + add, list and destroy versions) |
+  | `api-runtime` | `api`, `admin` services | DML on app tables | Django key; provider secrets only where a callback writes them; the BankSync webhook secret (read). Can start the `sync` and `sync-push` jobs only |
+  | `jobs-runtime` | `migrate`, `sync`, `sync-push`, `daily`, `acceptance` | owner (DDL + DML) | Django key; provider secrets (read + add, list and destroy versions); on staging only, the BankSync webhook secret (read), so acceptance tests can sign deliveries |
   | `scheduler` | Cloud Scheduler | none | none. Can only start the `sync` and `daily` jobs. |
   | `ci-deployer` / `ci-reader` | GitHub Actions | none | none (bootstrap layer) |
 
