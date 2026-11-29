@@ -16,6 +16,10 @@ IMPORT_ERRORS = {
     "no_valid_rows": (
         "Every row in this file was rejected or is still pending, so nothing was imported."
     ),
+    "only_pending": (
+        "Every row in this file is still pending, so nothing was imported. "
+        "Import it again once they have posted."
+    ),
     "unknown_account": "This file names an account we don't know, and there is nowhere to put it.",
     "account_conflict": "This file can't go into that connection.",
 }

@@ -195,6 +195,15 @@ def test_a_card_file_with_every_row_rejected_says_so_and_stores_nothing(staff: C
     assert not RawRecord.objects.exists()
 
 
+def test_a_card_file_of_only_pending_rows_says_so(staff: Client) -> None:
+    lines = (FIXTURES.parent / "swisscard_csv" / "card.csv").read_bytes().splitlines(True)
+    upload = SimpleUploadedFile("card.csv", lines[0] + lines[4])
+    body = staff.post(URL, {"file": upload, "new_institution": "Card Bank"}).content.decode()
+    assert escape(IMPORT_ERRORS["only_pending"]) in body
+    assert IMPORT_ERRORS["only_pending"] != GENERIC_IMPORT_ERROR
+    assert not Institution.objects.filter(name="Card Bank").exists()
+
+
 def test_staff_without_add_permission_is_403(client: Client) -> None:
     user = get_user_model().objects.create_user("viewer", "v@example.com", "pw", is_staff=True)
     client.force_login(user)

@@ -98,9 +98,13 @@ def test_header_only_file_has_no_accounts() -> None:
     assert refusal(fixture("empty.csv")) == "no_accounts"
 
 
-def test_a_file_of_only_pending_rows_has_no_accounts() -> None:
+def test_a_file_of_only_pending_rows_is_refused_as_only_pending() -> None:
+    # The file names a card, so `no_accounts` would tell the user something untrue.
     lines = fixture().decode().splitlines(keepends=True)
-    assert refusal("".join([lines[0], lines[4]]).encode()) == "no_accounts"
+    assert refusal("".join([lines[0], lines[4]]).encode()) == "only_pending"
+    cardless = lines[4].replace('"3700 00**** *0002"', '""')
+    assert refusal("".join([lines[0], lines[4], cardless]).encode()) == "only_pending"
+    assert refusal("".join([lines[0], cardless]).encode()) == "only_pending"
 
 
 def test_a_file_where_every_row_is_rejected_has_no_valid_rows() -> None:
