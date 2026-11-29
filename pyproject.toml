@@ -102,3 +102,30 @@ type = "forbidden"
 # Every new `*/domain` package must be added here.
 source_modules = ["connections.domain", "ledger.domain", "spending.money"]
 forbidden_modules = ["django", "httpx"]
+
+[[tool.importlinter.contracts]]
+name = "Connector contract and SafeError import only the stdlib and spending.errors"
+type = "forbidden"
+# domain/ may import these two modules (decision 2026-11-29, #52), so they must stay as pure as
+# domain/ itself. Overlapping source/forbidden pairs are skipped when modules are treated
+# as packages, which would exempt base from all of `connections`. Checking module by
+# module and listing every app module keeps the exemption down to the two sources.
+source_modules = ["connections.connectors.base", "spending.errors"]
+as_packages = false
+forbidden_modules = [
+    "django",
+    "httpx",
+    "spending",
+    "spending.**",
+    "connections",
+    "connections.**",
+    "ledger",
+    "ledger.**",
+    "insights",
+    "insights.**",
+    "notify",
+    "notify.**",
+    "ops",
+    "ops.**",
+]
+ignore_imports = ["connections.connectors.base -> spending.errors"]
