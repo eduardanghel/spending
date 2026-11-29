@@ -69,7 +69,7 @@ def test_mt940_import_on_staging(db_connection: BaseDatabaseWrapper) -> None:
             filename="statement.mt940", data=statement, connection_id=first.connection_id, now=NOW
         )
         assert again.already_imported, again
-        assert again.record_id is None
+        assert again.record_id == first.record_id, (again, first)
 
         # No connection named: the file's account is already known, so it finds its home.
         more = import_statement(filename="overlap.mt940", data=overlap, now=NOW)

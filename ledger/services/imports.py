@@ -48,7 +48,7 @@ _ALWAYS_COUNTED = (
 class ImportResult:
     format: str
     connection_id: int
-    record_id: int | None  # None when already_imported
+    record_id: int  # when already_imported, the earlier upload's record
     already_imported: bool
     normalised: bool  # False when the sync lock was busy
     # rows, new, duplicates, too_old, pending_skipped, rejected_<reason>, balances,
@@ -102,10 +102,18 @@ def _import(
     with transaction.atomic():
         connection = _resolve(statement, connection_id, new_institution)
         digest = hashlib.sha256(data).hexdigest()
-        if RawRecord.objects.filter(
-            connection=connection, kind=RawRecord.Kind.FILE, content_hash=digest
-        ).exists():
-            result = ImportResult(statement.format, connection.id, None, True, False, dict(counts))
+        earlier = (
+            RawRecord.objects.filter(
+                connection=connection, kind=RawRecord.Kind.FILE, content_hash=digest
+            )
+            .order_by("id")
+            .values_list("id", flat=True)
+            .first()
+        )
+        if earlier is not None:
+            result = ImportResult(
+                statement.format, connection.id, earlier, True, False, dict(counts)
+            )
             _log(result, len(data))
             return result
         record = _store(connection, statement, filename, data, now)

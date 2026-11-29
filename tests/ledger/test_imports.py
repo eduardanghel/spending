@@ -133,7 +133,7 @@ def test_same_bytes_renamed_already_imported() -> None:
     again = import_statement(filename="other.txt", data=STATEMENT, now=NOW)
 
     assert again.already_imported is True
-    assert again.record_id is None
+    assert again.record_id == first.record_id is not None
     assert again.connection_id == first.connection_id
     assert again.normalised is False
     assert RawRecord.objects.filter(kind="file").count() == 1

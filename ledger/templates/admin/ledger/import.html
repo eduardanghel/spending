@@ -10,7 +10,7 @@
 {% if result %}
 {% with c=result.counts %}
 {% if result.already_imported %}
-<p>This file was already imported, so nothing changed.</p>
+<p>This file was already imported{% if earlier %} as record {{ earlier.pk }} on {{ earlier.fetched_at|date:"j M Y H:i" }}{% endif %}, so nothing changed.</p>
 {% else %}
 <h2>Imported ({{ result.format }})</h2>
 <ul>
