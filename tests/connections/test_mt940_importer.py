@@ -253,3 +253,10 @@ def test_references_must_be_unique_across_the_files_statements() -> None:
     assert [r.external_id for r in account.rows] == (
         ["REF0001", "REF0002"] + [None] * 6 + ["REF0006"]
     )
+
+
+@pytest.mark.parametrize("name", ["statement.mt940", "overlap.mt940", "two_accounts.mt940"])
+def test_acceptance_copies_match(name: str) -> None:
+    # The acceptance suite reads its own copies, so they must not drift from these.
+    copy = FIXTURES.parents[1] / "acceptance" / "fixtures" / "statements" / name
+    assert copy.read_bytes() == fixture(name)
