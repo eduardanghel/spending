@@ -371,15 +371,15 @@ pension entry on prod; after chunks 2–5 reach prod).
   institutions), `tests/acceptance/test_imports.py`
 - Create: `tests/acceptance/fixtures/statements/` (copies of the MT940 fixtures)
 
-- [ ] **Step 1:** `test_mt940_import_on_staging`: import `statement.mt940` with
+- [x] **Step 1:** `test_mt940_import_on_staging`: import `statement.mt940` with
   `new_institution="acceptance-<uuid>"` and fixed `now`; assert 5 rows and the snapshot;
   re-import → `already_imported`; `overlap.mt940` → `new == 1`; then run `normalise`,
   `fx`, `transfers`, `flow_kind` with `StageContext(connection_ids=[id])` and assert no
   imported row has `amount_reporting` NULL; finally re-run `normalise` with
   `since=2026-10-01` and assert the row state is unchanged. Clean up in `finally`.
-- [ ] **Step 2:** `test_import_page_behind_iap`: `fetch(admin_url + "/admin/ledger/transaction/import/", follow_redirects=False)` is a 302 to `accounts.google.com` or 401/403.
-- [ ] **Step 3:** run locally as in task 1.4, step 3. `make check` — PASS.
-- [ ] **Step 4: Commit** `Check statement imports on staging`.
+- [x] **Step 2:** `test_import_page_behind_iap`: `fetch(admin_url + "/admin/ledger/transaction/import/", follow_redirects=False)` is a 302 to `accounts.google.com` or 401/403.
+- [x] **Step 3:** run locally as in task 1.4, step 3. `make check` — PASS.
+- [x] **Step 4: Commit** `Check statement imports on staging`.
 
 ---
 
