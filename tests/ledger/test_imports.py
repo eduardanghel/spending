@@ -843,3 +843,22 @@ def test_parallel_uploads_under_one_new_name_report_already_imported(
     assert Institution.objects.filter(name="Home").count() == 1
     assert Account.objects.count() == 1
     assert Transaction.objects.count() == 5
+
+
+def test_rejections_of_a_card_account_with_no_kept_rows_mark_the_connection_failed() -> None:
+    # The second account's only row is rejected, so the account isn't imported. Its
+    # rejection still has to count, or the import reports a clean file and marks it ok.
+    cards = FIXTURES.parent
+    lines = (cards / "ubs_card_csv" / "card.csv").read_bytes().decode("latin-1").split("\n")
+    other = lines[2].replace("1234 5678 9012", "9999 8888 7777").replace(";20.00;;", ";;;")
+    ubs = "\n".join([*lines[:2], other, *lines[2:]]).encode("latin-1")
+    swiss = (cards / "swisscard_csv" / "card.csv").read_bytes()
+    lines = swiss.decode().splitlines(keepends=True)
+    other = lines[2].replace("*0002", "*0003").replace('"12.40"', '"-12.40"')
+    swiss = "".join([lines[0], other, *lines[1:]]).encode()
+    for name, data, reason in (("u.csv", ubs, "bad_row"), ("s.csv", swiss, "amount_mismatch")):
+        result = import_statement(filename=name, data=data, new_institution=name, now=NOW)
+        assert result.counts[f"rejected_{reason}"] == 1, result.counts
+        connection = Connection.objects.get(id=result.connection_id)
+        assert (connection.status, connection.last_error) == ("error", f"normalise:{reason}")
+        assert connection.last_synced_at is None

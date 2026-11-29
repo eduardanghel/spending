@@ -309,12 +309,18 @@ def test_a_file_where_every_row_is_rejected_has_no_valid_rows() -> None:
     assert refusal(head.encode("latin-1")) == "no_valid_rows"
 
 
-def test_an_account_whose_rows_are_all_rejected_is_dropped_when_another_imports() -> None:
+def test_an_all_rejected_accounts_rejections_go_to_the_first_kept_account() -> None:
+    # The second account keeps no rows, so it isn't imported, but its rejections still
+    # count: otherwise the import would report a clean file and mark the connection ok.
     lines = fixture().decode("latin-1").split("\n")
-    other = lines[2].replace("1234 5678 9012", "9999 8888 7777").replace(";20.00;;", ";;;")
-    data = "\n".join([*lines[:2], other, *lines[2:]]).encode("latin-1")
+    other = lines[2].replace("1234 5678 9012", "9999 8888 7777")
+    bad = other.replace(";20.00;;", ";;;")
+    both = other.replace(";20.00;;", ";20.00;20.00;")
+    data = "\n".join([*lines[:2], bad, *lines[2:4], both, *lines[4:]]).encode("latin-1")
     [account] = UBS_CARD_CSV_IMPORTER.parse(data).accounts
     assert account.name == "Account …9012"
+    assert account.rejected == [Rejected(0, "bad_row"), Rejected(3, "ambiguous_direction")]
+    assert len(account.rows) == 5
 
 
 def test_unreadable_bytes_are_bad_file() -> None:

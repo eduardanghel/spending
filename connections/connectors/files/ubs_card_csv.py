@@ -6,7 +6,8 @@ blank line, a `Total` line and a sums line. The sums don't match the rows' own, 
 are never used, and nothing after the first blank line or the `Total` line is read.
 
 A row whose account number isn't one can't be filed under its own account, so it is
-rejected as `bad_row` under the file's first account, where it is still counted.
+rejected as `bad_row` under the file's first account, where it is still counted. So are
+the rejections of an account that has no row to keep, since that account isn't imported.
 """
 
 import csv
@@ -161,9 +162,13 @@ class UbsCardCsvImporter:
                 account.currency = account.currency or row.currency
                 account.rows.append(row)
         kept = [(number, account) for number, account in accounts.items() if account.rows]
+        # An account with no row to keep isn't imported, so its rejections go with the
+        # unfiled ones, so every rejected row is counted and the connection is not marked ok.
+        unfiled += [
+            r for account in accounts.values() if not account.rows for r in account.rejected
+        ]
         if not kept:
-            rejected = unfiled or any(account.rejected for account in accounts.values())
-            raise StatementError("no_valid_rows" if rejected else "no_accounts")
+            raise StatementError("no_valid_rows" if unfiled else "no_accounts")
         first = kept[0][1]
         first.rejected = sorted([*first.rejected, *unfiled], key=lambda r: r.index)
         return Statement(format=FORMAT, accounts=[self._account(*pair) for pair in kept])

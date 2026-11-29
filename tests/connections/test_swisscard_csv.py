@@ -257,6 +257,21 @@ def test_thousands_separators(amount: str, expected: int) -> None:
     assert account.rows[0].amount == expected
 
 
+def test_an_all_rejected_cards_rejections_and_pending_go_to_the_first_kept_card() -> None:
+    # The second card keeps no rows, so it isn't imported, but what it held still counts:
+    # otherwise the import would report a clean file and mark the connection ok.
+    lines = fixture().decode().splitlines(keepends=True)
+    other = [line.replace("*0002", "*0003") for line in lines]
+    bad = other[2].replace('"12.40"', '"-12.40"')
+    credit = other[3].replace('"-10.00"', '"10.00"')
+    data = "".join([lines[0], bad, *lines[1:4], other[4], credit]).encode()
+    [account] = SWISSCARD_CSV_IMPORTER.parse(data).accounts
+    assert account.name == "Card …0002"
+    assert account.rejected == [Rejected(0, "amount_mismatch"), Rejected(5, "amount_mismatch")]
+    assert account.skipped == {"pending_skipped": 1}
+    assert [r.amount for r in account.rows] == [-300, -1240, 1000]
+
+
 def test_two_cards_in_one_file() -> None:
     data = edited('"3700 00**** *0002","CHF","12.40"', '"3700 00**** *0003","CHF","12.40"')
     statement = SWISSCARD_CSV_IMPORTER.parse(data)
