@@ -51,7 +51,7 @@ ignore = ["S101", "RUF012"]
 "tests/identity/test_models.py" = ["S603"]
 # The runner supervisor drives docker, losetup and openssl; its tests use fake secrets.
 "infra/runners/*" = ["S603", "S607"]
-"tests/runners/*" = ["S105", "S106", "S107"]
+"tests/runners/*" = ["S105", "S106", "S107", "S603", "S607"]
 
 [tool.mypy]
 python_version = "3.13"
