@@ -191,12 +191,12 @@ the Apple sign-in settings, then clear the first inbox.
 - Consumes: `load_rules`, `first_flow_kind`.
 - Produces: `classify` precedence is pair, then rule kind, then hints, then sign. A rule kind returns reason `""`.
 
-- [ ] **Step 1: Write failing tests**: `test_rule_kind_beats_hint_but_not_pair`, `test_rule_kind_clears_transfer_unmatched` (domain), and `test_flow_stage_applies_rule_kind` (DB: an outflow with a `saving_investing` rule; after the stage, the kind is `saving_investing` and `needs_review=False`).
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/domain/test_flow.py tests/ledger/test_flow_stage.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** The flow stage loads rules once per run and builds `RuleTarget(merchant=row.merchant or row.description, account_id, amount)`.
-- [ ] **Step 4: Write the acceptance test** `test_rule_categorises_on_staging`. Create a throwaway institution (`connector_type="file"`), connection, a `current` account in `settings.REPORTING_CURRENCY`, 2 booked rows with merchant `f"Acceptance Merchant {uuid}"`, a manual Rule with `match_merchant_exact` set to it, and the category `Groceries / Supermarket` (looked up by parent and name, as seeded). Run `FxStage, FlowKindStage, CategoriseStage` scoped to the connection. Assert both rows have the category with source `rule`, then a second run leaves `updated_at` unchanged. Clean up the rule, rows and institution.
-- [ ] **Step 5: Run** `uv run pytest tests -q -k "flow or rules"` and `make check`. Expected: PASS.
-- [ ] **Step 6: Commit** "Let rules set a row's flow kind and check rules on staging".
+- [x] **Step 1: Write failing tests**: `test_rule_kind_beats_hint_but_not_pair`, `test_rule_kind_clears_transfer_unmatched` (domain), and `test_flow_stage_applies_rule_kind` (DB: an outflow with a `saving_investing` rule; after the stage, the kind is `saving_investing` and `needs_review=False`).
+- [x] **Step 2: Run** `uv run pytest tests/ledger/domain/test_flow.py tests/ledger/test_flow_stage.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** The flow stage loads rules once per run and builds `RuleTarget(merchant=row.merchant or row.description, account_id, amount)`.
+- [x] **Step 4: Write the acceptance test** `test_rule_categorises_on_staging`. Create a throwaway institution (`connector_type="file"`), connection, a `current` account in `settings.REPORTING_CURRENCY`, 2 booked rows with merchant `f"Acceptance Merchant {uuid}"`, a manual Rule with `match_merchant_exact` set to it, and the category `Groceries / Supermarket` (looked up by parent and name, as seeded). Run `FxStage, FlowKindStage, CategoriseStage` scoped to the connection. Assert both rows have the category with source `rule`, then a second run leaves `updated_at` unchanged. Clean up the rule, rows and institution.
+- [x] **Step 5: Run** `uv run pytest tests -q -k "flow or rules"` and `make check`. Expected: PASS.
+- [x] **Step 6: Commit** "Let rules set a row's flow kind and check rules on staging".
 
 ## Chunk 2: The model categoriser
 

@@ -154,6 +154,22 @@ def test_ambiguous_row_keeps_no_reason_of_its_own(
     assert classify(ambiguous, names) == (want[0], "")
 
 
+def test_rule_kind_beats_hint_but_not_pair() -> None:
+    hinted = row(-500, hint="fee", descriptor="SYNTHVEST top up", rule_kind="saving_investing")
+    assert classify(hinted, NAMES) == ("saving_investing", "")
+    debt = row(500, "card", rule_kind="transfer")
+    assert classify(debt, NAMES) == ("transfer", "")
+    paired = row(-500, pair_in_account_type="broker", rule_kind="transfer")
+    assert classify(paired, NAMES) == ("saving_investing", "")
+
+
+def test_rule_kind_clears_transfer_unmatched() -> None:
+    plain = row(-500, hint="transfer")
+    assert classify(plain, NAMES) == ("spend", "transfer_unmatched")
+    ruled = row(-500, hint="transfer", rule_kind="saving_investing")
+    assert classify(ruled, NAMES) == ("saving_investing", "")
+
+
 def test_returned_strings_are_valid_model_values() -> None:
     kinds = {c[3][0] for c in CASES}
     reasons = {c[3][1] for c in CASES} - {""}
