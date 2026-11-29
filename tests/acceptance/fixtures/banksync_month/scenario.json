@@ -1,0 +1,57 @@
+{
+  "_comment": "Synthetic month (plan task 3.5). Invented descriptors, no real data. Amounts are BankSync's signed decimals; the mock derives debitAmount and creditAmount from the sign. A row without `rounds` is served in both ingest rounds.",
+  "since": "2010-03-01",
+  "until": "2010-03-12",
+  "history_start": "2010-03-01",
+  "accounts": {
+    "A": {"external_id": "acct-a", "name": "Scenario current", "accountType": "checking", "type": "current", "currency": "GBP", "country": "GB"},
+    "B": {"external_id": "acct-b", "name": "Scenario card", "accountType": "credit", "type": "card", "currency": "GBP", "country": "GB"},
+    "C": {"external_id": "acct-c", "name": "Scenario euro current", "accountType": "checking", "type": "current", "currency": "EUR", "country": "FR"},
+    "D": {"external_id": "acct-d", "name": "Scenario leu current", "accountType": "checking", "type": "current", "currency": "RON", "country": "RO"},
+    "E": {"external_id": "acct-e", "name": "Scenario savings", "accountType": "savings", "type": "savings", "currency": "GBP", "country": "GB"}
+  },
+  "fx_quote_currency": "GBP",
+  "fx_rates": [
+    {"from": "2010-02-22", "to": "2010-03-05", "rates": {"EUR": "0.88000", "RON": "0.21500"}},
+    {"from": "2010-03-08", "to": "2010-03-12", "rates": {"EUR": "0.90000", "RON": "0.21500"}}
+  ],
+  "balances": {
+    "1": {
+      "as_of": "2010-02-28",
+      "amounts": {"A": 1000.00, "B": 500.00, "C": 0.00, "D": 100.00, "E": 1000.00}
+    },
+    "2": {
+      "as_of": "2010-03-12",
+      "amounts": {"A": 2424.14, "B": 256.90, "C": 532.50, "D": 80.00, "E": 1216.23}
+    }
+  },
+  "transactions": [
+    {"id": "r01", "row": 1, "account": "A", "date": "2010-03-01", "amount": 2500.00, "description": "ACME LTD SALARY"},
+    {"id": "r02", "row": 2, "account": "A", "date": "2010-03-02", "amount": -45.67, "description": "CARD PAYMENT TO SYNTHMART STORES 2041 LONDON GB"},
+    {"id": "r03", "row": 3, "account": "A", "date": "2010-03-02", "amount": -3.20, "description": "BEANLY COFFEE"},
+    {"id": "r04", "row": 4, "account": "A", "date": "2010-03-03", "amount": -2.00, "description": "MONTHLY ACCOUNT FEE"},
+    {"id": "r05", "row": 5, "account": "B", "date": "2010-03-02", "amount": -12.34, "description": "SQ *BLUE KETTLE PARIS FR", "merchantName": "Blue  Kettle"},
+    {"id": "r06", "row": 6, "account": "B", "date": "2010-03-04", "amount": -100.00, "description": "SHOPZILLA.EXAMPLE"},
+    {"id": "r07", "row": 7, "account": "B", "date": "2010-03-08", "amount": 20.00, "description": "SHOPZILLA.EXAMPLE"},
+    {"id": "r08-out", "row": 8, "account": "A", "date": "2010-03-05", "amount": -300.00, "description": "CARD ACCOUNT PAYMENT"},
+    {"id": "r08-in", "row": 8, "account": "B", "date": "2010-03-08", "amount": 300.00, "description": "PAYMENT RECEIVED THANK YOU"},
+    {"id": "r09-out", "row": 9, "account": "A", "date": "2010-03-03", "amount": -500.00, "description": "TRANSFER TO EUR ACCOUNT"},
+    {"id": "r09-in", "row": 9, "account": "C", "date": "2010-03-04", "amount": 562.50, "description": "VIREMENT RECU"},
+    {"id": "r10", "row": 10, "account": "C", "date": "2010-03-05", "amount": -30.00, "description": "PAIEMENT CB 0503 MARCHE SYNTH {canary}"},
+    {"id": "r11", "row": 11, "account": "D", "date": "2010-03-06", "amount": -15.00, "description": "PLATA LA MAGAZIN SYNTH 0123"},
+    {"id": "r12-out-1", "row": 12, "account": "A", "date": "2010-03-09", "amount": -50.00, "description": "TRANSFER TO SAVINGS"},
+    {"id": "r12-in-1", "row": 12, "account": "E", "date": "2010-03-09", "amount": 50.00, "description": "TRANSFER FROM CURRENT"},
+    {"id": "r12-out-2", "row": 12, "account": "A", "date": "2010-03-09", "amount": -50.00, "description": "TRANSFER TO SAVINGS"},
+    {"id": "r12-in-2", "row": 12, "account": "E", "date": "2010-03-09", "amount": 50.00, "description": "TRANSFER FROM CURRENT"},
+    {"id": "r13-out", "row": 13, "account": "A", "date": "2010-03-02", "amount": -75.00, "description": "GIFT SHOP"},
+    {"id": "r13-in", "row": 13, "account": "E", "date": "2010-03-08", "amount": 75.00, "description": "CREDIT"},
+    {"id": "r14-a", "row": 14, "account": "A", "date": "2010-03-10", "amount": -40.00, "description": "TRANSFER"},
+    {"id": "r14-e", "row": 14, "account": "E", "date": "2010-03-10", "amount": 40.00, "description": "CREDIT"},
+    {"id": "r14-b", "row": 14, "account": "B", "date": "2010-03-10", "amount": 40.00, "description": "PAYMENT RECEIVED"},
+    {"id": "p1", "row": 15, "account": "A", "date": "2010-03-11", "amount": -9.99, "description": "STREAMBOX", "pending": true, "rounds": [1]},
+    {"id": "r15", "row": 15, "account": "A", "date": "2010-03-12", "amount": -9.99, "description": "STREAMBOX", "pendingTransactionId": "p1", "rounds": [2]},
+    {"id": "p2", "row": 16, "account": "A", "date": "2010-03-11", "amount": -15.00, "description": "RIDELY", "pending": true, "rounds": [1]},
+    {"id": "r17", "row": 17, "account": "E", "date": "2010-03-12", "amount": 1.23, "description": "INTEREST PAID"},
+    {"id": "r18", "row": 18, "account": "B", "date": "2010-03-12", "amount": -4.56, "description": "INTEREST CHARGED"}
+  ]
+}

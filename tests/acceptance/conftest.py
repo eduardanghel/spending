@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import logging
@@ -8,12 +9,24 @@ import urllib.request
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 import pytest
+from django.core.management import CommandError, call_command
 from django.db.backends.base.base import BaseDatabaseWrapper
+from django.utils import timezone
 
 from spending.logging import JsonFormatter
+
+if TYPE_CHECKING:
+    from django.db.models import QuerySet
+
+    from connections.models import Account
+
+NO_BANKS = (
+    "no active BankSync connection with accounts: link one low-traffic account in the "
+    "staging BankSync workspace (issue M2-H1)"
+)
 
 
 @dataclass(frozen=True)
@@ -113,6 +126,65 @@ def db_connection(django_settings: None) -> Iterator[BaseDatabaseWrapper]:
     from django.db import connection
 
     yield connection
+
+
+@dataclass(frozen=True, slots=True)
+class SyncRun:
+    id: int
+    status: str
+    stages: Any
+
+    def counts(self, stage: str) -> dict[str, Any]:
+        entry = next((e for e in self.stages if e.get("name") == stage), None)
+        assert entry is not None, f"the acceptance sync (status {self.status}) had no {stage} stage"
+        counts: dict[str, Any] = entry["counts"]
+        return counts
+
+    def ingest_counts(self) -> dict[str, Any]:
+        return self.counts("ingest")
+
+
+@pytest.fixture(scope="session")
+def acceptance_sync(db_connection: BaseDatabaseWrapper) -> Iterator[SyncRun]:
+    """Run the live sync once per acceptance run and hand over its JobRun, failed or not."""
+    from ops.models import JobRun
+
+    if os.environ.get("ENVIRONMENT") not in ("staging", "prod"):
+        pytest.skip("the live BankSync sync only runs on staging")
+    begun = timezone.now()
+    try:
+        # A failed sync is diagnosed from its JobRun by the tests that use it.
+        with contextlib.suppress(CommandError):
+            call_command("sync", "--trigger", "acceptance", "--lock-wait", "600")
+        run = (
+            JobRun.objects.filter(
+                name=JobRun.Name.SYNC, trigger=JobRun.Trigger.ACCEPTANCE, started_at__gte=begun
+            )
+            .order_by("-started_at")
+            .first()
+        )
+        if run is None:
+            pytest.fail("sync left no acceptance JobRun")
+        yield SyncRun(run.id, run.status, run.stages)
+    finally:
+        JobRun.objects.filter(trigger=JobRun.Trigger.ACCEPTANCE, started_at__gte=begun).delete()
+
+
+def live_banksync_accounts() -> "QuerySet[Account]":
+    """Active accounts on active BankSync connections, without the synthetic scenario's."""
+    from connections.models import Account, Connection
+    from tests.acceptance.scenario import CONNECTION_PREFIX
+
+    return (
+        Account.objects.filter(
+            connection__institution__connector_type="banksync",
+            connection__status=Connection.Status.ACTIVE,
+            is_active=True,
+        )
+        .exclude(connection__external_id__startswith=CONNECTION_PREFIX)
+        .select_related("connection")
+        .order_by("id")
+    )
 
 
 class Recorder(io.TextIOBase):

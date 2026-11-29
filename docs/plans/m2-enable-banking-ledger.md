@@ -814,15 +814,15 @@ def scenario(path: Path) -> Iterator[Scenario]: ...
   hand-computed from the table; if the builder's arithmetic disagrees, the PR must say
   which row and why before changing a number.
 
-- [ ] **Step 1: Write `scenario.json`, `expected.json`, the harness, and `tests/test_scenario_harness.py`** (runs both rounds on the CI database and asserts chunk 3's expectations).
-- [ ] **Step 2: Write the acceptance tests**
+- [x] **Step 1: Write `scenario.json`, `expected.json`, the harness, and `tests/test_scenario_harness.py`** (runs both rounds on the CI database and asserts chunk 3's expectations).
+- [x] **Step 2: Write the acceptance tests**
   - `test_scenario_normalises_as_expected`: rounds 1 and 2, then every expected chunk-3 field per row; rows 15 and 16 leave exactly one booked NETFLIX row and no UBER row.
   - `test_scenario_rerun_changes_nothing`: snapshot all scenario rows, `rerun_stages()`, compare.
   - `test_live_rows_have_no_rejections` (`test_ledger_live.py`): after `sync`, the newest acceptance JobRun's normalise counts have no `rejected_*` key, and the live account has at least one `Transaction`.
   - `test_live_pending_rows_have_no_posted_twin`: no booked row's raw `pendingTransactionId` equals a still-pending row's `external_id` on the same account (join through the newest window record).
   - `test_live_accounts_have_recent_snapshots`: each active live BankSync account has a `BalanceSnapshot` dated today or yesterday (local date, `settings.TIME_ZONE`).
-- [ ] **Step 3: Run** `uv run pytest tests/test_scenario_harness.py -v` — PASS; `make check` — PASS.
-- [ ] **Step 4: Commit** — `Add the synthetic month scenario and check normalise on staging`
+- [x] **Step 3: Run** `uv run pytest tests/test_scenario_harness.py -v` — PASS; `make check` — PASS.
+- [x] **Step 4: Commit** — `Add the synthetic month scenario and check normalise on staging`
 
 ---
 
