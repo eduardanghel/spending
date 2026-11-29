@@ -658,11 +658,11 @@ the Apple sign-in settings, then clear the first inbox.
 - Produces: `AppleClaims(sub: str)`; `verify_identity_token(token: str, nonce: str, *, audiences: Collection[str], allowed: Collection[str], jwks: KeyLookup, now: datetime) -> AppleClaims`;
   `SignInRefused(SafeError)` with codes `bad_token`, `bad_signature`, `bad_issuer`, `bad_audience`, `expired`, `bad_nonce`, `not_allowed`, `not_configured` (no audiences).
 
-- [ ] **Step 1: Write failing tests**: one per code, plus `test_good_token_returns_sub`, `test_nonce_compared_as_sha256_hex` and `test_hs256_token_refused` (algorithm confusion).
-- [ ] **Step 2: Run** `uv run pytest tests/identity/test_apple.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** with `jwt.decode(token, key, algorithms=["RS256"], audience=list(audiences), issuer="https://appleid.apple.com", options={"require": ["exp", "iat", "sub", "aud", "iss"]})`, and map PyJWT's exceptions to codes.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Verify Sign in with Apple identity tokens".
+- [x] **Step 1: Write failing tests**: one per code, plus `test_good_token_returns_sub`, `test_nonce_compared_as_sha256_hex` and `test_hs256_token_refused` (algorithm confusion).
+- [x] **Step 2: Run** `uv run pytest tests/identity/test_apple.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement** with `jwt.decode(token, key, algorithms=["RS256"], audience=list(audiences), issuer="https://appleid.apple.com", options={"require": ["exp", "iat", "sub", "aud", "iss"]})`, and map PyJWT's exceptions to codes.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Verify Sign in with Apple identity tokens".
 
 ### Task 10.3: Our tokens, rotation and the auth endpoints
 

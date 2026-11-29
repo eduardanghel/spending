@@ -39,6 +39,9 @@ locals {
     DATABASE_URL    = "postgres://${urlencode(google_sql_user.api.name)}@127.0.0.1:5432/spending"
     CLOUD_SQL_PROXY = "1"
     SERVICE_ROLE    = "api"
+
+    APPLE_AUDIENCES    = var.apple_audiences
+    APPLE_ALLOWED_SUBS = var.apple_allowed_subs
   })
   job_env = merge(local.common_env, {
     DATABASE_URL    = "postgres://${urlencode(google_sql_user.jobs.name)}@127.0.0.1:5432/spending"

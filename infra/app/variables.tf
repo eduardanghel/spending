@@ -53,3 +53,15 @@ variable "reporting_currency" {
     error_message = "reporting_currency must be an ISO 4217 code such as GBP."
   }
 }
+
+variable "apple_audiences" {
+  type        = string
+  default     = ""
+  description = "Comma-separated bundle ids Sign in with Apple tokens may be issued for. Empty refuses every sign-in."
+}
+
+variable "apple_allowed_subs" {
+  type        = string
+  default     = ""
+  description = "Comma-separated Apple user ids (sub) allowed to sign in. Empty refuses every sign-in."
+}
