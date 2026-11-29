@@ -29,21 +29,40 @@ class AccountInfo:
 
 
 class ConnectorError(SafeError):
-    """A provider call failed. Carries only a code, an HTTP status and a provider reference."""
+    """A provider call failed. Carries only codes, an HTTP status and a provider reference."""
 
-    def __init__(self, code: str, *, status: int | None = None, reference: str = "") -> None:
+    def __init__(
+        self,
+        code: str,
+        *,
+        status: int | None = None,
+        reference: str = "",
+        provider_code: str = "",
+    ) -> None:
         self.code = code
         self.status = status
         self.reference = reference
-        super().__init__(code, status, reference)
+        self.provider_code = provider_code
+        super().__init__(code, status, reference, provider_code)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # The keyword-only arguments can't be rebuilt from args alone.
+        return (_rebuild_connector_error, self.args)
 
     def __str__(self) -> str:
+        head = f"{self.code} <{self.provider_code}>" if self.provider_code else self.code
         details: list[str] = []
         if self.status is not None:
             details.append(f"status {self.status}")
         if self.reference:
             details.append(f"ref {self.reference}")
-        return f"{self.code} ({', '.join(details)})" if details else self.code
+        return f"{head} ({', '.join(details)})" if details else head
+
+
+def _rebuild_connector_error(
+    code: str, status: int | None, reference: str, provider_code: str
+) -> ConnectorError:
+    return ConnectorError(code, status=status, reference=reference, provider_code=provider_code)
 
 
 class SkipAccount(SafeError):

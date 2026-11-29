@@ -120,17 +120,17 @@ pension entry on prod; after chunks 2–5 reach prod).
 - Modify: `connections/connectors/banksync.py` (error mapping, `_safe_token`)
 - Test: `tests/connections/test_banksync_client.py`
 
-- [ ] **Step 1: Write failing test** `test_error_code_and_reference_kept`: a 403 with body
+- [x] **Step 1: Write failing test** `test_error_code_and_reference_kept`: a 403 with body
   `{"success": false, "error": {"code": "SCOPE_MISSING", "referenceId": "ref-9"}}` raises
   `ConnectorError` whose `str()` contains both `SCOPE_MISSING` and `ref-9`, and a code
   with unsafe characters (`"a b<c>"`) is reduced to `abc`. Also assert the 429 body is
   parsed once (mock counts `json` calls or the helper is called once).
-- [ ] **Step 2:** run it — FAIL.
-- [ ] **Step 3: Implement** `ConnectorError(code, status=..., reference=...)` gains
+- [x] **Step 2:** run it — FAIL.
+- [x] **Step 3: Implement** `ConnectorError(code, status=..., reference=...)` gains
   `provider_code: str = ""`, shown in `__str__` as `code <provider_code>`; keep it
   picklable (`__reduce__`), which also closes the tracker item.
-- [ ] **Step 4:** `uv run pytest tests/connections -v` — PASS.
-- [ ] **Step 5: Commit** `Show BankSync's own error code with its reference`.
+- [x] **Step 4:** `uv run pytest tests/connections -v` — PASS.
+- [x] **Step 5: Commit** `Show BankSync's own error code with its reference`.
 
 ### Task 1.3: Pipeline tests that can be trusted
 

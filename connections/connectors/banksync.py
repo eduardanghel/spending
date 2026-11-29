@@ -42,6 +42,7 @@ ALLOWED_PATHS = tuple(
 _TRANSACTIONS = re.compile(rf"/v1/banks/{_ID}/accounts/{_ID}/transactions")
 _BALANCES = re.compile(rf"/v1/banks/{_ID}/accounts/{_ID}/balances")
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_UNSAFE_CHARS = re.compile(r"[^A-Za-z0-9_-]")
 _MAX_RETRY_AFTER = 120
 _DEFAULT_RETRY_AFTER = 60
 
@@ -124,9 +125,8 @@ class BankSyncClient:
             if response.status_code != 429:
                 return self._handle(path, response)
             if retries >= self._max_retries:
-                raise ConnectorError(
-                    "rate_limited", status=429, reference=self._reference(response)
-                )
+                code, ref = self._error_ids(self._error_body(response))
+                raise ConnectorError("rate_limited", status=429, reference=ref, provider_code=code)
             retries += 1
             self._sleep(self._retry_after(response))
 
@@ -159,41 +159,55 @@ class BankSyncClient:
         body = _parse(response.text)
         return body if isinstance(body, dict) else {}
 
-    def _reference(self, response: httpx.Response) -> str:
-        return _safe_token(self._error_body(response).get("referenceId"))
+    @staticmethod
+    def _error_ids(body: dict[str, Any]) -> tuple[str, str]:
+        """BankSync's own code and reference, whether top level or inside an `error` object."""
+        nested = body.get("error")
+        source = nested if isinstance(nested, dict) else body
+        raw_code = source.get("code", body.get("code"))
+        if isinstance(raw_code, str):
+            raw_code = _UNSAFE_CHARS.sub("", raw_code)
+        ref = source.get("referenceId", body.get("referenceId"))
+        return _safe_token(raw_code), _safe_token(ref)
 
     def _handle(self, path: str, response: httpx.Response) -> BankSyncResponse:
         status = response.status_code
         if 200 <= status < 300:
             return self._success(response)
         body = self._error_body(response)
-        ref = _safe_token(body.get("referenceId"))
+        pcode, ref = self._error_ids(body)
         if status in (401, 403):
-            raise ConnectorError("auth_failed", status=status, reference=ref)
+            raise ConnectorError("auth_failed", status=status, reference=ref, provider_code=pcode)
         if status == 409:
             recovery = body.get("recovery")
             action = recovery.get("action") if isinstance(recovery, dict) else None
             if action == "reconnect" or body.get("code") == "reauth_required":
-                raise ConnectorError("reauth_required", status=status, reference=ref)
+                raise ConnectorError(
+                    "reauth_required", status=status, reference=ref, provider_code=pcode
+                )
             if action == "restart_pagination" and _TRANSACTIONS.fullmatch(path):
                 raise RestartPagination("restart_pagination")
-            raise ConnectorError("bad_response", status=status, reference=ref)
+            raise ConnectorError("bad_response", status=status, reference=ref, provider_code=pcode)
         if status == 423:
-            raise ConnectorError("provider_restricted", status=status, reference=ref)
+            raise ConnectorError(
+                "provider_restricted", status=status, reference=ref, provider_code=pcode
+            )
         if status == 425:
             # One account not being ready is skipped. Anywhere else it is the whole bank.
             if _TRANSACTIONS.fullmatch(path) or _BALANCES.fullmatch(path):
                 raise SkipAccount("not_ready")
-            raise ConnectorError("not_ready", status=status, reference=ref)
+            raise ConnectorError("not_ready", status=status, reference=ref, provider_code=pcode)
         if status == 501:
             # Only balances may be unsupported. Anywhere else it is a surprise.
             if _BALANCES.fullmatch(path):
                 raise NoBalance("no_balance")
-            raise ConnectorError("bad_response", status=status, reference=ref)
+            raise ConnectorError("bad_response", status=status, reference=ref, provider_code=pcode)
         if status >= 500:
-            raise ConnectorError("provider_unavailable", status=status, reference=ref)
+            raise ConnectorError(
+                "provider_unavailable", status=status, reference=ref, provider_code=pcode
+            )
         # Any other 4xx (400, 404, ...) means we sent something BankSync didn't expect.
-        raise ConnectorError("bad_response", status=status, reference=ref)
+        raise ConnectorError("bad_response", status=status, reference=ref, provider_code=pcode)
 
     def _success(self, response: httpx.Response) -> BankSyncResponse:
         body = _parse(response.text)
