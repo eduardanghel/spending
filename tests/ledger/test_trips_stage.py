@@ -373,3 +373,89 @@ def test_admin_name_change_marks_edited(client: Client) -> None:
     assert response.status_code == 302
     trip.refresh_from_db()
     assert (trip.name, trip.name_edited) == ("Tokyo", True)
+
+
+def _locked_japan() -> tuple[Trip, list[Transaction]]:
+    """A detected Japan trip, then Eddie locks two of its three rows where they are."""
+    _home()
+    jp = _japan(_account())
+    _run()
+    trip = Trip.objects.get()
+    Transaction.objects.filter(id__in=[jp[0].id, jp[1].id]).update(trip_locked=True)
+    return trip, jp
+
+
+def test_mostly_locked_auto_trip_stays_the_same_auto_trip() -> None:
+    trip, jp = _locked_japan()
+    assert _run() == ZERO
+    assert list(Trip.objects.values_list("id", "source")) == [(trip.id, "auto")]
+    assert {_trip_of(r) for r in jp} == {trip.id}
+
+
+def test_auto_trip_with_every_row_locked_still_follows_its_span() -> None:
+    trip, jp = _locked_japan()
+    Transaction.objects.filter(id=jp[2].id).update(trip_locked=True)
+    _txn(jp[0].account, SEP - timedelta(days=1), "JP")
+    counts = _run()
+    assert counts == {**ZERO, "trips_updated": 1, "rows_tagged": 1}
+    assert list(Trip.objects.values_list("id", "source")) == [(trip.id, "auto")]
+    trip.refresh_from_db()
+    assert trip.start == SEP - timedelta(days=1)
+
+
+def test_span_split_across_auto_and_manual_follows_the_bigger_side() -> None:
+    trip, jp = _locked_japan()
+    manual = Trip.objects.create(name="By hand", start=SEP, source="manual")
+    Transaction.objects.filter(id=jp[2].id).update(trip=manual, trip_locked=True)
+    assert _run() == ZERO
+    assert set(Trip.objects.values_list("id", "source")) == {
+        (trip.id, "auto"),
+        (manual.id, "manual"),
+    }
+    assert _trip_of(jp[2]) == manual.id
+
+
+def test_span_mostly_on_manual_keeps_auto_trip_as_manual_and_adds_no_twin() -> None:
+    trip, jp = _locked_japan()
+    manual = Trip.objects.create(name="By hand", start=SEP, source="manual")
+    Transaction.objects.filter(id__in=[jp[1].id, jp[2].id]).update(trip=manual, trip_locked=True)
+    assert _run() == {**ZERO, "trips_updated": 1}
+    assert set(Trip.objects.values_list("id", "source")) == {
+        (trip.id, "manual"),
+        (manual.id, "manual"),
+    }
+    assert _trip_of(jp[0]) == trip.id
+
+
+def test_rows_on_an_edited_auto_trip_that_turns_manual_do_not_make_a_twin() -> None:
+    _home()
+    a = _account()
+    jp = _japan(a)
+    # An auto trip Eddie renamed, dated away from the span, so the span can't pair with it.
+    elsewhere = Trip.objects.create(
+        name="Mine", auto_name="Japan, Jan 2026", start=date(2026, 1, 5), source="auto"
+    )
+    Trip.objects.filter(id=elsewhere.id).update(name_edited=True, end=date(2026, 1, 7))
+    Transaction.objects.filter(id__in=[r.id for r in jp]).update(trip=elsewhere)
+    assert _run() == {**ZERO, "trips_updated": 1}
+    assert list(Trip.objects.values_list("id", "source")) == [(elsewhere.id, "manual")]
+    assert {_trip_of(r) for r in jp} == {elsewhere.id}
+
+
+def test_rows_on_a_plain_auto_trip_elsewhere_still_move() -> None:
+    _home()
+    a = _account()
+    jp = _japan(a)
+    elsewhere = Trip.objects.create(
+        name="Japan, Jan 2026",
+        auto_name="Japan, Jan 2026",
+        start=date(2026, 1, 5),
+        end=date(2026, 1, 7),
+        source="auto",
+    )
+    Transaction.objects.filter(id__in=[r.id for r in jp]).update(trip=elsewhere)
+    counts = _run()
+    assert counts == {**ZERO, "trips_created": 1, "trips_removed": 1, "rows_tagged": 3}
+    trip = Trip.objects.get()
+    assert trip.id != elsewhere.id
+    assert {_trip_of(r) for r in jp} == {trip.id}
