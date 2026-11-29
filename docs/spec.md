@@ -43,7 +43,7 @@ All 20 decisions from the 27 Nov 2026 interview; each is a default to revisit, n
 | iOS surfaces | App + home-screen widget |
 | Cloud | GCP, europe-west2 (London) |
 | Sync cadence | Every 6 hours + on app open |
-| LLM | Claude via Vertex AI in the same GCP project |
+| LLM | Gemini 3.1 Flash-Lite via Vertex AI in the same GCP project, on the EU multi-region endpoint (Eddie, #7) |
 | Web UI | Django admin only |
 | Admin protection | Google Identity-Aware Proxy, Eddie's Google account only |
 | CI/CD | GitHub Actions with Workload Identity Federation |
@@ -101,7 +101,7 @@ Each sync runs the same pipeline, in order, and each stage can be re-run on its 
 3. **FX:** store the amount in the reporting currency, using the ECB reference rate for the booking date, or the last ECB day before it (Frankfurter API, cached daily). If the bank reports a card FX rate, use it instead and keep the source. BankSync reports none: a foreign purchase on a card arrives in the card's currency at the card's rate.
 4. **Transfer matching:** pair an outflow with an inflow on another own account where the amounts match within 2% after FX, within 5 days. Card repayments pair the current-account debit with the card credit. Matched pairs get `kind=transfer` and are excluded from spend. Unmatched candidates go to the review inbox.
 5. **Classify flow kind:** `spend`, `income`, `transfer`, `saving_investing` (into one of Eddie's own savings, broker, fund or pension accounts, known from his accounts and rules, not from a list of provider names), `refund`, `fee`, `interest`, `debt_repayment`.
-6. **Categorise:** apply merchant rules first, highest priority wins. Anything left goes to Claude on Vertex AI with merchant, amount, currency, country and MCC (no account identifiers). Results with confidence ≥ 0.8 are applied; lower ones go to the review inbox. Each confirmation creates or strengthens a rule.
+6. **Categorise:** apply merchant rules first, highest priority wins. Anything left goes to the categoriser model on Vertex AI (Gemini 3.1 Flash-Lite today, a setting) with merchant, amount, currency, country and MCC (no account identifiers). Results with confidence ≥ 0.8 are applied; lower ones go to the review inbox. Each confirmation creates or strengthens a rule.
 7. **Refund netting:** link a credit to its original purchase (same merchant, amount ≤ original, within 120 days). The category nets to the post-refund amount.
 8. **Subscriptions:** a recurring series is the same merchant, an interval within ±3 days of 7, 30, 91 or 365, and the amount within 10%. Flag new series and price rises over 5%.
 9. **Trips:** spend outside Eddie's home country on ≥ 2 consecutive days opens a trip, and it closes after 2 home-only days. The home country is data with dates (the UK today), so a move changes it from then on and old trips stay right. Auto-name it from country and month (e.g. Japan, Sep 2026); editable in the app.
@@ -121,7 +121,7 @@ File uploads go to the API, which parses them inline. Bank OAuth callbacks also 
 
 ## Data model
 
-There are 19 Django models in five apps (`connections`, `ledger`, `insights`, `notify`, `ops`). Money is stored as integer minor units plus an ISO currency, and is never a float.
+There are 22 Django models in six apps (`connections`, `ledger`, `insights`, `notify`, `identity`, `ops`). Money is stored as integer minor units plus an ISO currency, and is never a float.
 
 | Model | Key fields | Purpose |
 | --- | --- | --- |
@@ -138,11 +138,14 @@ There are 19 Django models in five apps (`connections`, `ledger`, `insights`, `n
 | Budget | category, month, limit, currency | Calendar-month budgets |
 | Subscription | merchant, interval\_days, typical\_amount, last\_seen, status | Detected recurring series |
 | Trip | name, start, end, countries | Auto-created, editable |
+| Residence | country, since | Where Eddie lives, with dates: the home country for trips. Data, never seeded |
 | FxRate | date, currency, quote\_currency, rate | Daily ECB rates, quoted in the reporting currency |
 | ManualValuation | account, as\_of, amount | Manually entered balances (Smart Pension today) |
 | DebtTerms | account, apr, promo\_apr, promo\_ends\_on, min\_payment | Debt payoff view |
 | Device / Notification | apns\_token; type, payload, sent\_at, dedupe\_key | Push delivery, at most once per key |
 | JobRun | name, trigger, started\_at, finished\_at, status, stages | One row per `sync`/`daily` run, with per-stage counts (`ops` app) |
+| SyncRequest | requested\_at, status (pending/started/failed), execution | One row per `POST /sync` the API accepted, written before it starts the job, so the rate limit sees it at once (`ops` app) |
+| RefreshToken | user, family, token\_hash, expires\_at, used\_at, revoked\_at | Rotating API refresh tokens, stored hashed (`identity` app) |
 
 Indexes: `Transaction(account, booked_on)`, `Transaction(needs_review) WHERE true`, unique `(account, external_id)` and unique `(account, dedupe_hash)`.
 
@@ -198,7 +201,7 @@ The system is read-only at every provider, nothing is reachable without Eddie's 
 - Provider tokens and the BankSync API key sit in Secret Manager, encrypted with a Cloud KMS key. The database stores only `secret_ref`.
 - Cloud SQL has a private IP only, with the Cloud SQL Auth Proxy connector, IAM database auth and SSL enforced.
 - `/admin` is served only by the separate `admin` Cloud Run service, which sits behind IAP (Eddie's Google account); the public `api` service returns 404 for it. `/api` uses Apple-verified JWT; `/callbacks/*` are the only unauthenticated paths, each validating `state` and nonce.
-- The LLM call sends only merchant, amount, currency, country and MCC, and runs on Vertex AI in the same project.
+- The LLM call sends only merchant, amount, currency, country and MCC, and runs on Vertex AI in the same project (EU multi-region endpoint).
 - Separate service accounts for API, sync job and CI, each with least privilege. Cloud Audit Logs are on.
 
 **Operations**
@@ -222,8 +225,8 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 1. **Foundations:** repo, Django apps, models, Terraform for GCP, CI/CD, IAP-protected admin.
 2. **BankSync + core ledger:** 10 UK/EU providers, ingest, normalise, FX, transfer matching, 12-month backfill. *Exit: the month's spend total reconciles with statements to within £5.*
 3. **Remaining connectors** for today's providers: Amex US, HSBC US, Trading 212 and Schwab through the BankSync connector, file importers for UBS (MT940 current account, CSV card), Swisscard CSV, Alpian PDF statements and Robinhood PDF statements, and manual valuations.
-4. **Insights:** categorisation with rules + Vertex AI + review inbox, refunds, subscriptions, trips, budgets, net worth, debt terms.
-5. **iOS app:** auth, five tabs, widget, share extension, push notifications; TestFlight.
+4. **Insights:** categorisation with rules + Vertex AI + review inbox, refunds, subscriptions, trips, budgets and alerts, net worth, debt terms, and the backend REST API with Sign in with Apple (all of it except `POST /imports`).
+5. **iOS app:** the app and its sign-in, five tabs, widget, share extension with `POST /imports`, push delivery (APNs); TestFlight.
 6. **Hardening:** consent-renewal flows, alert tuning, weekly `pg_dump` to a locked bucket, backup restore drill, cost check.
 
 **Running costs (approximate, monthly)**
@@ -233,7 +236,7 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 | Cloud SQL Postgres, smallest shared-core instance (prod) | £8–12 |
 | Cloud SQL Postgres, smallest shared-core instance (staging) | £8–12 |
 | Cloud Run service + jobs, Scheduler, Secret Manager, KMS, logging | £1–3 |
-| Claude on Vertex AI (only uncategorised merchants after rules) | £1–3 |
+| Gemini on Vertex AI (only uncategorised merchants after rules) | under £1 |
 | Apple Developer Program ($99/year) | £6.50 |
 | BankSync Professional ($16/month, 15 connections; Standard allows only 5) | £13 |
 | **Total** | **£37–50** |
@@ -289,3 +292,8 @@ category need Eddie's sign-off first.
 | 2026-11-29 | Transfer matching: two legs in the same currency pair only when the amounts match exactly. The 2% band applies only across currencies. | A same-currency transfer that loses money on the way is a fee Eddie should see, not a transfer to hide. M2 built it this way (M2 design §4.6) but never logged it here. | `docs/specs/m2-enable-banking-ledger.md` §4.6; tracker #88 |
 | 2026-11-29 | File imports keep Eddie's renamed account names by remembering the name the importer last gave in a new `Account.provider_name` column, and overwrite a name only while it still matches that. | Comparing with the name the importer would give now can't tell a rename from a change in the importer's own naming. | Issue #22; `docs/specs/m3-remaining-connectors.md` §4.2 |
 | 2026-11-29 | M3 design §4.2 and §6: a busy sync lock no longer promises that the running sync applies an uploaded file, because one past its normalise stage leaves it for the next sync, up to 6 hours later. A file already uploaded is reported `already_imported` before any check on where it goes, and `account_conflict` carries a reason with its own sentence: another connection's account, both a connection and a new name given, no such connection, not a file import, revoked, name taken, name too long. | The old wording was wrong in one case, a re-upload under a new name was refused instead of recognised, and one sentence for seven causes didn't tell Eddie which applied. | Issue #130; tracker #109 items 32, 33, 36, 42, 54 |
+| 2026-11-29 | The categoriser model is Gemini 3.1 Flash-Lite on Vertex AI's `eu` multi-region endpoint, not Claude. The decisions table, pipeline stage 6, security and running costs (£1–3 to under £1) are updated. | Eddie chose it on #7. A probe from the M4 plan run got a 404 for it in europe-west2 and an answer on `eu` and `global`. `eu` keeps processing inside the EU. | Issue #7; `docs/research/m4-insights.md` §1; <https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations> |
+| 2026-11-29 | The backend REST API and Sign in with Apple move from M5 to M4. M5 keeps the app, `POST /imports` with the share extension, and APNs delivery. | The M4 drafts (#34, #35) already held them, M5's issues depend on #35, and an HTTP API lets staging check every insight before the app exists. Nothing leaves v1. | `docs/specs/m4-insights.md` §1 and Ruling 1 |
+| 2026-11-29 | Adds models `Residence` (the dated home country for trips, in `ledger`) and `RefreshToken` (in a new `identity` app): 21 models in six apps. | Spec stage 9 says the home country is data with dates, and refresh tokens must be stored to rotate and revoke them. | `docs/specs/m4-insights.md` §4.7 and §4.11; `docs/decisions.md` (#53) |
+| 2026-11-29 | Adds model `SyncRequest` in `ops`: 22 models in six apps. `POST /sync` writes one before it starts the `sync` job and counts them for its limit. | The job's own `JobRun` row only appears once its container starts, so a second call in that gap would start a second execution. | PR #136 review; `docs/specs/m4-insights.md` §4.12 and Ruling 19 |
+| 2026-11-29 | `POST /sync`'s "4/day background allowance" is read as 4 on-demand runs a day on top of the 4 scheduled ones, at most one an hour, with 8 `sync` runs a day in all as a backstop. | The spec line could mean either a shared 4 or 4 more. The scheduled runs alone use 4, so a shared 4 would leave the app nothing. | PR #136 review; `docs/specs/m4-insights.md` §4.12 |
