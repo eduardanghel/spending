@@ -7,11 +7,13 @@ from decimal import Decimal
 import pytest
 
 from connections.models import Account, BalanceSnapshot, Connection, Institution, RawRecord
-from ledger.models import Transaction, TransferPair
+from ledger.models import Residence, Transaction, TransferPair, Trip
 from ledger.pipeline import StageContext, StageResult
+from ledger.stages import TripsStage
 from notify.models import Notification
 from tests.acceptance.scenario import (
     SCENARIO_DIR,
+    Scenario,
     banksync_json,
     failed_stages,
     leftovers,
@@ -166,3 +168,74 @@ def test_httpx_request_logs_are_quiet_inside_the_scenario() -> None:
         assert httpx_logger.level == logging.INFO
     finally:
         httpx_logger.setLevel(original)
+
+
+def _make_trip(sc: Scenario) -> Trip:
+    """Turn three days of the scenario's spend into a trip through the real trips stage.
+
+    The scenario's rows carry no country, so on their own they never make a trip.
+    """
+    Residence.objects.create(country="GB", since=date(2000, 1, 1))
+    Transaction.objects.filter(
+        account__connection_id__in=sc.connection_ids,
+        flow_kind="spend",
+        booked_on__range=(date(2010, 3, 4), date(2010, 3, 6)),
+    ).update(country="FR")
+    result = TripsStage().run(sc.ctx)
+    assert result.counts["trips_created"] == 1, result.counts
+    return (
+        Trip.objects.filter(transactions__account__connection_id__in=sc.connection_ids)
+        .distinct()
+        .get()
+    )
+
+
+def test_a_trip_that_held_only_scenario_rows_is_deleted() -> None:
+    with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
+        assert failed_stages(sc.run_round(1)) == []
+        trip = _make_trip(sc)
+        assert trip.source == Trip.Source.AUTO
+    assert not Trip.objects.filter(id=trip.id).exists()
+    assert leftovers(sc) == {}
+
+
+def test_a_trip_that_also_holds_other_rows_is_kept() -> None:
+    other = _bank("Synthetic Bank", "bid-1")
+    with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
+        sc.run_round(1)
+        shared = _make_trip(sc)
+        Transaction.objects.filter(account__connection=other).update(trip=shared)
+    assert Trip.objects.filter(id=shared.id).exists()
+    assert Transaction.objects.get(account__connection=other).trip_id == shared.id
+    assert leftovers(sc) == {}
+
+
+def test_a_manual_trip_is_never_deleted() -> None:
+    with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
+        sc.run_round(1)
+        trip = _make_trip(sc)
+        Trip.objects.filter(id=trip.id).update(source=Trip.Source.MANUAL)
+    assert Trip.objects.filter(id=trip.id).exists()
+
+
+def test_leftovers_reports_a_trip_the_cleanup_emptied() -> None:
+    """The teardown check isn't hollow: a scenario trip left holding nothing is reported."""
+    with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
+        sc.run_round(1)
+        trip = _make_trip(sc)
+    # Put it back as if the cleanup had missed it. Its rows are gone, so it's empty.
+    Trip.objects.create(id=trip.id, name="Left", start=date(2010, 3, 4), source="auto")
+    assert leftovers(sc) == {"emptied_trips": 1}
+
+
+def test_a_killed_runs_trips_are_deleted_first() -> None:
+    stale = _bank("Acceptance A deadbeef", "acceptance-deadbeef-A")
+    kept = _bank("Synthetic Bank", "bid-1")
+    stale_trip = Trip.objects.create(name="Stale", start=date(2010, 1, 5), source="auto")
+    kept_trip = Trip.objects.create(name="Kept", start=date(2010, 1, 5), source="auto")
+    Transaction.objects.filter(account__connection=stale).update(trip=stale_trip)
+    Transaction.objects.filter(account__connection=kept).update(trip=kept_trip)
+
+    with scenario(SCENARIO):
+        assert not Trip.objects.filter(id=stale_trip.id).exists()
+        assert Trip.objects.filter(id=kept_trip.id).exists()

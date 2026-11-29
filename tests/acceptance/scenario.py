@@ -92,16 +92,26 @@ def _scenario_rows(
     from django.db.models import Q
 
     from connections.models import Account, BalanceSnapshot, Connection, Institution, RawRecord
-    from ledger.models import RefundLink, Transaction, TransferPair
+    from ledger.models import RefundLink, Transaction, TransferPair, Trip
     from notify.models import Notification
 
     txns = Transaction.objects.filter(account__connection_id__in=connection_ids)
+    # Trips go before their rows: once the rows are gone, nothing ties a trip to the scenario.
+    other_trips = (
+        Transaction.objects.exclude(account__connection_id__in=connection_ids)
+        .filter(trip__isnull=False)
+        .values("trip_id")
+    )
     notes = [Q(dedupe_key__startswith=f"sync_issue:{cid}:") for cid in connection_ids]
     return {
         "transfer_pairs": TransferPair.objects.filter(Q(out_txn__in=txns) | Q(in_txn__in=txns)),
         "refund_links": RefundLink.objects.filter(
             Q(refund_txn__in=txns) | Q(original_txn__in=txns)
         ),
+        # Only auto trips, and only those holding nothing but the scenario's rows.
+        "trips": Trip.objects.filter(
+            source=Trip.Source.AUTO, id__in=txns.values("trip_id")
+        ).exclude(id__in=other_trips),
         "transactions": txns,
         "snapshots": BalanceSnapshot.objects.filter(account__connection_id__in=connection_ids),
         "raw_records": RawRecord.objects.filter(connection_id__in=connection_ids),
@@ -157,6 +167,8 @@ class Scenario:
     _later: list[Stage] = field(default_factory=list, repr=False)
     _serving: int = field(default=0, repr=False)
     _client: BankSyncClient | None = field(default=None, repr=False)
+    # Every trip that held a scenario row when the cleanup began.
+    _trip_ids: set[int] = field(default_factory=set, repr=False)
 
     @property
     def ctx(self) -> StageContext:
@@ -328,7 +340,7 @@ def scenario(
     which sorts before `test_scenario.py`.
     """
     from connections.models import Account, Connection, Institution
-    from ledger.models import FxRate
+    from ledger.models import FxRate, Transaction
     from ops.locks import job_lock
     from ops.stages import SYNC_STAGES
 
@@ -347,6 +359,7 @@ def scenario(
             )
         institution_ids: list[int] = []
         connection_ids: list[int] = []
+        sc: Scenario | None = None
         try:
             # Left by a run that died before its cleanup. No real rate is dated 2010.
             _delete_stale_runs()
@@ -381,7 +394,7 @@ def scenario(
                     currency=spec["currency"],
                     history_start=date.fromisoformat(data["history_start"]),
                 ).id
-            yield Scenario(
+            sc = Scenario(
                 connection_ids=tuple(connection_ids),
                 account_ids=account_ids,
                 canary=f"ZZCANARY{run_id}",
@@ -390,15 +403,31 @@ def scenario(
                 _banks=banks,
                 _later=later,
             )
+            yield sc
         finally:
+            if sc is not None:
+                sc._trip_ids.update(
+                    Transaction.objects.filter(
+                        account__connection_id__in=connection_ids, trip__isnull=False
+                    ).values_list("trip_id", flat=True)
+                )
             for rows in _scenario_rows(connection_ids, institution_ids, rates).values():
                 rows.delete()
 
 
 def leftovers(sc: Scenario) -> dict[str, int]:
-    """Rows of the scenario still in the database, by kind. Empty after a clean exit."""
+    """Rows of the scenario still in the database, by kind. Empty after a clean exit.
+
+    `emptied_trips` counts trips that held scenario rows and now hold none, which the
+    next unscoped trips run would delete and count as its own work.
+    """
+    from ledger.models import Trip
+
     rows = _scenario_rows(sc.connection_ids, sc.institution_ids, fx_rates(sc._data))
     counts = {name: qs.count() for name, qs in rows.items()}
+    counts["emptied_trips"] = Trip.objects.filter(
+        id__in=sc._trip_ids, transactions__isnull=True
+    ).count()
     return {name: n for name, n in counts.items() if n}
 
 

@@ -17,6 +17,7 @@ from tests.acceptance.scenario import (
     SCENARIO_DIR,
     Scenario,
     failed_stages,
+    leftovers,
     load_expected,
     no_network_fx,
     pair_mismatches,
@@ -53,6 +54,9 @@ def month(db_connection: BaseDatabaseWrapper) -> Iterator[Month]:
         round_1 = round_1_problems(sc, EXPECTED)
         second = sc.run_round(2)
         yield Month(sc, failed_stages([*first, *second]), round_1)
+    # Nothing of the scenario is left, including a trip its rows made when staging has a
+    # Residence. An emptied trip would be deleted by the next unscoped sync and muddy its counts.
+    assert leftovers(sc) == {}, "the scenario left rows or emptied trips behind"
 
 
 def test_scenario_normalises_as_expected(month: Month) -> None:
