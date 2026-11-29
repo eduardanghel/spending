@@ -30,6 +30,7 @@ dev = [
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "pytest-django>=4.14.0",
+    "pytest-xdist>=3.8.0",
     "ruff>=0.17.6",
 ]
 
@@ -71,7 +72,9 @@ django_settings_module = "spending.settings"
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "spending.settings"
-addopts = "-q --strict-markers --ignore=tests/acceptance"
+# Every core gets a worker, each with its own test database (test_spending_gw0, ...).
+# Pass -n 0 to run serially, e.g. when debugging with a breakpoint.
+addopts = "-q --strict-markers --ignore=tests/acceptance -n auto"
 testpaths = ["tests"]
 
 [tool.importlinter]
