@@ -335,6 +335,12 @@ resource "google_cloud_run_v2_job" "acceptance" {
           name  = "ADMIN_URL"
           value = google_cloud_run_v2_service.admin.uri
         }
+        # IAP keeps the tests out of the admin service, so they check its routes by
+        # running this image's URL config with the role the admin service is given.
+        env {
+          name  = "ADMIN_SERVICE_ROLE"
+          value = local.admin_env.SERVICE_ROLE
+        }
         env {
           name  = "SECRET_PROBE_REF"
           value = google_secret_manager_secret.provider["acceptance-probe"].id
