@@ -36,6 +36,12 @@ def _state(throwaway: Throwaway) -> dict[str, list[tuple[Any, ...]]]:
     return state
 
 
+def _total(txns: Any) -> int:
+    from django.db.models import Sum
+
+    return int(txns.aggregate(total=Sum("amount"))["total"] or 0)
+
+
 def test_mt940_import_on_staging(db_connection: BaseDatabaseWrapper) -> None:
     from ledger.pipeline import Stage, StageContext
     from ledger.services.imports import import_statement
@@ -103,6 +109,7 @@ def test_mt940_import_on_staging(db_connection: BaseDatabaseWrapper) -> None:
         assert failed_stages([NormaliseStage().run(ctx)]) == []
         assert txns.count() == 6
         assert txns.filter(external_id="REF0006").count() == 1
+        assert _total(txns) == 213785
 
         later: list[Stage] = [FxStage(), TransfersStage(), FlowKindStage()]
         assert failed_stages([stage.run(ctx) for stage in later]) == []
@@ -165,6 +172,53 @@ def test_revoked_file_connection_refused_on_staging(db_connection: BaseDatabaseW
     assert throwaway.leftovers() == {}
 
 
+def test_mt940_reused_reference_on_staging(db_connection: BaseDatabaseWrapper) -> None:
+    """A reference unique in a monthly file but repeated in a longer export books once."""
+    from ledger.pipeline import StageContext
+    from ledger.services.imports import import_statement
+    from ledger.stages import NormaliseStage
+
+    if os.environ.get("ENVIRONMENT") == "prod":
+        pytest.skip("the import check writes rows, so it never runs on prod")
+    monthly = (STATEMENTS_DIR / "reused_monthly.mt940").read_bytes()
+    export = (STATEMENTS_DIR / "reused_export.mt940").read_bytes()
+    keys = statement_account_ids("reused_export.mt940", export)
+    assert keys == statement_account_ids("reused_monthly.mt940", monthly)
+
+    with throwaway_import(keys) as throwaway:
+        first = import_statement(
+            filename="reused_monthly.mt940",
+            data=monthly,
+            new_institution=throwaway.institution,
+            now=NOW,
+        )
+        ctx = StageContext(connection_ids=(first.connection_id,))
+        assert failed_stages([NormaliseStage().run(ctx)]) == []
+        longer = import_statement(filename="reused_export.mt940", data=export, now=NOW)
+        assert (longer.already_imported, longer.connection_id) == (False, first.connection_id)
+        assert (longer.counts["rows"], longer.counts["new"], longer.counts["duplicates"]) == (
+            4,
+            2,
+            2,
+        ), longer.counts
+        assert failed_stages([NormaliseStage().run(ctx)]) == []
+
+        txns = throwaway.rows()["transactions"]
+        bakery = txns.filter(booked_on=date(2026, 10, 5), amount=-4550)
+        assert list(bakery.values_list("external_id", flat=True)) == ["REF0003"]
+        assert txns.count() == 4
+        assert _total(txns) == 241250  # the export's own rows, each once
+
+        before = _state(throwaway)
+        rerun = NormaliseStage().run(
+            StageContext(connection_ids=ctx.connection_ids, since=date(2026, 9, 1))
+        )
+        assert failed_stages([rerun]) == []
+        assert _state(throwaway) == before
+
+    assert throwaway.leftovers() == {}
+
+
 def test_card_csvs_on_staging(db_connection: BaseDatabaseWrapper) -> None:
     from django.conf import settings
 
@@ -206,6 +260,11 @@ def test_card_csvs_on_staging(db_connection: BaseDatabaseWrapper) -> None:
             assert txn.fx_source == "card", txn.external_id
         assert not txns.filter(amount_reporting__isnull=True).exists()
 
+        totals = {"ubs_card.csv": 22100, "swisscard.csv": -540}
+        by_file = dict(zip(files, keys, strict=True))
+        assert {
+            name: _total(txns.filter(account__external_id=by_file[name])) for name in files
+        } == (totals)
         before = txns.count()
         for name, data in files.items():
             again = import_statement(
@@ -213,6 +272,7 @@ def test_card_csvs_on_staging(db_connection: BaseDatabaseWrapper) -> None:
             )
             assert again.already_imported, again
         assert txns.count() == before
+        assert _total(txns) == sum(totals.values())
 
     assert throwaway.leftovers() == {}
 
