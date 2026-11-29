@@ -215,17 +215,17 @@ the Apple sign-in settings, then clear the first inbox.
   `parse_response(body: Mapping[str, object], refs: Collection[str], option_ids: Collection[int]) -> list[CategoryAnswer]`;
   `CategoriserError(SafeError)` with `code: str`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_request_contains_only_allowed_fields`: a `QueryRow` built from a dict that also has iban/description/account values (passed only so we can search for them). `json.dumps(build_request(...))` contains none of those strings. Each item's keys are exactly `{"ref","merchant","amount","currency","country","mcc"}`.
   - `test_request_schema_enumerates_offered_ids`: the `responseJsonSchema` `category_id.enum` equals the option ids. `generationConfig` has `temperature 0`, `responseMimeType "application/json"` and `thinkingConfig {"thinkingLevel": "MINIMAL"}`.
   - `test_group_queries_merges_identical_rows`.
   - `test_parse_response_takes_text_part_after_thought`: candidates parts `[{"thought": true, "text": "x"}, {"text": "{...}"}]`.
   - `test_parse_response_adversarial`: duplicate ref (first kept), unknown ref, unknown id, confidence `"0.9"` (→ `Decimal("0.9")`), `1.7` (→ 1), `-0.2` (→ 0), with non-JSON text, no candidates or `finishReason` `SAFETY` all raising `CategoriserError("bad_response")`.
   - `test_no_float_reaches_answers`: `type(answer.confidence) is Decimal`.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/domain/test_categorise.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Parse the text with `json.loads(text, parse_float=Decimal, parse_int=int)`. Confidence becomes a `Decimal` via `Decimal(str(value))` only from int, Decimal or str, quantised to `0.001`.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Build and check categoriser requests without account data".
+- [x] **Step 2: Run** `uv run pytest tests/ledger/domain/test_categorise.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Parse the text with `json.loads(text, parse_float=Decimal, parse_int=int)`. Confidence becomes a `Decimal` via `Decimal(str(value))` only from int, Decimal or str, quantised to `0.001`.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Build and check categoriser requests without account data".
 
 ### Task 2.2: Vertex adapter and fake
 
