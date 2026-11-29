@@ -1,11 +1,13 @@
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
+from mt940.models import Amount, Balance, Date
 
 from connections.connectors import files
 from connections.connectors.files import importer_for, importer_named
-from connections.connectors.files.mt940 import MT940_IMPORTER
+from connections.connectors.files.mt940 import MT940_IMPORTER, _Bad, _Builder
 from connections.domain.statements import (
     StatementBalance,
     StatementError,
@@ -89,8 +91,38 @@ def test_balance_mismatch_refused() -> None:
     assert refusal(fixture("bad_balance.mt940")) == "balance_mismatch"
 
 
-def test_no_entries_refused() -> None:
-    assert refusal(fixture("empty.mt940")) == "no_accounts"
+def test_account_without_entries_keeps_its_balance() -> None:
+    [account] = MT940_IMPORTER.parse(fixture("empty.mt940")).accounts
+    assert account.external_id == statement_account_id("mt940", IBAN)
+    assert account.rows == []
+    assert account.closing == StatementBalance(date(2026, 11, 30), 100000, "CHF")
+    # With no rows, the window is the statement's own period.
+    assert (account.since, account.until) == (date(2026, 11, 1), date(2026, 11, 30))
+
+
+def test_two_accounts_one_without_entries() -> None:
+    quiet = "CH5604835012345678009"
+    busy, idle = MT940_IMPORTER.parse(fixture("two_accounts.mt940")).accounts
+    assert busy.external_id == statement_account_id("mt940", IBAN)
+    assert [(r.external_id, r.amount) for r in busy.rows] == [("REF0008", -2000)]
+    assert busy.closing == StatementBalance(date(2026, 11, 10), 311785, "CHF")
+    assert (busy.since, busy.until) == (date(2026, 11, 10), date(2026, 11, 10))
+    assert idle.external_id == statement_account_id("mt940", quiet)
+    assert idle.name == "Account …8009"
+    assert idle.rows == []
+    assert idle.closing == StatementBalance(date(2026, 11, 10), 25000, "CHF")
+    assert (idle.since, idle.until) == (date(2026, 11, 1), date(2026, 11, 10))
+
+
+def test_quiet_statements_merge_to_the_widest_period() -> None:
+    later = fixture("empty.mt940").replace(b"261101", b"261201").replace(b"261130", b"261231")
+    [account] = MT940_IMPORTER.parse(later + fixture("empty.mt940")).accounts
+    assert account.closing == StatementBalance(date(2026, 12, 31), 100000, "CHF")
+    assert (account.since, account.until) == (date(2026, 11, 1), date(2026, 12, 31))
+
+
+def test_header_only_file_has_no_accounts() -> None:
+    assert refusal(b":20:STMT2611\n:25:CH9300762011623852957\n:28C:1/1\n") == "no_accounts"
 
 
 def test_reversal_signs() -> None:
@@ -151,6 +183,31 @@ def test_digits_run_into_the_amount_are_refused() -> None:
 )
 def test_malformed_files_are_bad_file(data: bytes) -> None:
     assert refusal(data) == "bad_file"
+
+
+_OPEN = Balance("C", Amount("1000,00", "C", "CHF"), Date(2026, 10, 1))
+_ENTRY = {"date": date(2026, 10, 2), "amount": Amount("1,00", "C", "CHF"), "status": "C"}
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        [("account", "A"), ("entry", _ENTRY)],
+        [("account", "A"), ("opening", _OPEN), ("entry", _ENTRY), ("account", "B")],
+        [("account", "A"), ("opening", _OPEN), ("entry", _ENTRY), ("opening", _OPEN)],
+        [("account", "A"), ("closing", _OPEN)],
+        [("opening", _OPEN)],
+        [("account", "A"), ("opening", _OPEN), ("entry", _ENTRY)],
+    ],
+    ids=["entry_first", "account_inside", "opening_twice", "closing_first", "no_account", "open"],
+)
+def test_tags_out_of_order_are_the_bad_file_error(events: list[tuple[str, Any]]) -> None:
+    # Called directly: parse() would turn any exception, an AssertionError too, into
+    # bad_file, and asserts vanish under `python -O`.
+    builder = _Builder()
+    builder.events = events
+    with pytest.raises(_Bad):
+        builder.build()
 
 
 def test_refusal_carries_no_file_content() -> None:

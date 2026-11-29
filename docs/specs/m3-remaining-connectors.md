@@ -379,6 +379,7 @@ def queue_valuation_reminders(*, today: date) -> int: ...
 | A row the bank edits between exports (description) | a new key: a duplicate row. Visible in reconciliation; Eddie deletes it in the admin. Risk R2 |
 | MT940 entry dated across New Year | `mt-940` guesses the entry year from the value date; covered by a fixture |
 | Full-history MT940 with a "brought forward" credit | older than 12 months, so skipped as `too_old`. If one ever lands inside the window, Eddie locks its flow kind in the admin |
+| MT940 account with balances but no movements (alone, or beside other accounts in the file) | kept, even at a zero balance, because the bank listed the account in the file: the account is created and its closing balance written. Its window is the statements' own period. (This replaces the earlier `no_accounts` refusal of a file with no movements; a file with no statements at all is still refused.) |
 | Alpian sub-account with no activity and zero balance | not created |
 | Alpian sub-account with a balance but no rows | created, with its snapshot |
 | Robinhood statement with activity rows | rows ignored, counted `activity_ignored`; deposits are seen from the bank side |

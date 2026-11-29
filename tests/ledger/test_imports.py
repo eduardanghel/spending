@@ -17,7 +17,7 @@ from connections.domain.statements import (
     StatementError,
     statement_account_id,
 )
-from connections.models import Account, Connection, Institution, RawRecord
+from connections.models import Account, BalanceSnapshot, Connection, Institution, RawRecord
 from ledger.models import Transaction
 from ledger.pipeline import NormaliseError, StageContext
 from ledger.services import normalise as normalise_module
@@ -31,6 +31,7 @@ FIXTURES = Path(__file__).parents[1] / "fixtures" / "mt940"
 STATEMENT = (FIXTURES / "statement.mt940").read_bytes()
 OVERLAP = (FIXTURES / "overlap.mt940").read_bytes()
 BAD_BALANCE = (FIXTURES / "bad_balance.mt940").read_bytes()
+ONE_QUIET = (FIXTURES / "two_accounts.mt940").read_bytes()
 ACCOUNT_ID = statement_account_id("mt940", "CH9300762011623852957")
 
 
@@ -106,6 +107,24 @@ def test_second_upload_finds_account() -> None:
     assert second.counts["accounts_created"] == 0
     assert Account.objects.count() == 1
     assert Transaction.objects.count() == 6
+
+
+def test_account_without_movements_gets_its_balance() -> None:
+    _first_import()
+    quiet = statement_account_id("mt940", "CH5604835012345678009")
+
+    result = import_statement(filename="two.sta", data=ONE_QUIET, now=NOW)
+
+    assert result.counts["rows"] == 1
+    assert result.counts["new"] == 1
+    assert result.counts["accounts_created"] == 1
+    assert result.counts["balances"] == 2
+    idle = Account.objects.get(external_id=quiet)
+    assert idle.connection_id == result.connection_id
+    assert not Transaction.objects.filter(account=idle).exists()
+    assert list(
+        BalanceSnapshot.objects.filter(account=idle).values_list("as_of", "amount", "currency")
+    ) == [(date(2026, 11, 10), 25000, "CHF")]
 
 
 def test_same_bytes_renamed_already_imported() -> None:
