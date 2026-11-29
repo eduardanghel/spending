@@ -369,9 +369,14 @@ def detect(merchant, currency, charges, *, today) -> list[Series]
   grouped by (folded merchant, currency).
 - A series is a chain of charges where each gap is within ±3 days of one interval, and
   each amount is within 10% of the chain's running median. It needs at least 3 charges, or 2
-  for 365 days (Plaid's maturity rule, R§3). When a group fits several intervals, the
-  longest chain wins, then the shorter interval. Two charges on the same day count once (the
-  larger), and the other is ignored.
+  for 365 days (Plaid's maturity rule, R§3). A group has at most one series per interval.
+  The best chain is picked first: one still running (not yet 2 intervals + 3 days without a
+  charge) beats one that has ended, then the longer chain wins, then the shorter interval,
+  then the later last charge, then the earlier first charge. That chain becomes a series and
+  its charges are removed. Any other chains at the same interval are older runs of that
+  rhythm, so their charges are removed too and aren't read as a series at another interval.
+  The search then repeats on what is left with the unused intervals. Two charges on the same
+  day count once (the larger), and the other is ignored.
 - **Price rise:** the newest charge is more than 5% above the median of the three before it.
 - **Upsert** `Subscription` on (merchant, interval_days, currency), and add `account` (the
   newest charge's), `previous_amount`, `price_rise_on` and `first_seen`. New series get status
