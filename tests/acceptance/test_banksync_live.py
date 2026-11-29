@@ -18,9 +18,51 @@ NO_BANKS = (
     "staging BankSync workspace (issue M2-H1)"
 )
 PLAN_TIERS = {"standard", "professional", "business", "enterprise"}
+# Every scope BankSync documents (https://banksync.io/docs/api/api-keys). None of them
+# moves money: the write scopes manage the BankSync workspace, feeds and connections, and
+# Eddie ruled on #20 that the key may hold them for now. A scope outside this list is new
+# to BankSync and has to be read before the key is trusted with it.
+KNOWN_SCOPES = frozenset(
+    {
+        "account:read",
+        "automation_outputs:read",
+        "automations:read",
+        "automations:write",
+        "banks:read",
+        "banks:write",
+        "content:read",
+        "content:write",
+        "dashboards:read",
+        "dashboards:write",
+        "enrichments:read",
+        "enrichments:write",
+        "feed_sync:write",
+        "feedback:write",
+        "feeds:read",
+        "feeds:write",
+        "institutions:read",
+        "integrations:read",
+        "integrations:write",
+        "jobs:read",
+        "jobs:write",
+        "mailboxes:read",
+        "mailboxes:write",
+        "marketplace:read",
+        "marketplace:write",
+        "notifications:write",
+        "portals:read",
+        "portals:write",
+        "support:read",
+        "support:write",
+        "tables:read",
+        "tables:write",
+        "workspaces:read",
+        "workspaces:write",
+    }
+)
 
 
-def test_staging_key_is_read_only(django_settings: None) -> None:
+def test_staging_key_scopes_are_known(django_settings: None) -> None:
     from django.conf import settings
 
     from connections.connectors.banksync import BankSyncClient, make_http_client
@@ -44,8 +86,12 @@ def test_staging_key_is_read_only(django_settings: None) -> None:
     scopes = data.get("scopes")
     assert data.get("authMethod") == "apiKey", f"authMethod is {data.get('authMethod')!r}"
     assert isinstance(scopes, list) and scopes, "the key has no scopes"
-    not_read = [s for s in scopes if not str(s).endswith(":read")]
-    assert not not_read, f"the key holds non-read scopes: {not_read}"
+    assert "banks:read" in scopes, "the key can't read banks: it needs banks:read"
+    unknown = sorted(str(s) for s in scopes if s not in KNOWN_SCOPES)
+    assert not unknown, (
+        f"the key holds scopes BankSync didn't document when this test was written: {unknown}. "
+        "Check https://banksync.io/docs/api/api-keys that none can move money, then add them"
+    )
     assert data.get("planTier") in PLAN_TIERS, f"planTier is {data.get('planTier')!r}"
 
 

@@ -194,6 +194,9 @@ when one account should be skipped this run. Factories are registered by connect
   or Secret Manager directly.
 - Connectors are **read-only**. They never call payment, transfer or order endpoints, and
   they never request write scopes. Reviewers reject any URL or scope that could move money.
+  BankSync's key is issued by Eddie in BankSync's app, not requested by us, and may hold
+  BankSync's write scopes, which manage the workspace and bank links but can't move money
+  (`docs/decisions.md`, #20). The connector still only sends GETs to five paths.
 - Unit tests never touch the network. Each connector takes an injected HTTP client
   (`httpx.Client`), and tests pass one backed by `httpx.MockTransport` and fixtures.
 

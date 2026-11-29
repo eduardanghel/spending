@@ -16,8 +16,12 @@ Source: the OpenAPI 3.1 document at <https://banksync.io/docs/api/reference/open
 **Base URL and auth.** `https://api.banksync.io`, header `X-API-Key`. A key is bound to one
 workspace. `GET /v1/whoami` returns `workspaceId`, `authMethod`, `scopes` (a list of
 `resource:action` strings) and `planTier`. It answers on every plan, so it's a cheap way to
-check a key, and the acceptance tests can use it to prove the staging key holds only read
-scopes.
+check a key, and the acceptance tests use it to prove the staging key holds `banks:read` and
+no scope BankSync hasn't documented. The scope list is at
+<https://banksync.io/docs/api/api-keys>: 34 `resource:action` scopes, none of which can move
+money. `banks:write` links, changes and unlinks bank connections (a key can't permanently
+delete one), and the other write scopes manage feeds, tables, dashboards, portals,
+automations and the workspace.
 
 **Endpoints we need** (all `GET`, all read-only):
 
