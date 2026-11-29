@@ -47,7 +47,7 @@ jobs:
   rebase:
     # Only as dispatched from staging, so these steps are always staging's.
     if: github.ref == 'refs/heads/staging'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, control]
     timeout-minutes: 10
     permissions:
       contents: write   # push the rebased claude/issue-<n> branch
@@ -208,7 +208,7 @@ jobs:
   hand-back:
     needs: [rebase]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, control]
     timeout-minutes: 5
     permissions:
       actions: write

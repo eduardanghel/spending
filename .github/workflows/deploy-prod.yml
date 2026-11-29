@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   promote:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest   # prod never runs on the self-hosted runner
     timeout-minutes: 20
     outputs:
       sha: ${{ steps.sha.outputs.sha }}
@@ -86,5 +86,6 @@ jobs:
     with:
       env: prod
       key: PROD
+      runs-on: '"ubuntu-latest"'   # prod never runs on the self-hosted runner
       ref: ${{ needs.promote.outputs.sha }}
       image: ${{ needs.promote.outputs.image }}

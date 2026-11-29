@@ -68,7 +68,7 @@ jobs:
   # node actions there hold the runtime token. So the brief is gathered here, and publish
   # reads its markers from this job's outputs. work gets the files only as Claude's input.
   brief:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, control]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -162,7 +162,7 @@ jobs:
   # Review and arbitrate runs can't run gcloud or terraform, so they get no token.
   gcp:
     if: vars.GCP_STAGING_PROJECT != '' && inputs.mode != 'review' && inputs.mode != 'arbitrate'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, control]
     timeout-minutes: 5
     permissions:
       id-token: write
@@ -197,7 +197,7 @@ jobs:
   work:
     needs: [brief, gcp]
     if: ${{ !cancelled() && needs.brief.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, general]
     timeout-minutes: ${{ fromJSON(inputs.mode == 'build' && '300' || inputs.mode == 'plan' && '180' || inputs.mode == 'fix' && '150' || '60') }}
     # Read-only. No id-token: an OIDC token could be exchanged for the staging deployer
     # (it trusts any run on refs/heads/staging) or for a Claude GitHub App token.
@@ -324,9 +324,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
         if: inputs.mode != 'review' && inputs.mode != 'arbitrate'
         with:
-          enable-cache: true
-          cache-python: true
-          save-cache: false
+          enable-cache: false   # CI no longer saves one: from the runner, that upload is billed
       - run: uv sync --frozen
         if: inputs.mode != 'review' && inputs.mode != 'arbitrate'
       - uses: hashicorp/setup-terraform@v4
@@ -460,7 +458,7 @@ jobs:
   publish:
     needs: [brief, work]
     if: always() && needs.brief.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, control]
     timeout-minutes: 15
     permissions:
       contents: write
@@ -618,7 +616,7 @@ jobs:
   hand-back:
     needs: [brief, gcp, work, publish]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, control]
     timeout-minutes: 5
     permissions:
       actions: write

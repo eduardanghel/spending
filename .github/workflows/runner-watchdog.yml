@@ -1,0 +1,29 @@
+name: Runner watchdog
+
+# Tells Eddie when a pool of the runner box has stopped taking jobs. It runs on GitHub's own
+# runners, because nothing on the box can report the box being gone.
+# pipeline/scripts/runner-watchdog.sh says how "down" is worked out without the admin
+# rights that listing runners needs.
+on:
+  schedule:
+    - cron: "23 * * * *"   # hourly: about 720 hosted minutes a month
+  workflow_dispatch:
+
+# contents: read is only for the checkout of the script.
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest   # hosted on purpose: it has to work when the runner box doesn't
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: staging
+          sparse-checkout: pipeline/scripts
+      - run: pipeline/scripts/runner-watchdog.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

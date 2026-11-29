@@ -1,0 +1,7 @@
+# Labels of our own runner VM (infra/runners/), so actionlint knows them.
+self-hosted-runner:
+  labels:
+    - spending
+    - general
+    - ci
+    - control
