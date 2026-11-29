@@ -16,6 +16,7 @@ from tests.acceptance.scenario import (
     failed_stages,
     leftovers,
     load_expected,
+    no_network_fx,
     pending_rule_problems,
     round_1_problems,
     scenario,
@@ -32,7 +33,7 @@ EXPECTED = load_expected(SCENARIO_DIR / "expected.json")
 
 def test_both_rounds_match_expected_and_rerun_changes_nothing() -> None:
     assert not Institution.objects.exists()  # nothing to lean on: it brings its own
-    with scenario(SCENARIO) as sc:
+    with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
         assert failed_stages(sc.run_round(1)) == []
         assert round_1_problems(sc, EXPECTED) == []
 
@@ -56,7 +57,7 @@ def test_both_rounds_match_expected_and_rerun_changes_nothing() -> None:
 
 def test_mismatches_are_reported() -> None:
     """The comparison isn't hollow: a changed number or a missing row is reported."""
-    with scenario(SCENARIO) as sc:
+    with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
         sc.run_round(1)
         sc.run_round(2)
         # r03 is in the reporting currency, so its converted amount must move with it.

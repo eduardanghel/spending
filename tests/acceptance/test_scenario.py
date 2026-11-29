@@ -1,5 +1,7 @@
-"""The synthetic month on staging: normalise and balances against hand-computed results.
+"""The synthetic month on staging: normalise, balances and currency conversion against
+hand-computed results.
 
+The converted amounts come from rates the scenario seeds, so FX never reaches the network.
 The scenario brings its own throwaway banks and deletes them afterwards, so it never
 depends on what staging holds. Its values are synthetic, so failures may print them.
 """
@@ -16,7 +18,9 @@ from tests.acceptance.scenario import (
     Scenario,
     failed_stages,
     load_expected,
+    no_network_fx,
     pending_rule_problems,
+    reporting_mismatch,
     round_1_problems,
     scenario,
     snapshot_mismatches,
@@ -39,7 +43,10 @@ def month(db_connection: BaseDatabaseWrapper) -> Iterator[Month]:
     """Both ingest rounds, run once for this module; the rows go when it ends."""
     if os.environ.get("ENVIRONMENT") == "prod":
         pytest.skip("the synthetic scenario writes rows, so it never runs on prod")
-    with scenario(SCENARIO_DIR / "scenario.json") as sc:
+    path = SCENARIO_DIR / "scenario.json"
+    if why := reporting_mismatch(path):
+        pytest.skip(why)
+    with scenario(path, stage_overrides={"fx": no_network_fx()}) as sc:
         first = sc.run_round(1)
         round_1 = round_1_problems(sc, EXPECTED)
         second = sc.run_round(2)

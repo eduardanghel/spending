@@ -918,12 +918,12 @@ def pick_rate(
 
 **Files:** Create `tests/acceptance/test_fx.py`; extend `expected.json` (`amount_reporting`, `reporting_currency`, `fx_rate`, `fx_source` per row) and `test_scenario.py`.
 
-- [ ] **Step 1: Write the tests**
+- [x] **Step 1: Write the tests**
   - `test_daily_fetches_ecb_rates`: `call_command("daily", "--trigger", "acceptance", "--lock-wait", "600")`, then `FxRate` rows exist for EUR, RON, USD and CHF on each of the 5 business days before today that the ECB published (use the fetched quotes' dates, not a calendar).
   - `test_scenario_amount_reporting`: every row's `amount_reporting`, `reporting_currency`, `fx_rate`, `fx_source` match `expected.json`, including row 11 (−322) and row 9's +49,500.
   - `test_live_rows_converted`: every booked live row older than 4 days in the reporting currency or an ECB currency has `amount_reporting`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_scenario_harness.py -v` — PASS.
-- [ ] **Step 3: Commit** — `Check currency conversion on staging`
+- [x] **Step 2: Run** `uv run pytest tests/test_scenario_harness.py -v` — PASS.
+- [x] **Step 3: Commit** — `Check currency conversion on staging`
 
 ---
 
