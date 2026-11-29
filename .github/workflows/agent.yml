@@ -27,10 +27,16 @@ run-name: "Agent ${{ inputs.mode }} #${{ inputs.number }}"
 #              In review and arbitrate runs it never runs the PR's code (no uv sync, hooks
 #              or tooling, and a read-only tool allowlist), and the verdict leaves as a job
 #              output, so nothing that runs after Claude can rewrite it.
-#   publish:   trusted steps from staging, with write access: push the bundled branch
+#   publish:   trusted steps from control_sha, with write access: push the bundled branch
 #              (claude/issue-<n> only, leased against its head when the brief was taken), then
 #              act on the result with agent-report.sh.
 #   hand-back: hands control back to the orchestrator, however the rest went.
+#
+# Every job that uses control files (pipeline/scripts, pipeline/prompts and the protected
+# scripts) takes them from control_sha: the commit this workflow file was dispatched from,
+# which brief checks out. A pipeline PR that merges mid-run reaches the next run, never half
+# of this one. brief, work and publish check that the SHA is on staging's history before they
+# use it, and stop if it isn't, so a hand dispatch from another ref fails closed.
 on:
   workflow_dispatch:
     inputs:
@@ -50,6 +56,11 @@ concurrency:
 
 env:
   OWNER: eduardanghel
+
+# GitHub's bash shell adds pipefail, so a failing command in a pipe fails its step.
+defaults:
+  run:
+    shell: bash
 
 jobs:
   # Everything in the agent's own job can be rewritten by the agent, artifacts included:
@@ -83,12 +94,24 @@ jobs:
       correction_none: ${{ steps.ctx.outputs.correction_none }}
       correction_error: ${{ steps.ctx.outputs.correction_error }}
       base: ${{ steps.base.outputs.base }}
+      control_sha: ${{ steps.control.outputs.sha }}
     steps:
+      # The commit this workflow file came from, so the YAML and the scripts are one version.
       - uses: actions/checkout@v7
         with:
-          ref: staging
+          ref: ${{ github.sha }}
           fetch-depth: 0
-      - name: Control files from staging
+      # The pipeline version this whole run uses; work and publish copy control files from it.
+      - name: Record control_sha
+        id: control
+        run: |
+          sha=$(git rev-parse HEAD)
+          git fetch -q --no-tags origin +refs/heads/staging:refs/remotes/origin/staging
+          if ! git merge-base --is-ancestor "$sha" origin/staging; then
+            echo "::error::this run's commit $sha isn't on staging's history; dispatch agent runs from staging"; exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Control files from control_sha
         run: |
           # The protected scripts go into the same scripts/ dir, so scripts find each other by "$HERE".
           # They're copied last, so a pipeline/ script with the same name can't replace one.
@@ -209,11 +232,27 @@ jobs:
         with:
           ref: staging
           fetch-depth: 0
-      - name: Prompts from staging
+      - name: Check control_sha
+        env:
+          CONTROL_SHA: ${{ needs.brief.outputs.control_sha }}
         run: |
-          # Prompts always come from staging, never from the agent's branch.
-          mkdir -p "$RUNNER_TEMP/ctl/prompts"
-          cp -R pipeline/prompts/. "$RUNNER_TEMP/ctl/prompts/"
+          # 40 lowercase hex, and on staging's history: a control version never comes from
+          # a branch, a fork or anywhere else outside staging.
+          if [[ ! "$CONTROL_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::control_sha '$CONTROL_SHA' isn't a full commit SHA"; exit 1
+          fi
+          git fetch -q --no-tags origin +refs/heads/staging:refs/remotes/origin/staging
+          if ! git merge-base --is-ancestor "$CONTROL_SHA" origin/staging; then
+            echo "::error::control_sha $CONTROL_SHA isn't on staging's history"; exit 1
+          fi
+      - name: Prompts from control_sha
+        env:
+          CONTROL_SHA: ${{ needs.brief.outputs.control_sha }}
+        run: |
+          # Prompts always come from control_sha, the staging commit brief used: never from
+          # the agent's branch, and never from a newer staging.
+          mkdir -p "$RUNNER_TEMP/ctl"
+          git archive "$CONTROL_SHA" pipeline/prompts | tar -x -C "$RUNNER_TEMP/ctl" --strip-components=1
       - uses: actions/download-artifact@v5
         with:
           name: agent-brief-${{ github.run_attempt }}
@@ -413,8 +452,8 @@ jobs:
           path: ${{ runner.temp }}/out
           retention-days: 7
 
-  # Trusted steps only: the workspace is a fresh staging checkout, the scripts come from
-  # it, and the agent's branch is fetched from the bundle but never checked out or run.
+  # Trusted steps only: the workspace is a fresh checkout of control_sha, the scripts come
+  # from it, and the agent's branch is fetched from the bundle but never checked out or run.
   # Everything from work's artifact is the agent's claim; anything trusted comes from brief.
   publish:
     needs: [brief, work]
@@ -433,13 +472,32 @@ jobs:
       NUMBER: ${{ inputs.number }}
       BRANCH: ${{ needs.brief.outputs.branch }}
     steps:
+      # staging first, so a SHA that fails the check below never reaches the worktree.
+      # History is needed for the ancestry check and the push.
       - uses: actions/checkout@v7
         with:
           ref: staging
           fetch-depth: 0
-      - name: Control files from staging
+      # Then the control version brief used, not staging's tip: a pipeline PR merged
+      # mid-run waits for the next run.
+      - name: Check out control_sha
+        id: control
+        env:
+          CONTROL_SHA: ${{ needs.brief.outputs.control_sha }}
         run: |
-          # As in brief: pipeline/ scripts, then the protected ones over them.
+          # 40 lowercase hex, and on staging's history: a control version never comes from
+          # a branch, a fork or anywhere else outside staging.
+          if [[ ! "$CONTROL_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::control_sha '$CONTROL_SHA' isn't a full commit SHA"; exit 1
+          fi
+          git fetch -q --no-tags origin +refs/heads/staging:refs/remotes/origin/staging
+          if ! git merge-base --is-ancestor "$CONTROL_SHA" origin/staging; then
+            echo "::error::control_sha $CONTROL_SHA isn't on staging's history"; exit 1
+          fi
+          git checkout -q --detach "$CONTROL_SHA"
+      - name: Control files from control_sha
+        run: |
+          # As in brief: pipeline/ scripts, then the protected ones over them, all at control_sha.
           mkdir -p "$RUNNER_TEMP/ctl/scripts"
           cp -R pipeline/scripts/. "$RUNNER_TEMP/ctl/scripts/"
           cp -R .github/workflows/scripts/. "$RUNNER_TEMP/ctl/scripts/"
@@ -520,8 +578,9 @@ jobs:
             exit 1
           fi
 
+      # Not if control_sha failed its check: there are no trusted scripts to run.
       - name: Report
-        if: always()
+        if: always() && steps.control.outcome == 'success'
         env:
           SHA: ${{ needs.brief.outputs.sha }}
           OUTCOME: ${{ needs.work.outputs.outcome || needs.work.result }}
