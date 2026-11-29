@@ -606,7 +606,7 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
 - Produces: `snapshot_valuations(account_ids: Collection[int] | None = None) -> dict[str, int]`
   (counts `snapshots`, `removed`).
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `clean()` refuses an account on a BankSync connection and a currency other than the
     account's.
   - Saving a valuation of 12,345.67 GBP on 2026-10-31 through the admin writes
@@ -614,8 +614,8 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
     `amount_reporting` set (reporting currency GBP).
   - Deleting it removes the snapshot. A provider account's snapshots are never touched.
   - `snapshot_valuations()` twice gives the same rows.
-- [ ] **Step 2:** FAIL. **Step 3:** implement. **Step 4:** PASS.
-- [ ] **Step 5: Commit** `Turn manual valuations into balance snapshots`.
+- [x] **Step 2:** FAIL. **Step 3:** implement. **Step 4:** PASS.
+- [x] **Step 5: Commit** `Turn manual valuations into balance snapshots`.
 
 ### Task 5.2: The `valuations` stage and monthly reminders
 

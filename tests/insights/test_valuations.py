@@ -1,0 +1,195 @@
+import datetime as dt
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
+from django.test import Client, override_settings
+
+from connections.models import Account, BalanceSnapshot, Connection, ConnectorType, Institution
+from insights.models import ManualValuation
+from insights.services.valuations import snapshot_valuations
+
+pytestmark = pytest.mark.django_db
+
+ADD_URL = "/admin/insights/manualvaluation/add/"
+LIST_URL = "/admin/insights/manualvaluation/"
+DAY = dt.date(2026, 10, 31)
+
+
+def _account(connector_type: str, name: str, currency: str = "GBP") -> Account:
+    institution = Institution.objects.create(name=name, country="GB", connector_type=connector_type)
+    connection = Connection.objects.create(institution=institution, status="active")
+    return Account.objects.create(
+        connection=connection,
+        external_id=f"ext-{name}",
+        name=f"{name} pot",
+        type="pension",
+        currency=currency,
+    )
+
+
+@pytest.fixture
+def manual() -> Account:
+    return _account(ConnectorType.MANUAL, "Synthetic Pension")
+
+
+@pytest.fixture
+def provider() -> Account:
+    return _account(ConnectorType.BANKSYNC, "Synthetic Bank")
+
+
+@pytest.fixture
+def staff(client: Client) -> Client:
+    user = get_user_model().objects.create_superuser("staff", "staff@example.com", "pw")
+    client.force_login(user)
+    return client
+
+
+def _rows() -> list[tuple[object, ...]]:
+    return list(
+        BalanceSnapshot.objects.order_by("account_id", "as_of").values_list(
+            "account_id", "as_of", "amount", "currency", "amount_reporting", "reporting_currency"
+        )
+    )
+
+
+def _post(
+    account: Account, as_of: dt.date = DAY, currency: str = "GBP", amount: int = 1234567
+) -> dict[str, object]:
+    return {
+        "account": account.pk,
+        "as_of": as_of.isoformat(),
+        "amount": amount,
+        "currency": currency,
+    }
+
+
+def test_clean_refuses_provider_account(provider: Account) -> None:
+    v = ManualValuation(account=provider, as_of=DAY, amount=100, currency="GBP")
+    with pytest.raises(ValidationError) as exc:
+        v.clean()
+    assert "account" in exc.value.message_dict
+
+
+def test_clean_refuses_file_account() -> None:
+    account = _account(ConnectorType.FILE, "Statement Bank")
+    v = ManualValuation(account=account, as_of=DAY, amount=100, currency="GBP")
+    with pytest.raises(ValidationError) as exc:
+        v.clean()
+    assert "account" in exc.value.message_dict
+
+
+def test_clean_refuses_other_currency(manual: Account) -> None:
+    v = ManualValuation(account=manual, as_of=DAY, amount=100, currency="EUR")
+    with pytest.raises(ValidationError) as exc:
+        v.clean()
+    assert "currency" in exc.value.message_dict
+    assert "100" not in str(exc.value)
+
+
+def test_clean_accepts_matching_manual(manual: Account) -> None:
+    ManualValuation(account=manual, as_of=DAY, amount=100, currency="GBP").clean()
+
+
+def test_clean_without_account_is_quiet() -> None:
+    ManualValuation(as_of=DAY, amount=100, currency="GBP").clean()
+
+
+@override_settings(REPORTING_CURRENCY="GBP")
+def test_admin_add_writes_snapshot(staff: Client, manual: Account) -> None:
+    response = staff.post(ADD_URL, _post(manual))
+    assert response.status_code == 302
+    assert _rows() == [(manual.pk, DAY, 1234567, "GBP", 1234567, "GBP")]
+
+
+def test_admin_rejects_currency_mismatch(staff: Client, manual: Account) -> None:
+    response = staff.post(ADD_URL, _post(manual, currency="EUR"))
+    assert response.status_code == 200
+    assert response.context["adminform"].form.errors
+    assert not ManualValuation.objects.exists()
+    assert not BalanceSnapshot.objects.exists()
+
+
+def test_admin_rejects_provider_account(staff: Client, provider: Account) -> None:
+    response = staff.post(ADD_URL, _post(provider))
+    assert response.status_code == 200
+    assert not ManualValuation.objects.exists()
+    assert not BalanceSnapshot.objects.exists()
+
+
+def test_admin_delete_removes_snapshot(staff: Client, manual: Account) -> None:
+    staff.post(ADD_URL, _post(manual))
+    v = ManualValuation.objects.get()
+    response = staff.post(f"/admin/insights/manualvaluation/{v.pk}/delete/", {"post": "yes"})
+    assert response.status_code == 302
+    assert not ManualValuation.objects.exists()
+    assert not BalanceSnapshot.objects.exists()
+
+
+def test_admin_bulk_delete_removes_snapshots(staff: Client, manual: Account) -> None:
+    staff.post(ADD_URL, _post(manual))
+    staff.post(ADD_URL, _post(manual, as_of=dt.date(2026, 9, 30), amount=1000))
+    assert BalanceSnapshot.objects.count() == 2
+    ids = list(ManualValuation.objects.values_list("pk", flat=True))
+    response = staff.post(
+        LIST_URL, {"action": "delete_selected", "_selected_action": ids, "post": "yes"}
+    )
+    assert response.status_code == 302
+    assert not ManualValuation.objects.exists()
+    assert not BalanceSnapshot.objects.exists()
+
+
+def test_admin_edit_as_of_moves_snapshot(staff: Client, manual: Account) -> None:
+    staff.post(ADD_URL, _post(manual))
+    v = ManualValuation.objects.get()
+    new_day = dt.date(2026, 11, 30)
+    response = staff.post(f"/admin/insights/manualvaluation/{v.pk}/change/", _post(manual, new_day))
+    assert response.status_code == 302
+    assert [r[1] for r in _rows()] == [new_day]
+
+
+def test_admin_moving_valuation_to_other_account_cleans_old(staff: Client, manual: Account) -> None:
+    other = _account(ConnectorType.MANUAL, "Other Pension")
+    staff.post(ADD_URL, _post(manual))
+    v = ManualValuation.objects.get()
+    staff.post(f"/admin/insights/manualvaluation/{v.pk}/change/", _post(other))
+    assert [r[0] for r in _rows()] == [other.pk]
+
+
+def test_provider_snapshots_untouched(provider: Account) -> None:
+    BalanceSnapshot.objects.create(
+        account=provider, as_of=DAY, amount=5, currency="GBP", amount_reporting=5,
+        reporting_currency="GBP",
+    )  # fmt: skip
+    # Bypasses clean, as a script or a bad import might.
+    ManualValuation.objects.create(account=provider, as_of=DAY, amount=999, currency="GBP")
+    before = _rows()
+    assert snapshot_valuations() == {"snapshots": 0, "removed": 0}
+    assert snapshot_valuations([provider.pk]) == {"snapshots": 0, "removed": 0}
+    assert _rows() == before
+
+
+@override_settings(REPORTING_CURRENCY="GBP")
+def test_snapshot_valuations_is_idempotent(manual: Account) -> None:
+    ManualValuation.objects.create(account=manual, as_of=DAY, amount=1234567, currency="GBP")
+    ManualValuation.objects.create(
+        account=manual, as_of=dt.date(2026, 9, 30), amount=1000000, currency="GBP"
+    )
+    assert snapshot_valuations() == {"snapshots": 2, "removed": 0}
+    first = _rows()
+    assert len(first) == 2
+    assert snapshot_valuations() == {"snapshots": 2, "removed": 0}
+    assert _rows() == first
+
+
+def test_stale_manual_snapshot_is_removed(manual: Account) -> None:
+    BalanceSnapshot.objects.create(account=manual, as_of=DAY, amount=1, currency="GBP")
+    assert snapshot_valuations() == {"snapshots": 0, "removed": 1}
+    assert not BalanceSnapshot.objects.exists()
+
+
+def test_account_ids_scope_limits_work(manual: Account) -> None:
+    other = _account(ConnectorType.MANUAL, "Other Pension")
+    BalanceSnapshot.objects.create(account=other, as_of=DAY, amount=1, currency="GBP")
+    assert snapshot_valuations([manual.pk]) == {"snapshots": 0, "removed": 0}
+    assert BalanceSnapshot.objects.count() == 1

@@ -1,8 +1,10 @@
 """Derived and user-entered views: budgets, subscriptions, valuations and debt terms."""
 
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
 
+from connections.models import ConnectorType
 from spending.constraints import currency_check
 
 
@@ -79,6 +81,22 @@ class ManualValuation(models.Model):
 
     def __str__(self) -> str:
         return f"{self.account} @ {self.as_of}"
+
+    def clean(self) -> None:
+        super().clean()
+        if self.account_id is None:
+            return  # the field's own required check reports it
+        errors: dict[str, str] = {}
+        account = self.account
+        if account.connection.institution.connector_type != ConnectorType.MANUAL:
+            errors["account"] = (
+                "Only accounts on a manual connection take valuations. "
+                "Other accounts get their balances from their own connector or import."
+            )
+        if self.currency and self.currency != account.currency:
+            errors["currency"] = f"The account is in {account.currency}, so the valuation must be."
+        if errors:
+            raise ValidationError(errors)
 
 
 class DebtTerms(models.Model):

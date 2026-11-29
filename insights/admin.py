@@ -1,6 +1,10 @@
 from django.contrib import admin
+from django.db.models import QuerySet
+from django.forms import ModelForm
+from django.http import HttpRequest
 
 from insights.models import Budget, DebtTerms, ManualValuation, Subscription
+from insights.services.valuations import snapshot_valuations
 
 
 @admin.register(Budget)
@@ -28,6 +32,33 @@ class ManualValuationAdmin(admin.ModelAdmin[ManualValuation]):
     list_display = ("account", "as_of", "amount", "currency")
     list_filter = ("account",)
     date_hierarchy = "as_of"
+
+    def save_model(
+        self,
+        request: HttpRequest,
+        obj: ManualValuation,
+        form: ModelForm[ManualValuation],
+        change: bool,
+    ) -> None:
+        old_account_id = None
+        if change and obj.pk:
+            old = ManualValuation.objects.filter(pk=obj.pk)
+            old_account_id = old.values_list("account_id", flat=True).first()
+        super().save_model(request, obj, form, change)
+        ids = {obj.account_id}
+        if old_account_id is not None:
+            ids.add(old_account_id)
+        snapshot_valuations(ids)
+
+    def delete_model(self, request: HttpRequest, obj: ManualValuation) -> None:
+        account_id = obj.account_id
+        super().delete_model(request, obj)
+        snapshot_valuations([account_id])
+
+    def delete_queryset(self, request: HttpRequest, queryset: QuerySet[ManualValuation]) -> None:
+        account_ids = set(queryset.values_list("account_id", flat=True))
+        super().delete_queryset(request, queryset)
+        snapshot_valuations(account_ids)
 
 
 @admin.register(DebtTerms)
