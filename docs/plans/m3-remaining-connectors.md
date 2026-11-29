@@ -583,11 +583,11 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
 **Files:**
 - Modify: `tests/acceptance/test_imports.py`, `tests/acceptance/fixtures/statements/`
 
-- [ ] **Step 1:** `test_pdf_imports_on_staging`: in the deployed image, import both PDF
+- [x] **Step 1:** `test_pdf_imports_on_staging`: in the deployed image, import both PDF
   fixtures into throwaway connections; Alpian gives 2 accounts, 2 rows and 2 snapshots;
   Robinhood gives 1 broker account and 1 snapshot; after `fx` both snapshots have
   `amount_reporting` set. This proves `pdfplumber` and its native wheels load in Cloud Run.
-- [ ] **Step 2:** `make check` — PASS. **Commit** `Check PDF imports on staging`.
+- [x] **Step 2:** `make check` — PASS. **Commit** `Check PDF imports on staging`.
 
 ---
 

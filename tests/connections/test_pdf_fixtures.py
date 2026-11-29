@@ -30,3 +30,14 @@ def test_fixtures_are_current(folder: str, tmp_path: Path) -> None:
     assert sorted(p.name for p in tmp_path.glob("*.pdf")) == committed
     for name in committed:
         assert _pages(tmp_path / name) == _pages(FIXTURES / folder / name), name
+
+
+@pytest.mark.parametrize(
+    ("folder", "copy"), [("alpian_pdf", "alpian.pdf"), ("robinhood_pdf", "robinhood.pdf")]
+)
+def test_acceptance_copies_match(folder: str, copy: str) -> None:
+    # The staging image has no fpdf2, so the acceptance suite reads committed copies.
+    original = FIXTURES / folder / "statement.pdf"
+    assert (FIXTURES.parent / "acceptance" / "fixtures" / "statements" / copy).read_bytes() == (
+        original.read_bytes()
+    )
