@@ -8,6 +8,7 @@ never treated as zero. Pending rows are only counted. A booked row with a blank 
 not classified yet, so it is in no sum until the classifier gives it one.
 """
 
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
@@ -41,6 +42,23 @@ class TotalRow:
 @dataclass(frozen=True, slots=True)
 class CategoryRow(TotalRow):
     category_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class KeyedRow(TotalRow):
+    """A row with its group (a folded merchant, a country) and the name to show it by."""
+
+    key: str
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class SpendGroup:
+    key: str
+    name: str
+    spend: int
+    currency: str
+    count: int  # rows that added to `spend`
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,3 +138,31 @@ def spend_by_category(
         if parent is not None:
             result[parent] = result.get(parent, 0) + value
     return result
+
+
+def spend_by_key(rows: Iterable[KeyedRow], *, currency: str) -> list[SpendGroup]:
+    """Spend per group, using the same row rules as `totals`, so the groups always add up
+    to its `spend`. A group netted below zero by a refund is kept for the same reason.
+
+    Ranked by spend, largest first, then by key. The name is the spelling most of the
+    group's spend rows use, ties going to the first alphabetically.
+    """
+    spend: dict[str, int] = {}
+    names: dict[str, Counter[str]] = {}
+    for row in rows:
+        value = _spend_value(row, currency)
+        if value is None:
+            continue
+        spend[row.key] = spend.get(row.key, 0) + value
+        names.setdefault(row.key, Counter())[row.name] += 1
+    groups = [
+        SpendGroup(
+            key=key,
+            name=min(names[key].items(), key=lambda kv: (-kv[1], kv[0]))[0],
+            spend=value,
+            currency=currency,
+            count=names[key].total(),
+        )
+        for key, value in spend.items()
+    ]
+    return sorted(groups, key=lambda g: (-g.spend, g.key))

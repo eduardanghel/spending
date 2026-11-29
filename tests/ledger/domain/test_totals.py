@@ -1,7 +1,16 @@
 import random
 from typing import Any
 
-from ledger.domain.totals import CategoryRow, TotalRow, Totals, spend_by_category, totals
+from ledger.domain.totals import (
+    CategoryRow,
+    KeyedRow,
+    SpendGroup,
+    TotalRow,
+    Totals,
+    spend_by_category,
+    spend_by_key,
+    totals,
+)
 
 GBP = "GBP"
 
@@ -198,3 +207,93 @@ def test_top_level_plus_none_equals_spend_total() -> None:
         result = spend_by_category(rows, parents=parents, currency=GBP)
         top = sum(v for k, v in result.items() if k is not None and parents.get(k) is None)
         assert top + result.get(None, 0) == totals(rows, currency=GBP).spend, seed
+
+
+# --- spend_by_key ---------------------------------------------------------------------------
+
+
+def krow(key: str, reporting: int | None = -1000, kind: str = "spend", **over: Any) -> KeyedRow:
+    fields: dict[str, Any] = {
+        "amount_reporting": reporting,
+        "reporting_currency": GBP,
+        "amount": reporting if reporting is not None else -1000,
+        "flow_kind": kind,
+        "status": "booked",
+        "needs_review": False,
+        "key": key,
+        "name": over.pop("name", key),
+    }
+    fields.update(over)
+    return KeyedRow(**fields)
+
+
+def test_groups_sum_spend_and_count_rows() -> None:
+    groups = spend_by_key(
+        [krow("a", -500), krow("a", -700), krow("b", -100), krow("a", 200, "refund")],
+        currency=GBP,
+    )
+    assert groups == [SpendGroup("a", "a", 1000, GBP, 3), SpendGroup("b", "b", 100, GBP, 1)]
+
+
+def test_groups_skip_rows_that_are_not_spend() -> None:
+    rows = [
+        krow("a", -100, status="pending"),
+        krow("a", None),
+        krow("a", -100, reporting_currency="USD"),
+        krow("a", -100, "transfer"),
+        krow("a", 5000, "income"),
+        krow("a", -100, ""),
+    ]
+    assert spend_by_key(rows, currency=GBP) == []
+
+
+def test_groups_rank_by_spend_then_key() -> None:
+    rows = [krow("b", -100), krow("c", -900), krow("a", -100), krow("", -50)]
+    assert [g.key for g in spend_by_key(rows, currency=GBP)] == ["c", "a", "b", ""]
+
+
+def test_a_group_netted_below_zero_still_shows() -> None:
+    # A refund this month for last month's purchase: spend is negative, and it must stay in
+    # the list so the groups still add up to the month's spend.
+    groups = spend_by_key([krow("a", -100), krow("b", 300, "refund")], currency=GBP)
+    assert [(g.key, g.spend) for g in groups] == [("a", 100), ("b", -300)]
+
+
+def test_name_is_the_most_common_spelling_with_ties_alphabetical() -> None:
+    rows = [
+        krow("shop", name="SHOP"),
+        krow("shop", name="Shop"),
+        krow("shop", name="Shop"),
+        krow("cafe", name="Cafe"),
+        krow("cafe", name="CAFE"),
+    ]
+    names = {g.key: g.name for g in spend_by_key(rows, currency=GBP)}
+    assert names == {"shop": "Shop", "cafe": "CAFE"}
+
+
+def test_name_ignores_rows_that_are_not_spend() -> None:
+    rows = [
+        krow("a", name="Spend"),
+        krow("a", 900, "income", name="Pay"),
+        krow("a", 900, "income", name="Pay"),
+    ]
+    assert spend_by_key(rows, currency=GBP)[0].name == "Spend"
+
+
+def test_groups_always_add_up_to_the_spend_total() -> None:
+    kinds = ["spend", "fee", "refund", "income", "interest", "transfer", "saving_investing", ""]
+    for seed in range(200):
+        rng = random.Random(seed)  # noqa: S311 - a fixed-seed test oracle
+        rows = [
+            krow(
+                rng.choice(["", "a", "b", "c"]),
+                None if rng.random() < 0.1 else rng.randint(-20000, 20000),
+                rng.choice(kinds),
+                status=rng.choice(["booked", "booked", "pending"]),
+                reporting_currency=rng.choice([GBP, GBP, GBP, "USD"]),
+            )
+            for _ in range(rng.randint(0, 40))
+        ]
+        groups = spend_by_key(rows, currency=GBP)
+        assert sum(g.spend for g in groups) == totals(rows, currency=GBP).spend, seed
+        assert len({g.key for g in groups}) == len(groups), seed
