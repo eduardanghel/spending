@@ -2,7 +2,39 @@
 # Gather the last 24h of pipeline facts for the daily summary (.agent/facts.md).
 set -euo pipefail
 R="$GITHUB_REPOSITORY"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+# Merged agent PRs whose merge commit the last successful staging deploy doesn't have: the
+# orchestrator's merge gate, which stops merging at 10. Counted by its rule
+# (count_undeployed in orchestrate.sh), so change both together: staging's first-parent
+# merges since that deploy, each "(#N)" merge the merge step wrote and each "Merge pull
+# request #N" unless N is a merged PR known not to be an agent PR, skipping docs-only
+# merges, which never deploy. Whatever it can't tell, it says "unknown", never 0.
+undeployed() {
+  local good merges others h subj files n=0
+  local ours='\(#([0-9]+)\)$' github='^Merge pull request #([0-9]+) '
+  good=$(gh run list -R "$R" --workflow deploy-staging.yml --branch staging --status success --limit 1 \
+           --json headSha --jq '.[0].headSha // empty') || { echo unknown; return; }
+  [ -n "$good" ] || { echo unknown; return; }
+  if ! git fetch --quiet origin "+refs/heads/staging:refs/remotes/origin/staging" 2>/dev/null ||
+     ! git cat-file -e "$good^{commit}" 2>/dev/null ||
+     ! merges=$(git log --merges --first-parent --format='%H %s' "$good..refs/remotes/origin/staging"); then
+    echo unknown; return
+  fi
+  others=$(gh pr list -R "$R" --state merged --limit 100 --json number,headRefName |
+             jq -c '[.[] | select(.headRefName | test("^claude/issue-[0-9]+$") | not) | .number]') || { echo unknown; return; }
+  while read -r h subj; do
+    [ -n "$h" ] || continue
+    if [[ "$subj" =~ $ours ]]; then :
+    elif [[ "$subj" =~ $github ]]; then
+      if jq -e --argjson n "${BASH_REMATCH[1]}" 'index($n) != null' <<<"$others" >/dev/null; then continue; fi
+    else continue
+    fi
+    files=$(git -c core.quotePath=false diff -z --no-renames --name-only "$h^1" "$h" | tr '\0' '\n') || { echo unknown; return; }
+    if awk 'NF && !/^docs\// && !/\.md$/ { f = 1 } END { exit !f }' <<<"$files"; then n=$((n + 1)); fi
+  done <<<"$merges"
+  echo "$n"
+}
 mkdir -p .agent
 {
   echo "# Facts for the 24 hours since $since (UTC)"
@@ -32,13 +64,15 @@ mkdir -p .agent
     --jq '.[] | "### PR #\(.number) \(.title) \(.url)\n\(.body | split("\n") | map(select(test("Ruling"; "i"))) | join("\n"))\n"'
   echo
   echo "## Follow-ups"
-  gh issue list -R "$R" --label tracker --state open --json number,title,body,url \
-    --jq '.[] | select(.title == "Follow-ups") | "Tracker #\(.number): \([.body | split("\n")[] | select(test("^[ \\t]*[-*+][ \\t]+\\[ \\][ \\t]+"))] | length) unticked items \(.url)"'
+  gh issue list -R "$R" --label tracker --state open --json number,title,body,url > .agent/tracker.json
+  gh issue list -R "$R" --label follow-up --state open --limit 200 --json labels > .agent/follow-ups.json
+  unticked=$(jq '[.[] | select(.title == "Follow-ups") | .body | split("\n")[] | select(test("^[ \\t]*[-*+][ \\t]+\\[ \\][ \\t]+"))] | length' .agent/tracker.json)
+  echo "Open follow-ups: $((unticked + $(jq length .agent/follow-ups.json))) ($unticked unticked on the tracker, $(jq length .agent/follow-ups.json) open issues)"
+  jq -r '.[] | select(.title == "Follow-ups") | "Tracker #\(.number): \(.url)"' .agent/tracker.json
   echo "Open follow-up issues by state:"
-  gh issue list -R "$R" --label follow-up --state open --limit 200 --json labels \
-    --jq 'def state: [.labels[].name] | if index("verifying") then "verifying" elif index("needs-human") then "waiting on Eddie"
+  jq -r 'def state: [.labels[].name] | if index("verifying") then "verifying" elif index("needs-human") then "waiting on Eddie"
             elif index("in-progress") then "being built" elif index("ready") then "ready" else "other" end;
-          if length == 0 then "- none" else map(state) | group_by(.) | .[] | "- \(.[0]): \(length)" end'
+          if length == 0 then "- none" else map(state) | group_by(.) | .[] | "- \(.[0]): \(length)" end' .agent/follow-ups.json
   echo "Follow-up issues closed in the period:"
   gh issue list -R "$R" --label follow-up --state closed --search "closed:>=$since" --limit 100 --json number,title,stateReason \
     --jq 'if length == 0 then "- none" else .[] | "- #\(.number) \(.title) (\(.stateReason))" end'
@@ -59,6 +93,10 @@ mkdir -p .agent
   echo "Failed runs:"
   jq -r '.[] | select(.conclusion == "failure") | "- \(.workflowName): \(.displayTitle) \(.url)"' .agent/runs.json
   echo
+  # Agent runs get their own listing, so the other workflows' runs can't crowd them out.
+  gh run list -R "$R" --workflow agent.yml --limit 1000 --created ">=$since" --json createdAt,updatedAt,status \
+    | python3 -I "$HERE/peak-runs.py"
+  echo
   # GitHub bills each job rounded up to a whole minute. Workflows can't read the billing
   # API, so: count the last 24h job by job, and keep a running month total on the
   # Daily summary issue (marker <!-- mtd: YYYY-MM N -->, updated by digest.yml).
@@ -77,6 +115,7 @@ mkdir -p .agent
   echo
   echo "## Staging"
   gh run list -R "$R" --workflow deploy-staging.yml --limit 1 --json conclusion,headSha,createdAt --jq '.[] | "Last deploy: \(.conclusion) at \(.headSha[:7]) (\(.createdAt))"'
+  echo "Merged agent PRs waiting for a deploy: $(undeployed)"
   echo "Health: $(curl -s --max-time 30 --retry 2 --retry-all-errors "${STAGING_API_URL}/health" || echo unreachable)"
   echo
   echo "## Pipeline paused: ${AGENTS_PAUSED:-false}"
