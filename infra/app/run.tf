@@ -92,9 +92,10 @@ resource "google_cloud_run_v2_service_iam_member" "public" {
 
 # --- Jobs ----------------------------------------------------------------------
 # Each job runs its command through spending.jobrun, which waits for the proxy
-# and always stops it afterwards. jobrun's TCP wait covers readiness, so the app
-# container has no depends_on: Cloud Run rejects one that names a container
-# without a startup probe.
+# and stops it after a successful run (not after a failure, so the failing app
+# container exits first and Cloud Run fails the task). jobrun's TCP wait covers
+# readiness, so the app container has no depends_on: Cloud Run rejects one that
+# names a container without a startup probe.
 
 resource "google_cloud_run_v2_job" "migrate" {
   name                = "migrate"

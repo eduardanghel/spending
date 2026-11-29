@@ -92,7 +92,7 @@ pension entry on prod; after chunks 2–5 reach prod).
 - Produces: `_free_name(base: str, suffix: str) -> str` in the same module; `RunPlan.counts`
   may carry `empty_bank_list` and `name_taken`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_taken_suffixed_name_gets_a_counter`: institutions "Bank" (external id
     `inst-0`) and "Bank (inst-1)" (external id `inst-9`) exist; a new BankSync bank named
     "Bank" with `institutionId="inst-1"` matches neither by external id nor by adoption,
@@ -107,12 +107,12 @@ pension entry on prod; after chunks 2–5 reach prod).
     returns `{"data": []}`; after `prepare_run(all_connections=True)` both are still
     `active`, `plan.counts["empty_bank_list"] == 1`, `plan.error is None`, and
     `plan.factory` builds connectors for both, so they are still ingested.
-- [ ] **Step 2:** `uv run pytest tests/connections/test_banksync_discovery.py -k "counter or taken or empty" -v` — FAIL.
-- [ ] **Step 3: Implement.** `_free_name` tries the id suffix, then ` (2)` … ` (99)`,
+- [x] **Step 2:** `uv run pytest tests/connections/test_banksync_discovery.py -k "counter or taken or empty" -v` — FAIL.
+- [x] **Step 3: Implement.** `_free_name` tries the id suffix, then ` (2)` … ` (99)`,
   cutting the base so the whole fits 100 characters. An empty list skips every revoke
   and create, logs a warning, and returns the usual plan with `counts={"empty_bank_list": 1}`.
-- [ ] **Step 4:** run the same command — PASS.
-- [ ] **Step 5: Commit** `Keep discovery going when a bank's name is taken`.
+- [x] **Step 4:** run the same command — PASS.
+- [x] **Step 5: Commit** `Keep discovery going when a bank's name is taken`.
 
 ### Task 1.2: BankSync error codes reach `last_error`
 
@@ -120,17 +120,17 @@ pension entry on prod; after chunks 2–5 reach prod).
 - Modify: `connections/connectors/banksync.py` (error mapping, `_safe_token`)
 - Test: `tests/connections/test_banksync_client.py`
 
-- [ ] **Step 1: Write failing test** `test_error_code_and_reference_kept`: a 403 with body
+- [x] **Step 1: Write failing test** `test_error_code_and_reference_kept`: a 403 with body
   `{"success": false, "error": {"code": "SCOPE_MISSING", "referenceId": "ref-9"}}` raises
   `ConnectorError` whose `str()` contains both `SCOPE_MISSING` and `ref-9`, and a code
   with unsafe characters (`"a b<c>"`) is reduced to `abc`. Also assert the 429 body is
   parsed once (mock counts `json` calls or the helper is called once).
-- [ ] **Step 2:** run it — FAIL.
-- [ ] **Step 3: Implement** `ConnectorError(code, status=..., reference=...)` gains
+- [x] **Step 2:** run it — FAIL.
+- [x] **Step 3: Implement** `ConnectorError(code, status=..., reference=...)` gains
   `provider_code: str = ""`, shown in `__str__` as `code <provider_code>`; keep it
   picklable (`__reduce__`), which also closes the tracker item.
-- [ ] **Step 4:** `uv run pytest tests/connections -v` — PASS.
-- [ ] **Step 5: Commit** `Show BankSync's own error code with its reference`.
+- [x] **Step 4:** `uv run pytest tests/connections -v` — PASS.
+- [x] **Step 5: Commit** `Show BankSync's own error code with its reference`.
 
 ### Task 1.3: Pipeline tests that can be trusted
 
@@ -138,19 +138,19 @@ pension entry on prod; after chunks 2–5 reach prod).
 - Test: `tests/test_jobrun.py`, `tests/pipeline/test_promote.py`
 - Modify (only if the test fails): `spending/jobrun.py`
 
-- [ ] **Step 1: Write the test** `test_pytest_failure_exits_non_zero`: run
+- [x] **Step 1: Write the test** `test_pytest_failure_exits_non_zero`: run
   `python -m spending.jobrun pytest <tmp test file that asserts False>` in a subprocess
   with the proxy quit URL pointed at an unused port; assert `returncode != 0`. A second
   case with a passing file asserts `0`.
-- [ ] **Step 2:** run it. If it fails, fix `jobrun.main` to return the command's exit code.
+- [x] **Step 2:** run it. If it fails, fix `jobrun.main` to return the command's exit code.
   If it passes, the cause is in the workflow: compare the `acceptance` execution's status
   with its log in the last failing run (`gcloud run jobs executions list …`), and if the
   YAML or a workflow script swallows the code, return `needs_approval` with the exact diff.
-- [ ] **Step 3:** make `test_promote.py`'s fixture set `GIT_CONFIG_GLOBAL` to a temp file
+- [x] **Step 3:** make `test_promote.py`'s fixture set `GIT_CONFIG_GLOBAL` to a temp file
   containing `[safe]\n\tbareRepository = all` for its subprocesses. Verify with
   `git config --global safe.bareRepository explicit && uv run pytest tests/pipeline/test_promote.py -v`
   (then unset it) — PASS.
-- [ ] **Step 4: Commit** `Prove job exit codes and isolate the promote test's git config`.
+- [x] **Step 4: Commit** `Prove job exit codes and isolate the promote test's git config`.
 
 ### Task 1.4: Acceptance checks for chunk 1
 
@@ -158,17 +158,17 @@ pension entry on prod; after chunks 2–5 reach prod).
 - Create: `tests/acceptance/test_banksync_readiness.py`
 - Modify: `tests/acceptance/test_banksync_live.py` (`test_live_sync_ingests`)
 
-- [ ] **Step 1:** `test_live_sync_ingests` filters raw records on `fetched_at >= begun`,
+- [x] **Step 1:** `test_live_sync_ingests` filters raw records on `fetched_at >= begun`,
   where `begun` is taken before the run starts.
-- [ ] **Step 2:** `test_name_collisions_on_staging`: using the scenario's mock-transport
+- [x] **Step 2:** `test_name_collisions_on_staging`: using the scenario's mock-transport
   pattern (`tests/acceptance/scenario.py`), serve `/v1/banks` with three banks named
   `acceptance-<uuid> Bank`, the second and third with ids whose suffixed name is
   pre-created; assert three institutions and three connections exist, names distinct,
   then serve `{"data": []}` and assert all three stay `active` and the stage counts
   `empty_bank_list`.
   Clean up everything created, in a `finally`.
-- [ ] **Step 3:** run locally against the dev DB: `uv run pytest -c tests/acceptance/pytest.ini tests/acceptance/test_banksync_readiness.py -v` (skips without `API_URL` the way the other DB tests do; it must not fail).
-- [ ] **Step 4:** `make check` — PASS. **Commit** `Check discovery name collisions on staging`.
+- [x] **Step 3:** run locally against the dev DB: `uv run pytest -c tests/acceptance/pytest.ini tests/acceptance/test_banksync_readiness.py -v` (skips without `API_URL` the way the other DB tests do; it must not fail).
+- [x] **Step 4:** `make check` — PASS. **Commit** `Check discovery name collisions on staging`.
 
 ---
 

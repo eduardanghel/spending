@@ -311,3 +311,60 @@ def test_settings_defaults() -> None:
 
     assert settings.BANKSYNC_REQUESTS_PER_MINUTE == 8
     validate_ref(settings.BANKSYNC_SECRET_REF, settings.GCP_PROJECT)
+
+
+def test_error_code_and_reference_kept() -> None:
+    body = {"success": False, "error": {"code": "SCOPE_MISSING", "referenceId": "ref-9"}}
+    client, _, _ = make(lambda r: reply(403, body))
+    with pytest.raises(ConnectorError) as err:
+        client.get("/v1/banks")
+    assert "SCOPE_MISSING" in str(err.value)
+    assert "ref-9" in str(err.value)
+    assert err.value.provider_code == "SCOPE_MISSING"
+
+
+def test_top_level_error_code_is_shown() -> None:
+    client, _, _ = make(lambda r: reply(401, err_body(code="bad_key")))
+    with pytest.raises(ConnectorError) as err:
+        client.get("/v1/banks")
+    assert str(err.value) == "auth_failed <bad_key> (status 401, ref ref_123)"
+
+
+def test_unsafe_characters_are_dropped_from_error_code() -> None:
+    client, _, _ = make(lambda r: reply(403, err_body(code="a b<c>")))
+    with pytest.raises(ConnectorError) as err:
+        client.get("/v1/banks")
+    assert err.value.provider_code == "abc"
+
+
+def test_connector_error_pickles() -> None:
+    import pickle
+
+    original = ConnectorError("auth_failed", status=403, reference="r1", provider_code="X")
+    copy = pickle.loads(pickle.dumps(original))  # noqa: S301 - our own exception
+    assert (copy.code, copy.status, copy.reference, copy.provider_code) == (
+        "auth_failed",
+        403,
+        "r1",
+        "X",
+    )
+    assert str(copy) == str(original)
+
+
+def test_final_429_body_is_parsed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    from connections.connectors import banksync
+
+    calls = 0
+    real = banksync._parse
+
+    def counting(text: str) -> Any:
+        nonlocal calls
+        calls += 1
+        return real(text)
+
+    monkeypatch.setattr(banksync, "_parse", counting)
+    client, _, _ = make(lambda r: reply(429, err_body(code="slow"), {"Retry-After": "1"}))
+    with pytest.raises(ConnectorError) as err:
+        client.get("/v1/banks")
+    assert err.value.provider_code == "slow"
+    assert calls == 1

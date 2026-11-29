@@ -1,7 +1,11 @@
 """Run a management command (or pytest) as a Cloud Run job, then stop the proxy sidecar.
 
-Cloud Run jobs only finish when every container exits. The Cloud SQL Auth Proxy
-sidecar never does by itself, so this wrapper always asks it to quit.
+The Cloud SQL Auth Proxy sidecar never exits by itself, so after a successful run this
+wrapper asks it to quit. It does not do that after a failure. Cloud Run ends the task
+as soon as the first container exits, and takes the outcome from that container. If we
+told the sidecar to quit first, its exit(0) could win the race and turn a failed job
+into a succeeded one (seen on staging with failing acceptance runs). On failure the
+app exits straight away with its own code, and Cloud Run fails the task.
 """
 
 import logging
@@ -65,14 +69,15 @@ def _run(argv: list[str]) -> int:
 
 def main(argv: list[str]) -> int:
     use_proxy = os.environ.get("CLOUD_SQL_PROXY") == "1"
-    try:
-        if use_proxy and not wait_for_port(PROXY_HOST, PROXY_PORT, PROXY_WAIT_S):
-            logger.error("Cloud SQL proxy not reachable after %.0f s", PROXY_WAIT_S)
-            return 2
-        return _run(argv)
-    finally:
-        if use_proxy:
-            quit_sidecar(os.environ.get("CLOUD_SQL_PROXY_QUIT_URL", DEFAULT_QUIT_URL))
+    if use_proxy and not wait_for_port(PROXY_HOST, PROXY_PORT, PROXY_WAIT_S):
+        logger.error("Cloud SQL proxy not reachable after %.0f s", PROXY_WAIT_S)
+        return 2
+    code = _run(argv)
+    if use_proxy and code == 0:
+        # Only on success: see the module docstring. On failure we leave the
+        # sidecar running so that this container is the first to exit.
+        quit_sidecar(os.environ.get("CLOUD_SQL_PROXY_QUIT_URL", DEFAULT_QUIT_URL))
+    return code
 
 
 if __name__ == "__main__":

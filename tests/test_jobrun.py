@@ -1,7 +1,11 @@
+import os
 import socket
+import subprocess
+import sys
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -101,26 +105,27 @@ def test_unexpected_exception_returns_1(test_commands: None) -> None:
     assert jobrun.main(["jobrun_test_boom"]) == 1
 
 
-def test_sidecar_quit_called_on_success_and_failure(
+def test_sidecar_quit_only_after_success(
     quit_server: QuitServer, monkeypatch: pytest.MonkeyPatch, test_commands: None
 ) -> None:
+    # The first container to exit decides the task's outcome, so a failing job
+    # must exit before the sidecar does. Only a success asks the sidecar to quit.
     monkeypatch.setenv("CLOUD_SQL_PROXY", "1")
     assert jobrun.main(["check"]) == 0
     assert quit_server.posts == ["/quitquitquit"]
     assert jobrun.main(["jobrun_test_fail"]) == 3
-    assert len(quit_server.posts) == 2
     assert jobrun.main(["jobrun_test_boom"]) == 1
-    assert len(quit_server.posts) == 3
+    assert quit_server.posts == ["/quitquitquit"]
 
 
-def test_proxy_never_up_exits_2_and_still_quits(
+def test_proxy_never_up_exits_2_without_quitting(
     quit_server: QuitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("CLOUD_SQL_PROXY", "1")
     monkeypatch.setattr(jobrun, "PROXY_PORT", _free_port())
     monkeypatch.setattr(jobrun, "PROXY_WAIT_S", 0.3)
     assert jobrun.main(["check"]) == 2
-    assert len(quit_server.posts) == 1
+    assert quit_server.posts == []
 
 
 def test_no_proxy_mode_skips_wait_and_quit(
@@ -152,3 +157,42 @@ def test_jobrun_pytest_returns_failure_code(tmp_path: Any, monkeypatch: pytest.M
     (tmp_path / "test_inner_fail.py").write_text("def test_x():\n    assert False\n")
     args = ["-p", "no:cacheprovider", "--rootdir", str(tmp_path)]
     assert jobrun.main(["pytest", *args, str(tmp_path / "test_inner_fail.py")]) == 1
+
+
+def _run_jobrun_pytest(tmp_path: Any, body: str) -> int:
+    """Run `python -m spending.jobrun pytest <file>` the way the Cloud Run job does."""
+    test_file = tmp_path / "test_inner.py"
+    test_file.write_text(body)
+    env = {
+        k: v for k, v in os.environ.items() if k not in {"CLOUD_SQL_PROXY", "PYTEST_CURRENT_TEST"}
+    }
+    env["CLOUD_SQL_PROXY_QUIT_URL"] = f"http://127.0.0.1:{_free_port()}/quitquitquit"
+    result = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            "-m",
+            "spending.jobrun",
+            "pytest",
+            "-c",
+            os.devnull,
+            "-p",
+            "no:cacheprovider",
+            "--rootdir",
+            str(tmp_path),
+            str(test_file),
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    return result.returncode
+
+
+def test_pytest_failure_exits_non_zero(tmp_path: Any) -> None:
+    assert _run_jobrun_pytest(tmp_path, "def test_x():\n    assert False\n") != 0
+
+
+def test_pytest_success_exits_zero(tmp_path: Any) -> None:
+    assert _run_jobrun_pytest(tmp_path, "def test_x():\n    assert True\n") == 0

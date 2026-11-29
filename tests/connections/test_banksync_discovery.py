@@ -23,6 +23,7 @@ from connections.connectors.base import AccountInfo, ConnectorError
 from connections.domain.banksync import connection_status, parse_banks
 from connections.models import Connection, Institution, RawRecord
 from connections.secrets import SecretStore, get_secret_store
+from connections.services import banksync_discovery as discovery
 from connections.services.banksync_discovery import discover, prepare_run
 from ledger.pipeline import StageContext
 from ledger.stages import IngestStage
@@ -591,3 +592,77 @@ def test_a_failing_run_setup_is_counted_by_code() -> None:
     assert result.ok is False
     assert result.counts["setup_failed"] == 1
     assert result.counts["failed_internal_error"] == 1
+
+
+# --- taken names and empty lists -----------------------------------------------------------
+
+
+def test_taken_suffixed_name_gets_a_counter() -> None:
+    Institution.objects.create(name="Bank", connector_type="banksync", external_id="inst-0")
+    Institution.objects.create(
+        name="Bank (inst-1)", connector_type="banksync", external_id="inst-9"
+    )
+    Institution.objects.create(name="Bank (inst-2)", connector_type="file")
+
+    result = discover(
+        FakeBankSync([bank("b1", "Bank", "inst-1"), bank("b2", "Bank", "inst-2")]).client(),
+        secret_ref=REF,
+    )
+
+    assert result.institutions_created == 2
+    assert Connection.objects.get(external_id="b1").institution.name == "Bank (2)"
+    assert Connection.objects.get(external_id="b2").institution.name == "Bank (3)"
+
+
+def test_counter_name_respects_length_limit() -> None:
+    long_name = "L" * 100
+    Institution.objects.create(name=long_name, connector_type="file")
+    Institution.objects.create(name=long_name[:89] + " (ins_long)", connector_type="file")
+
+    discover(FakeBankSync([bank("bank_l", long_name, "ins_long")]).client(), secret_ref=REF)
+
+    created = Connection.objects.get().institution
+    assert len(created.name) == 100
+    assert created.name == "L" * 96 + " (2)"
+
+
+def test_every_name_taken_fails_only_that_bank(monkeypatch: pytest.MonkeyPatch) -> None:
+    Institution.objects.create(name="Taken", connector_type="file")
+    real = discovery._free_name
+
+    def exhausted(base: str, suffix: str) -> str:
+        if base == "Taken":
+            raise discovery.NameTaken(base)
+        return real(base, suffix)
+
+    monkeypatch.setattr(discovery, "_free_name", exhausted)
+    result = discover(
+        FakeBankSync([bank("b1", "Taken", "i1"), bank("b2", "Fine", "i2")]).client(),
+        secret_ref=REF,
+    )
+
+    assert result.name_taken == 1
+    assert not Connection.objects.filter(external_id="b1").exists()
+    assert Connection.objects.get(external_id="b2").institution.name == "Fine"
+    assert result.connection_ids == [Connection.objects.get(external_id="b2").id]
+
+
+def test_empty_bank_list_revokes_nothing(
+    keyed: SecretStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    one = banksync_connection("One", "b1", institution_id="i1")
+    two = banksync_connection("Two", "b2", institution_id="i2")
+
+    with caplog.at_level(logging.WARNING):
+        plan = prepare_run(
+            all_connections=True, build_client=lambda key: FakeBankSync([]).client(key)
+        )
+
+    assert plan.error is None
+    assert plan.counts["empty_bank_list"] == 1
+    assert plan.factory is not None
+    assert [plan.factory(c).__class__.__name__ for c in (one, two)] == ["BankSyncConnector"] * 2
+    for conn in (one, two):
+        conn.refresh_from_db()
+        assert conn.status == "active"
+    assert any("no banks" in r.getMessage() for r in caplog.records)

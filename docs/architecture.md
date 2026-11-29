@@ -172,7 +172,8 @@ refunds → subscriptions → trips → budgets and alerts) run through the gene
 - Every `sync` or `daily` run writes an `ops.JobRun` row with per-stage counts, so
   "when did this last succeed" is a query, not a log search.
 - Jobs run as `python -m spending.jobrun <command>`, which waits for the Cloud SQL proxy
-  sidecar, runs the command, then tells the sidecar to quit, so the job always finishes.
+  sidecar, runs the command, then tells the sidecar to quit if the command succeeded. On a
+  failure it doesn't, so the app is the first container to exit and Cloud Run fails the task.
 - The `daily` command runs its own list of tasks (FX fetch, subscription refresh,
   digests, consent and valuation reminders, the 24-hour health check). Balance snapshots
   are the `balances` sync stage, made from the balance reads ingest stores, and the
