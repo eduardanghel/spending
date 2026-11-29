@@ -123,11 +123,16 @@ def _scope(table: _Table, ctx: StageContext) -> QuerySet[Any]:
 
 
 def _convert_same(table: _Table, ctx: StageContext) -> int:
+    """Rows already in the reporting currency take their own amount. Returns the rows it
+    changed: a window brings converted rows back into scope, and those already right
+    aren't rewritten or counted."""
     reporting = settings.REPORTING_CURRENCY
     fields: dict[str, Any] = {"amount_reporting": F("amount"), "reporting_currency": reporting}
+    done = Q(amount_reporting=F("amount"), reporting_currency=reporting)
     if table.has_rate:
         fields |= {"fx_rate": None, "fx_source": _NONE}
-    return int(_scope(table, ctx).filter(currency=reporting).update(**fields))
+        done &= Q(fx_rate__isnull=True, fx_source=_NONE)
+    return int(_scope(table, ctx).filter(currency=reporting).exclude(done).update(**fields))
 
 
 def _convert_card(ctx: StageContext) -> int:
@@ -233,7 +238,8 @@ def _convert_foreign(
         )
         if rate is not None:
             _set(table, row, convert(Money(row.amount, row.currency), rate, reporting).minor, rate)
-            counts["converted_ecb"] += 1
+            if _state(table, row) != before:  # counted, like the others, only if it changed
+                counts["converted_ecb"] += 1
         elif row.reporting_currency == reporting:
             # Converted into the current setting before, and no rate to redo it now (only
             # a backfill gets here): keep what it has rather than lose it.
