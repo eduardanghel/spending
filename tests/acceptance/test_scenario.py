@@ -1,0 +1,61 @@
+"""The synthetic month on staging: normalise and balances against hand-computed results.
+
+The scenario brings its own throwaway banks and deletes them afterwards, so it never
+depends on what staging holds. Its values are synthetic, so failures may print them.
+"""
+
+import os
+from collections.abc import Iterator
+from dataclasses import dataclass
+
+import pytest
+from django.db.backends.base.base import BaseDatabaseWrapper
+
+from tests.acceptance.scenario import (
+    SCENARIO_DIR,
+    Scenario,
+    failed_stages,
+    load_expected,
+    pending_rule_problems,
+    round_1_problems,
+    scenario,
+    snapshot_mismatches,
+    state,
+    transaction_mismatches,
+)
+
+EXPECTED = load_expected(SCENARIO_DIR / "expected.json")
+
+
+@dataclass(frozen=True)
+class Month:
+    sc: Scenario
+    failed: list[str]
+    round_1: list[str]
+
+
+@pytest.fixture(scope="module")
+def month(db_connection: BaseDatabaseWrapper) -> Iterator[Month]:
+    """Both ingest rounds, run once for this module; the rows go when it ends."""
+    if os.environ.get("ENVIRONMENT") == "prod":
+        pytest.skip("the synthetic scenario writes rows, so it never runs on prod")
+    with scenario(SCENARIO_DIR / "scenario.json") as sc:
+        first = sc.run_round(1)
+        round_1 = round_1_problems(sc, EXPECTED)
+        second = sc.run_round(2)
+        yield Month(sc, failed_stages([*first, *second]), round_1)
+
+
+def test_scenario_normalises_as_expected(month: Month) -> None:
+    assert month.failed == []
+    assert month.round_1 == []
+    assert transaction_mismatches(month.sc, EXPECTED) == []
+    assert snapshot_mismatches(month.sc, EXPECTED) == []
+    # Rows 15 and 16: exactly one booked row 15, and no row 16.
+    assert pending_rule_problems(month.sc) == []
+
+
+def test_scenario_rerun_changes_nothing(month: Month) -> None:
+    before = state(month.sc)
+    assert failed_stages(month.sc.rerun_stages()) == []
+    assert state(month.sc) == before

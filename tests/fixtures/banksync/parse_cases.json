@@ -1,0 +1,619 @@
+[
+ {
+  "name": "debit_is_negative",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "expect": {
+   "amount": -1234
+  }
+ },
+ {
+  "name": "credit_is_positive",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "12.34",
+   "debitAmount": "0",
+   "creditAmount": "12.34",
+   "currency": "GBP",
+   "pending": false
+  },
+  "expect": {
+   "amount": 1234
+  }
+ },
+ {
+  "name": "amount_sign_alone_disagrees_is_accepted",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "0",
+   "creditAmount": "12.34",
+   "currency": "GBP",
+   "pending": false
+  },
+  "expect": {
+   "amount": 1234
+  }
+ },
+ {
+  "name": "amount_magnitude_disagrees",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.30",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "amount_mismatch"
+ },
+ {
+  "name": "negative_debit_disagrees_with_amount",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "currency": "GBP",
+   "pending": false,
+   "amount": "12.34",
+   "debitAmount": "-12.34",
+   "creditAmount": "0"
+  },
+  "reject": "amount_mismatch"
+ },
+ {
+  "name": "negative_credit_is_rejected",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "currency": "GBP",
+   "pending": false,
+   "amount": "-12.34",
+   "debitAmount": "0",
+   "creditAmount": "-12.34"
+  },
+  "reject": "amount_mismatch"
+ },
+ {
+  "name": "both_sides_set",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "1.00",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "ambiguous_direction"
+ },
+ {
+  "name": "both_zero",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "0",
+   "debitAmount": "0",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "expect": {
+   "amount": 0
+  }
+ },
+ {
+  "name": "both_zero_amount_nonzero",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "5",
+   "debitAmount": "0",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "amount_mismatch"
+ },
+ {
+  "name": "too_many_decimals",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-19.999",
+   "debitAmount": "19.999",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "bad_precision"
+ },
+ {
+  "name": "trailing_zeros_are_fine",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-19.990",
+   "debitAmount": "19.990",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "expect": {
+   "amount": -1999
+  }
+ },
+ {
+  "name": "jpy",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-1500",
+   "debitAmount": "1500",
+   "creditAmount": "0",
+   "currency": "JPY",
+   "pending": false
+  },
+  "expect": {
+   "amount": -1500,
+   "currency": "JPY"
+  }
+ },
+ {
+  "name": "jpy_fraction_rejected",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-1500.5",
+   "debitAmount": "1500.5",
+   "creditAmount": "0",
+   "currency": "JPY",
+   "pending": false
+  },
+  "reject": "bad_precision"
+ },
+ {
+  "name": "kwd",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-1.234",
+   "debitAmount": "1.234",
+   "creditAmount": "0",
+   "currency": "KWD",
+   "pending": false
+  },
+  "expect": {
+   "amount": -1234,
+   "currency": "KWD"
+  }
+ },
+ {
+  "name": "lowercase_currency",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "gbp",
+   "pending": false
+  },
+  "expect": {
+   "currency": "GBP"
+  }
+ },
+ {
+  "name": "not_an_iso_code_shape",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GB",
+   "pending": false
+  },
+  "reject": "bad_currency"
+ },
+ {
+  "name": "unknown_iso_code",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "ZZZ",
+   "pending": false
+  },
+  "reject": "bad_currency"
+ },
+ {
+  "name": "no_minor_unit_code",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "XAU",
+   "pending": false
+  },
+  "reject": "bad_currency"
+ },
+ {
+  "name": "four_decimal_currency",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-1.2345",
+   "debitAmount": "1.2345",
+   "creditAmount": "0",
+   "currency": "CLF",
+   "pending": false
+  },
+  "expect": {
+   "amount": -12345,
+   "currency": "CLF"
+  }
+ },
+ {
+  "name": "missing_currency",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "pending": false
+  },
+  "reject": "bad_row"
+ },
+ {
+  "name": "datetime_keeps_calendar_date",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01T23:30:00-05:00",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "expect": {
+   "booked_on": "2026-03-01"
+  }
+ },
+ {
+  "name": "bad_date",
+  "row": {
+   "id": "t1",
+   "date": "01/03/2026",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "bad_row"
+ },
+ {
+  "name": "missing_id",
+  "row": {
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "bad_row"
+ },
+ {
+  "name": "blank_id",
+  "row": {
+   "id": "  ",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "bad_row"
+ },
+ {
+  "name": "missing_debit",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "bad_row"
+ },
+ {
+  "name": "missing_credit",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "bad_row"
+ },
+ {
+  "name": "missing_amount",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "bad_row"
+ },
+ {
+  "name": "unparseable_amount",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "abc",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "bad_row"
+ },
+ {
+  "name": "non_finite_amount",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "NaN",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "bad_row"
+ },
+ {
+  "name": "infinite_debit",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "Infinity",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "bad_row"
+ },
+ {
+  "name": "pending_not_bool",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": "false"
+  },
+  "reject": "bad_row"
+ },
+ {
+  "name": "pending_true",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": true
+  },
+  "expect": {
+   "pending": true
+  }
+ },
+ {
+  "name": "pending_transaction_id",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false,
+   "pendingTransactionId": "p1"
+  },
+  "expect": {
+   "pending_of": "p1"
+  }
+ },
+ {
+  "name": "blank_pending_transaction_id",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false,
+   "pendingTransactionId": " "
+  },
+  "expect": {
+   "pending_of": null
+  }
+ },
+ {
+  "name": "merchant_name_preferred",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false,
+   "merchantName": " Example Shop "
+  },
+  "expect": {
+   "merchant_raw": "Example Shop",
+   "description": "EXAMPLE SHOP"
+  }
+ },
+ {
+  "name": "original_description_preferred",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false,
+   "originalDescription": " CARD PURCHASE EXAMPLE "
+  },
+  "expect": {
+   "description": "CARD PURCHASE EXAMPLE",
+   "merchant_raw": "EXAMPLE SHOP"
+  }
+ },
+ {
+  "name": "no_text_at_all",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "expect": {
+   "description": "",
+   "merchant_raw": ""
+  }
+ },
+ {
+  "name": "row_not_object",
+  "row": "oops",
+  "reject": "bad_row"
+ },
+ {
+  "name": "exponent_overflow",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "1E+999999",
+   "debitAmount": "1E+999999",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "bad_row"
+ },
+ {
+  "name": "thirty_digit_value_is_not_rounded",
+  "row": {
+   "id": "t1",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-1234567890123456789012345678.99",
+   "debitAmount": "1234567890123456789012345678.99",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "bad_row"
+ },
+ {
+  "name": "id_too_long",
+  "row": {
+   "id": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "reject": "bad_row"
+ },
+ {
+  "name": "id_at_column_limit",
+  "row": {
+   "id": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+   "date": "2026-03-01",
+   "description": "EXAMPLE SHOP",
+   "amount": "-12.34",
+   "debitAmount": "12.34",
+   "creditAmount": "0",
+   "currency": "GBP",
+   "pending": false
+  },
+  "expect": {
+   "external_id": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+  }
+ }
+]

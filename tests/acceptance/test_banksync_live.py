@@ -1,22 +1,12 @@
 """Live BankSync checks on staging. They assert shapes and counts, never merchants or amounts."""
 
-import contextlib
 import os
-from collections.abc import Iterator
-from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from django.core.management import CommandError, call_command
-from django.db.backends.base.base import BaseDatabaseWrapper
-from django.utils import timezone
 
-from tests.acceptance.conftest import require_env
+from tests.acceptance.conftest import NO_BANKS, SyncRun, require_env
 
-NO_BANKS = (
-    "no active BankSync connection with accounts: link one low-traffic account in the "
-    "staging BankSync workspace (issue M2-H1)"
-)
 PLAN_TIERS = {"standard", "professional", "business", "enterprise"}
 # Every scope BankSync documents (https://banksync.io/docs/api/api-keys). None of them
 # moves money: the write scopes manage the BankSync workspace, feeds and connections, and
@@ -93,45 +83,6 @@ def test_staging_key_scopes_are_known(django_settings: None) -> None:
         "Check https://banksync.io/docs/api/api-keys that none can move money, then add them"
     )
     assert data.get("planTier") in PLAN_TIERS, f"planTier is {data.get('planTier')!r}"
-
-
-@dataclass(frozen=True, slots=True)
-class SyncRun:
-    id: int
-    status: str
-    stages: Any
-
-    def ingest_counts(self) -> dict[str, Any]:
-        ingest = next((e for e in self.stages if e.get("name") == "ingest"), None)
-        assert ingest is not None, f"the acceptance sync (status {self.status}) had no ingest stage"
-        counts: dict[str, Any] = ingest["counts"]
-        return counts
-
-
-@pytest.fixture(scope="module")
-def acceptance_sync(db_connection: BaseDatabaseWrapper) -> Iterator[SyncRun]:
-    """Run the sync once for this module and hand over the JobRun it left, failed or not."""
-    from ops.models import JobRun
-
-    if os.environ.get("ENVIRONMENT") not in ("staging", "prod"):
-        pytest.skip("the live BankSync sync only runs on staging")
-    begun = timezone.now()
-    try:
-        # A failed sync is diagnosed from its JobRun by the tests below.
-        with contextlib.suppress(CommandError):
-            call_command("sync", "--trigger", "acceptance", "--lock-wait", "600")
-        run = (
-            JobRun.objects.filter(
-                name=JobRun.Name.SYNC, trigger=JobRun.Trigger.ACCEPTANCE, started_at__gte=begun
-            )
-            .order_by("-started_at")
-            .first()
-        )
-        if run is None:
-            pytest.fail("sync left no acceptance JobRun")
-        yield SyncRun(run.id, run.status, run.stages)
-    finally:
-        JobRun.objects.filter(trigger=JobRun.Trigger.ACCEPTANCE, started_at__gte=begun).delete()
 
 
 def test_live_sync_ingests(acceptance_sync: SyncRun) -> None:

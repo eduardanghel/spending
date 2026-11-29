@@ -653,11 +653,11 @@ def parse_window(envelope: Mapping[str, Any]) -> ParsedWindow: ...
   as strings (task 2.1) or `Decimal`; `Decimal(str(x))` either way, and a `float`
   raises `bad_row`. `index` counts across pages.
 
-- [ ] **Step 1: Write the failing tests** — table-driven from `parse_cases.json`, at least: debit row → negative; credit row → positive; `test_sign_disagreement_is_rejected` (`amount "-12.34"`, `debitAmount "0"`, `creditAmount "12.34"` is accepted as +1234 only if `abs` agrees; `amount "12.30"` with `debitAmount "12.34"` is `amount_mismatch`); both set → `ambiguous_direction`; both zero → amount 0; `"19.999"` GBP → `bad_precision`; JPY and KWD; `date` with a time part keeps the calendar date; missing `id` → `bad_row`; `pendingTransactionId` → `pending_of`; `merchantName` preferred over `description` for `merchant_raw`.
-- [ ] **Step 2: Run them to verify they fail**
-- [ ] **Step 3: Implement**
-- [ ] **Step 4: Run** `uv run pytest tests/test_money.py tests/connections/domain -v` — PASS.
-- [ ] **Step 5: Commit** — `Parse BankSync windows without trusting the amount's sign`
+- [x] **Step 1: Write the failing tests** — table-driven from `parse_cases.json`, at least: debit row → negative; credit row → positive; `test_sign_disagreement_is_rejected` (`amount "-12.34"`, `debitAmount "0"`, `creditAmount "12.34"` is accepted as +1234 only if `abs` agrees; `amount "12.30"` with `debitAmount "12.34"` is `amount_mismatch`); both set → `ambiguous_direction`; both zero → amount 0; `"19.999"` GBP → `bad_precision`; JPY and KWD; `date` with a time part keeps the calendar date; missing `id` → `bad_row`; `pendingTransactionId` → `pending_of`; `merchantName` preferred over `description` for `merchant_raw`.
+- [x] **Step 2: Run them to verify they fail**
+- [x] **Step 3: Implement**
+- [x] **Step 4: Run** `uv run pytest tests/test_money.py tests/connections/domain -v` — PASS.
+- [x] **Step 5: Commit** — `Parse BankSync windows without trusting the amount's sign`
 
 ### Task 3.2: Merchant and country from the provider's fields
 
@@ -682,13 +682,13 @@ descriptor; that is withdrawn.)
   and the function serves later connectors. Don't invent field names. No descriptor
   parsing, no fallback to the institution's country.
 
-- [ ] **Step 1: Write the failing tests** — merchant: whitespace collapse; a long value
+- [x] **Step 1: Write the failing tests** — merchant: whitespace collapse; a long value
   truncated; blank stays blank. Country: `"FR"`, `"FRA"`, `"250"` and `"France"` give
   `"FR"`; `"gb"` gives `"GB"`; `"Atlantis"`, `""` and `None` give `""`. A test asserts
   `ledger/domain/merchant.py` and `country.py` hold no list or set literal of
   place, merchant or country names.
-- [ ] **Step 2–4:** fail, implement, pass (`uv run pytest tests/ledger/domain -v`).
-- [ ] **Step 5: Commit** — `Take merchant and country from the provider's own fields`
+- [x] **Step 2–4:** fail, implement, pass (`uv run pytest tests/ledger/domain -v`).
+- [x] **Step 5: Commit** — `Take merchant and country from the provider's own fields`
 
 ### Task 3.3: The normalise stage
 
@@ -708,9 +708,9 @@ descriptor; that is withdrawn.)
   `record_connection_failure`; the stage's `ok` is then False.
 - Counts: `records`, `upserted`, `changed`, `pending_replaced`, `pending_swept`, `rejected_*`.
 
-- [ ] **Step 1: Write the failing tests** (DB): `test_upsert_is_idempotent` (normalise the same record twice, by resetting `normalised_at`: same rows, same ids); `test_changed_amount_clears_gbp_and_auto_pair` (and keeps a manual pair); `test_pending_replaced_by_posted_link`; `test_pending_without_link_is_swept`; `test_booked_rows_are_never_swept`; `test_rerun_with_since_in_fetch_order_ends_in_latest_state` (records A (pending) then B (posted): reprocessing both with `since` leaves only the posted row); `test_rejected_row_marks_connection_but_keeps_others`; `test_merchant_and_country_from_provider_fields` (no location field gives a blank country, never the institution's); `test_flow_kind_and_review_fields_untouched`.
-- [ ] **Step 2–4:** fail, implement, pass (`uv run pytest tests/ledger -v`).
-- [ ] **Step 5: Commit** — `Turn stored BankSync windows into transactions`
+- [x] **Step 1: Write the failing tests** (DB): `test_upsert_is_idempotent` (normalise the same record twice, by resetting `normalised_at`: same rows, same ids); `test_changed_amount_clears_the_conversion_and_auto_pair` (and keeps a manual pair); `test_pending_replaced_by_posted_link`; `test_pending_without_link_is_swept`; `test_booked_rows_are_never_swept`; `test_rerun_with_since_in_fetch_order_ends_in_latest_state` (records A (pending) then B (posted): reprocessing both with `since` leaves only the posted row); `test_rejected_row_marks_connection_but_keeps_others`; `test_merchant_and_country_from_provider_fields` (no location field gives a blank country, never the institution's); `test_flow_kind_and_review_fields_untouched`.
+- [x] **Step 2–4:** fail, implement, pass (`uv run pytest tests/ledger -v`).
+- [x] **Step 5: Commit** — `Turn stored BankSync windows into transactions`
 
 ### Task 3.4: The balances stage
 
@@ -720,7 +720,7 @@ descriptor; that is withdrawn.)
 - Test: `tests/connections/domain/test_banksync_parse.py`, `tests/ledger/test_balances.py`
 
 **Interfaces:**
-- `parse_balance(envelope: Mapping[str, Any], *, fetched_at: datetime) -> ParsedBalance | None`
+- `parse_balance(envelope: Mapping[str, Any], *, fetched_at: datetime, default_currency: str) -> ParsedBalance | None`
   with `ParsedBalance(account_external_id: str, as_of: date, amount: int, currency: str)`;
   `as_of` is the local date (`settings.TIME_ZONE`) of `balanceAsOf`, else `retrievedAt`,
   else `fetched_at`.
@@ -730,9 +730,9 @@ descriptor; that is withdrawn.)
   `amount_reporting = amount` and `reporting_currency`, other currencies leave both empty
   for the FX stage. Marks `normalised_at`.
 
-- [ ] **Step 1: Write the failing tests** — `test_card_balance_is_negative`, `test_newest_record_of_the_day_wins`, `test_unchanged_balance_still_gets_a_daily_snapshot` (with task 1.4's store rule), `test_eur_snapshot_waits_for_fx`.
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Snapshot balances from stored BankSync reads`
+- [x] **Step 1: Write the failing tests** — `test_card_balance_is_negative`, `test_newest_record_of_the_day_wins`, `test_unchanged_balance_still_gets_a_daily_snapshot` (with task 1.4's store rule), `test_eur_snapshot_waits_for_fx`.
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5: Commit** — `Snapshot balances from stored BankSync reads`
 
 ### Task 3.5: The synthetic scenario and chunk 3 acceptance tests
 
@@ -814,15 +814,15 @@ def scenario(path: Path) -> Iterator[Scenario]: ...
   hand-computed from the table; if the builder's arithmetic disagrees, the PR must say
   which row and why before changing a number.
 
-- [ ] **Step 1: Write `scenario.json`, `expected.json`, the harness, and `tests/test_scenario_harness.py`** (runs both rounds on the CI database and asserts chunk 3's expectations).
-- [ ] **Step 2: Write the acceptance tests**
+- [x] **Step 1: Write `scenario.json`, `expected.json`, the harness, and `tests/test_scenario_harness.py`** (runs both rounds on the CI database and asserts chunk 3's expectations).
+- [x] **Step 2: Write the acceptance tests**
   - `test_scenario_normalises_as_expected`: rounds 1 and 2, then every expected chunk-3 field per row; rows 15 and 16 leave exactly one booked NETFLIX row and no UBER row.
   - `test_scenario_rerun_changes_nothing`: snapshot all scenario rows, `rerun_stages()`, compare.
   - `test_live_rows_have_no_rejections` (`test_ledger_live.py`): after `sync`, the newest acceptance JobRun's normalise counts have no `rejected_*` key, and the live account has at least one `Transaction`.
   - `test_live_pending_rows_have_no_posted_twin`: no booked row's raw `pendingTransactionId` equals a still-pending row's `external_id` on the same account (join through the newest window record).
   - `test_live_accounts_have_recent_snapshots`: each active live BankSync account has a `BalanceSnapshot` dated today or yesterday (local date, `settings.TIME_ZONE`).
-- [ ] **Step 3: Run** `uv run pytest tests/test_scenario_harness.py -v` — PASS; `make check` — PASS.
-- [ ] **Step 4: Commit** — `Add the synthetic month scenario and check normalise on staging`
+- [x] **Step 3: Run** `uv run pytest tests/test_scenario_harness.py -v` — PASS; `make check` — PASS.
+- [x] **Step 4: Commit** — `Add the synthetic month scenario and check normalise on staging`
 
 ---
 

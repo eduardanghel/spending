@@ -13,7 +13,9 @@ from connections.connectors.registry import ConnectionFailure, ConnectorFactory,
 from connections.models import Connection
 from connections.services.ingest import ingest_connection
 from ledger.pipeline import StageContext, StageResult
+from ledger.services.balances import snapshot_balances
 from ledger.services.failures import record_connection_failure, record_connection_ok
+from ledger.services.normalise import normalise
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +132,24 @@ class IngestStage:
             code = INTERNAL_ERROR
             logger.exception("connection %s failed: %s", connection.id, code)
         return code
+
+
+class NormaliseStage:
+    """Turn stored transaction windows into ledger rows (spec S4.4)."""
+
+    name = "normalise"
+
+    def run(self, ctx: StageContext) -> StageResult:
+        return normalise(ctx, today=timezone.localdate())
+
+
+class BalancesStage:
+    """Turn stored balance reads into daily snapshots (spec S4.4)."""
+
+    name = "balances"
+
+    def run(self, ctx: StageContext) -> StageResult:
+        return snapshot_balances(ctx, today=timezone.localdate())
 
 
 class PlaceholderStage:
