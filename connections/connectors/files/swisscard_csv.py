@@ -14,12 +14,14 @@ from dataclasses import dataclass, field
 
 from connections.connectors.files.csv_support import Bad, parse_code, parse_date, parse_money
 from connections.domain.statements import (
+    Direction,
     Rejected,
     Statement,
     StatementAccount,
     StatementError,
     StatementRow,
     card_original,
+    signed_amount,
     statement_account_id,
 )
 
@@ -75,14 +77,14 @@ def _row(cells: list[str], account: _Account) -> StatementRow:
     currency = parse_code(cells[_CURRENCY])
     if account.currency and currency != account.currency:
         raise Bad("bad_currency")
-    direction = cells[_DIRECTION].strip().lower()
-    if direction not in ("debit", "credit"):
-        raise Bad("bad_row")
-    debit = direction == "debit"
+    try:
+        direction = Direction(cells[_DIRECTION].strip().lower())
+    except ValueError:
+        raise Bad("bad_row") from None
     printed = parse_money(cells[_AMOUNT], currency)
-    if (printed < 0) if debit else (printed > 0):
+    if (printed < 0) if direction is Direction.DEBIT else (printed > 0):
         raise Bad("amount_mismatch")
-    amount = -abs(printed) if debit else abs(printed)
+    amount = signed_amount(abs(printed), direction)
     original_amount = None
     original_currency = ""
     foreign = cells[_FOREIGN_CURRENCY].strip().upper()

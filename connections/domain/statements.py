@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from enum import StrEnum
 
 from spending.errors import SafeError
 from spending.money import minor_units
@@ -118,6 +119,36 @@ def card_original(
     if not currency or currency == row_currency or amount == 0 or magnitude == 0:
         return None, ""
     return (magnitude if amount > 0 else -magnitude), currency
+
+
+class Direction(StrEnum):
+    CREDIT = "credit"  # money in
+    DEBIT = "debit"  # money out
+
+
+# MT940 `:61:` and balance marks. A reversal undoes the opposite direction.
+_MT940_DIRECTIONS = {
+    "C": Direction.CREDIT,
+    "RD": Direction.CREDIT,
+    "D": Direction.DEBIT,
+    "RC": Direction.DEBIT,
+}
+
+
+def mt940_direction(status: object) -> Direction:
+    """The direction of an MT940 debit/credit mark. Raises `ValueError` for any other."""
+    direction = _MT940_DIRECTIONS.get(status) if isinstance(status, str) else None
+    if direction is None:
+        raise ValueError("not an MT940 debit/credit mark")
+    return direction
+
+
+def signed_amount(magnitude: int, direction: Direction) -> int:
+    """A magnitude in minor units, signed so money out is negative. Raises `ValueError`
+    for a negative magnitude, which would otherwise flip the direction."""
+    if magnitude < 0:
+        raise ValueError("a magnitude can't be negative")
+    return -magnitude if direction is Direction.DEBIT else magnitude
 
 
 def check_running_total(opening: int, rows: Sequence[int], closing: int) -> bool:

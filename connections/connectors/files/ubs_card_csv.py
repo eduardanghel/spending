@@ -16,12 +16,14 @@ from dataclasses import dataclass, field
 
 from connections.connectors.files.csv_support import Bad, parse_code, parse_date, parse_money
 from connections.domain.statements import (
+    Direction,
     Rejected,
     Statement,
     StatementAccount,
     StatementError,
     StatementRow,
     card_original,
+    signed_amount,
     statement_account_id,
 )
 
@@ -105,7 +107,7 @@ def _row(cells: list[str], account: _Account) -> StatementRow:
     magnitude = parse_money(debit or credit, currency)
     if magnitude < 0:
         raise Bad("bad_row")
-    amount = -magnitude if debit else magnitude
+    amount = signed_amount(magnitude, Direction.DEBIT if debit else Direction.CREDIT)
     original_amount, original_currency = None, ""
     foreign = cells[_ORIGINAL].strip().upper()
     if foreign and foreign != currency:

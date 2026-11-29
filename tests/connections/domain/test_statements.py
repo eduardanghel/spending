@@ -3,12 +3,15 @@ from datetime import date
 import pytest
 
 from connections.domain.statements import (
+    Direction,
     StatementError,
     StatementRow,
     card_original,
     check_running_total,
+    mt940_direction,
     occurrences,
     parse_amount,
+    signed_amount,
     statement_account_id,
 )
 from ledger.domain.dedupe import dedupe_hash
@@ -148,3 +151,34 @@ def test_card_original_follows_the_rows_sign_and_skips_zeros(
     amount: int, magnitude: int, currency: str, row_currency: str, expected: tuple[int | None, str]
 ) -> None:
     assert card_original(amount, magnitude, currency, row_currency) == expected
+
+
+def test_signed_amount_puts_money_out_below_zero() -> None:
+    assert signed_amount(4550, Direction.DEBIT) == -4550
+    assert signed_amount(4550, Direction.CREDIT) == 4550
+    assert signed_amount(0, Direction.DEBIT) == 0
+
+
+def test_signed_amount_refuses_a_signed_magnitude() -> None:
+    # A minus sign on a magnitude would flip a debit into a credit, so it is refused.
+    with pytest.raises(ValueError):
+        signed_amount(-4550, Direction.CREDIT)
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ("C", Direction.CREDIT),
+        ("D", Direction.DEBIT),
+        ("RD", Direction.CREDIT),  # a reversed debit puts money back
+        ("RC", Direction.DEBIT),  # a reversed credit takes it out again
+    ],
+)
+def test_mt940_direction(status: str, expected: Direction) -> None:
+    assert mt940_direction(status) is expected
+
+
+@pytest.mark.parametrize("status", ["", "c", "CR", "DR", "R", None, 1])
+def test_mt940_direction_refuses_anything_else(status: object) -> None:
+    with pytest.raises(ValueError):
+        mt940_direction(status)

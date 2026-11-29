@@ -24,6 +24,8 @@ from connections.domain.statements import (
     StatementError,
     StatementRow,
     check_running_total,
+    mt940_direction,
+    signed_amount,
     statement_account_id,
 )
 from spending.money import currency_code, minor_units
@@ -31,8 +33,6 @@ from spending.money import currency_code, minor_units
 FORMAT = "mt940"
 
 _BOM = b"\xef\xbb\xbf"
-_CREDIT = ("C", "RD")  # a reversed debit puts money back
-_DEBIT = ("D", "RC")  # a reversed credit takes it out again
 _NO_REFERENCE = "nonref"  # the SWIFT placeholder for "the bank gave none"
 _HINTS = {"NTRF": FlowHint.TRANSFER, "NCHG": FlowHint.FEE, "NINT": FlowHint.INTEREST}
 
@@ -70,12 +70,11 @@ def _plain(value: date) -> date:
 
 
 def _signed(magnitude: Decimal, status: object, currency: str) -> int:
-    amount = minor_units(abs(magnitude), currency)
-    if status in _CREDIT:
-        return amount
-    if status in _DEBIT:
-        return -amount
-    raise _Bad
+    # The package may sign the amount already, so the mark alone decides.
+    try:
+        return signed_amount(minor_units(abs(magnitude), currency), mt940_direction(status))
+    except ValueError:
+        raise _Bad from None
 
 
 class _Builder:
