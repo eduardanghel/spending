@@ -99,42 +99,79 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  terraform:
+  # Branch plans run code nobody has reviewed yet, and terraform executes code during a
+  # plan (data "external", provider and module sources). So the job that runs it gets no
+  # OIDC token, no prod credentials and no PR-write token. This job mints a short-lived
+  # token for the staging reader and hands it over as an artifact, because job outputs
+  # drop masked values. It never checks out the branch. terraform-token-cleanup deletes it.
+  terraform-token:
     needs: changes
     if: needs.changes.outputs.infra == 'true' && vars.GCP_STAGING_PROJECT != '' && github.ref != 'refs/heads/staging' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - uses: google-github-actions/auth@v3
+        id: auth
+        with:
+          workload_identity_provider: ${{ vars.GCP_STAGING_WIF }}
+          service_account: ${{ vars.GCP_STAGING_READER }}
+          token_format: access_token
+          access_token_lifetime: 1200s   # the plan job times out after 15 minutes
+          create_credentials_file: false
+      - name: Token file
+        env:
+          TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/gcp"
+          printf '%s' "$TOKEN" > "$RUNNER_TEMP/gcp/token"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: gcp-token-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gcp
+          retention-days: 1
+
+  # The branch's staging plan, with the reader token above and a read-only GITHUB_TOKEN.
+  # No plugin cache: any cache this job could restore is one an agent run could write.
+  terraform:
+    needs: [changes, terraform-token]
+    if: needs.terraform-token.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write
-      pull-requests: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { env: staging, key: STAGING }
-          - { env: prod, key: PROD }
     steps:
       - uses: actions/checkout@v7
       - uses: hashicorp/setup-terraform@v4
         with:
           terraform_wrapper: false
-      - uses: actions/cache@v5
-        with:
-          path: ~/.terraform.d/plugin-cache
-          key: tf-plugins-${{ hashFiles('infra/**/.terraform.lock.hcl') }}
       - run: mkdir -p ~/.terraform.d/plugin-cache && terraform fmt -check -recursive infra
-      - uses: google-github-actions/auth@v3
+      - uses: actions/download-artifact@v5
         with:
-          workload_identity_provider: ${{ vars[format('GCP_{0}_WIF', matrix.key)] }}
-          service_account: ${{ vars[format('GCP_{0}_READER', matrix.key)] }}
+          name: gcp-token-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gcp
+      # gcloud reads the token file, terraform (provider and gcs backend) the env var.
+      - name: GCP token
+        env:
+          PROJECT: ${{ vars.GCP_STAGING_PROJECT }}
+        run: |
+          f="$RUNNER_TEMP/gcp/token"
+          [ -s "$f" ] || { echo "::error::no GCP token"; exit 1; }
+          echo "::add-mask::$(cat "$f")"
+          {
+            echo "CLOUDSDK_AUTH_ACCESS_TOKEN_FILE=$f"
+            echo "CLOUDSDK_CORE_PROJECT=$PROJECT"
+            echo "GOOGLE_OAUTH_ACCESS_TOKEN=$(cat "$f")"
+          } >> "$GITHUB_ENV"
       - uses: google-github-actions/setup-gcloud@v3
-      - name: terraform plan (${{ matrix.env }})
+      - name: terraform plan (staging)
         id: plan
         working-directory: infra/app
         env:
-          BUCKET: ${{ vars[format('GCP_{0}_STATE_BUCKET', matrix.key)] }}
-          PROJECT: ${{ vars[format('GCP_{0}_PROJECT', matrix.key)] }}
+          BUCKET: ${{ vars.GCP_STAGING_STATE_BUCKET }}
+          PROJECT: ${{ vars.GCP_STAGING_PROJECT }}
         run: |
           # Plan against the live image so the diff shows only config changes.
           live=$(gcloud run services describe api --project "$PROJECT" --region europe-west2 \
@@ -143,32 +180,145 @@ jobs:
           set +e
           {
             terraform init -input=false -no-color -backend-config="bucket=$BUCKET" -backend-config="prefix=app" &&
-            terraform plan -input=false -lock=false -no-color -var-file="../envs/${{ matrix.env }}.tfvars" "${img_arg[@]}"
+            terraform plan -input=false -lock=false -no-color -var-file="../envs/staging.tfvars" "${img_arg[@]}"
           } > plan.txt 2>&1
           code=$?
           set -e
           cat plan.txt
-          { echo '```'; tail -c 60000 plan.txt; echo '```'; } > plan.md
+          # Raw text only. terraform-comment adds the fence, since this job can't be trusted to.
+          mkdir -p "$RUNNER_TEMP/plan"
+          tail -c 60000 plan.txt > "$RUNNER_TEMP/plan/plan.md"
           exit $code
-      - name: Comment plan on PR
+      - uses: actions/upload-artifact@v5
         if: always() && steps.plan.outcome != 'skipped'
+        with:
+          name: tf-plan-staging-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plan/plan.md
+          retention-days: 7
+
+  # Deletes the token artifact once the plan is done. It touches no plan output, so it's
+  # the only job here holding actions: write.
+  terraform-token-cleanup:
+    needs: [terraform-token, terraform]
+    if: always() && needs.terraform-token.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the GCP token artifact
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ github.ref_name }}
         run: |
-          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' -R "$GITHUB_REPOSITORY")
-          body="<!-- tf-plan-${{ matrix.env }} -->
-          ### terraform plan: ${{ matrix.env }} (${{ steps.plan.outcome }})
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+                        --jq '.artifacts[] | select(.name | startswith("gcp-token-")) | .id'); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done
+
+  # Posts the branch plan on its PR. It never checks out the branch. plan.md came from
+  # branch code, so it's untrusted: it's capped again, and goes in a code fence longer
+  # than any backtick run in it, so no line can close the fence early.
+  terraform-comment:
+    needs: [terraform-token, terraform]
+    if: always() && needs.terraform-token.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v5
+        id: download
+        if: needs.terraform.result == 'success' || needs.terraform.result == 'failure'
+        continue-on-error: true
+        with:
+          name: tf-plan-staging-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plan
+      - name: Comment plan on PR
+        if: steps.download.outcome == 'success'
+        env:
+          BRANCH: ${{ github.ref_name }}
+          OUTCOME: ${{ needs.terraform.result }}
+        run: |
+          raw="$RUNNER_TEMP/plan/plan.md"
+          [ -f "$raw" ] && [ ! -L "$raw" ] || exit 0
+          plan="$RUNNER_TEMP/plan-capped.md"
+          tail -c 60000 "$raw" > "$plan"
+          longest=$( (grep -o '`\+' "$plan" || true) | awk 'length($0) > m { m = length($0) } END { print m + 0 }')
+          n=$(( longest >= 3 ? longest + 1 : 3 ))
+          fence=$(printf '`%.0s' $(seq "$n"))
+          body="<!-- tf-plan-staging -->
+          ### terraform plan: staging ($OUTCOME)
           <details><summary>Show plan</summary>
 
-          $(cat infra/app/plan.md)
+          $fence
+          $(cat "$plan")
+          $fence
           </details>"
           echo "$body" >> "$GITHUB_STEP_SUMMARY"
+          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' -R "$GITHUB_REPOSITORY")
           [ -z "$pr" ] && exit 0
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" --paginate \
-            --jq '.[] | select(.body | startswith("<!-- tf-plan-${{ matrix.env }} -->")) | .id' | tail -1)
+            --jq '.[] | select((.body | startswith("<!-- tf-plan-staging -->")) and .user.login == "github-actions[bot]") | .id' | tail -1)
           if [ -n "$id" ]; then
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$body" >/dev/null
           else
             gh pr comment "$pr" -R "$GITHUB_REPOSITORY" --body "$body"
           fi
+
+  # Prod is planned only on staging pushes, which carry merged, reviewed code, so this job
+  # can authenticate directly. The plan goes to the step summary. There's no PR to comment on.
+  terraform-prod:
+    needs: changes
+    if: needs.changes.outputs.infra == 'true' && vars.GCP_PROD_PROJECT != '' && github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+      - run: mkdir -p ~/.terraform.d/plugin-cache && terraform fmt -check -recursive infra
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_PROD_WIF }}
+          service_account: ${{ vars.GCP_PROD_READER }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: terraform plan (prod)
+        working-directory: infra/app
+        env:
+          BUCKET: ${{ vars.GCP_PROD_STATE_BUCKET }}
+          PROJECT: ${{ vars.GCP_PROD_PROJECT }}
+        run: |
+          # Plan against the live image so the diff shows only config changes.
+          live=$(gcloud run services describe api --project "$PROJECT" --region europe-west2 \
+            --format 'value(spec.template.spec.containers[0].image)' 2>/dev/null || true)
+          img_arg=(); [ -n "$live" ] && img_arg=(-var "image=$live")
+          set +e
+          {
+            terraform init -input=false -no-color -backend-config="bucket=$BUCKET" -backend-config="prefix=app" &&
+            terraform plan -input=false -lock=false -no-color -var-file="../envs/prod.tfvars" "${img_arg[@]}"
+          } > plan.txt 2>&1
+          code=$?
+          set -e
+          cat plan.txt
+          longest=$( (grep -o '`\+' plan.txt || true) | awk 'length($0) > m { m = length($0) } END { print m + 0 }')
+          n=$(( longest >= 3 ? longest + 1 : 3 ))
+          fence=$(printf '`%.0s' $(seq "$n"))
+          outcome=success; [ "$code" -eq 0 ] || outcome=failure
+          {
+            echo "### terraform plan: prod ($outcome)"
+            echo "<details><summary>Show plan</summary>"
+            echo
+            echo "$fence"
+            tail -c 60000 plan.txt
+            echo
+            echo "$fence"
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
