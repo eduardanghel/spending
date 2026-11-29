@@ -751,8 +751,8 @@ the Apple sign-in settings, then clear the first inbox.
 **Interfaces:**
 - Produces: `GET /api/v1/review?cursor` gives `ReviewItem`s and `count`. `GET /api/v1/budgets?month` gives budget lines, including categories without a budget but with spend (`limit: null`).
 
-- [ ] **Step 1: Write failing tests**: `test_review_lists_items_and_count`, `test_budgets_roll_forward_visible`. Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Commit** "Serve the review inbox and budgets".
+- [x] **Step 1: Write failing tests**: `test_review_lists_items_and_count`, `test_budgets_roll_forward_visible`. Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Commit** "Serve the review inbox and budgets".
 
 ### Task 12.2: Net worth, debts, subscriptions and trips
 

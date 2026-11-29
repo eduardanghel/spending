@@ -246,6 +246,11 @@ def _parse_cursor(before: str) -> SortKey:
     return _key(date.fromisoformat(day), item_id)
 
 
+def validate_cursor(before: str) -> None:
+    """Raise `ValueError` if `before` is not a cursor `cursor()` could have made."""
+    _parse_cursor(before)
+
+
 def _new_charge_size(sub: Subscription) -> int:
     """The size of the charge that raised a subscription's price, else its typical amount."""
     if sub.price_rise_on is None:
@@ -309,6 +314,13 @@ def review_items(*, limit: int = 50, before: str | None = None) -> list[ReviewIt
         after = _parse_cursor(before)
         items = [i for i in items if _key(i.created, i.id) > after]
     return items[:limit]
+
+
+def review_page(*, limit: int, before: str | None) -> tuple[list[ReviewItem], str | None]:
+    """One page of `review_items`, and the cursor for the next page (None on the last)."""
+    items = review_items(limit=limit + 1, before=before)
+    page = items[:limit]
+    return page, cursor(page[-1]) if len(items) > limit else None
 
 
 def review_count() -> int:
@@ -420,6 +432,67 @@ def summary_report(month: date, *, today: date) -> SummaryReport:
         pending_excluded=s.totals.pending_excluded,
         uncategorised=s.uncategorised,
         review_count=review_count(),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetReportLine:
+    category: NamedCategory
+    limit: int | None
+    limit_currency: str | None
+    spent: int
+    spent_currency: str
+    percent: int | None
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetReport:
+    month: date
+    currency: str
+    lines: list[BudgetReportLine]
+    unconverted: int
+    pending_excluded: int
+
+
+def budget_report(month: date, *, today: date) -> BudgetReport:
+    """Budgeted categories (rolled forward), then top-level categories with spend and no budget."""
+    s = month_summary(month, today=today)
+    parents = dict(Category.objects.values_list("id", "parent_id"))
+    budgeted = {line.category_id for line in s.budgets}
+    unbudgeted = sorted(
+        (
+            (cid, spent)
+            for cid, spent in s.by_category.items()
+            if cid is not None and spent > 0 and parents.get(cid) is None and cid not in budgeted
+        ),
+        key=lambda kv: (-kv[1], kv[0]),
+    )
+    names = _names([*budgeted, *(cid for cid, _ in unbudgeted)])
+    lines = [
+        BudgetReportLine(
+            NamedCategory(line.category_id, names[line.category_id]),
+            line.limit,
+            line.currency,
+            line.spent,
+            s.currency,
+            line.percent,
+            line.status,
+        )
+        for line in s.budgets
+    ]
+    lines += [
+        BudgetReportLine(
+            NamedCategory(cid, names[cid]), None, None, spent, s.currency, None, "unbudgeted"
+        )
+        for cid, spent in unbudgeted
+    ]
+    return BudgetReport(
+        month=s.month,
+        currency=s.currency,
+        lines=lines,
+        unconverted=s.totals.unconverted,
+        pending_excluded=s.totals.pending_excluded,
     )
 
 

@@ -97,6 +97,26 @@ paths:
               schema:
                 $ref: '#/components/schemas/Refusal'
           description: ''
+  /api/v1/budgets:
+    get:
+      operationId: budgets
+      parameters:
+      - in: query
+        name: month
+        schema:
+          type: string
+        description: YYYY-MM. Defaults to the current month.
+      tags:
+      - budgets
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Budgets'
+          description: ''
   /api/v1/connections:
     get:
       operationId: connections
@@ -112,6 +132,31 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/ConnectionHealth'
+          description: ''
+  /api/v1/review:
+    get:
+      operationId: review
+      parameters:
+      - in: query
+        name: cursor
+        schema:
+          type: string
+        description: From `next` on the previous page.
+      - in: query
+        name: limit
+        schema:
+          type: integer
+        description: Items per page, 1 to 100. Default 50.
+      tags:
+      - review
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewPage'
           description: ''
   /api/v1/summary:
     get:
@@ -243,6 +288,42 @@ components:
       - percent
       - spent
       - status
+    BudgetLine:
+      type: object
+      properties:
+        category:
+          $ref: '#/components/schemas/CategoryRef'
+        limit:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        spent:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        percent:
+          type: integer
+          nullable: true
+        status:
+          $ref: '#/components/schemas/BudgetLineStatusEnum'
+      required:
+      - category
+      - limit
+      - percent
+      - spent
+      - status
+    BudgetLineStatusEnum:
+      enum:
+      - ok
+      - currency_mismatch
+      - unbudgeted
+      type: string
+      description: |-
+        * `ok` - ok
+        * `currency_mismatch` - currency_mismatch
+        * `unbudgeted` - unbudgeted
     BudgetStatusEnum:
       enum:
       - ok
@@ -251,6 +332,28 @@ components:
       description: |-
         * `ok` - ok
         * `currency_mismatch` - currency_mismatch
+    Budgets:
+      type: object
+      properties:
+        month:
+          type: string
+          readOnly: true
+        currency:
+          type: string
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/BudgetLine'
+        unconverted:
+          type: integer
+        pending_excluded:
+          type: integer
+      required:
+      - currency
+      - lines
+      - month
+      - pending_excluded
+      - unconverted
     CategoryRef:
       type: object
       properties:
@@ -397,6 +500,64 @@ components:
           type: string
       required:
       - detail
+    ReviewItem:
+      type: object
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+        created:
+          type: string
+          format: date
+        transaction_id:
+          type: integer
+          nullable: true
+        subscription_id:
+          type: integer
+          nullable: true
+        merchant:
+          type: string
+        amount:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        suggestion_id:
+          type: integer
+          nullable: true
+        confidence:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,1}(?:\.\d{0,3})?$
+          nullable: true
+      required:
+      - amount
+      - confidence
+      - created
+      - id
+      - kind
+      - merchant
+      - subscription_id
+      - suggestion_id
+      - transaction_id
+    ReviewPage:
+      type: object
+      properties:
+        count:
+          type: integer
+        next:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReviewItem'
+      required:
+      - count
+      - next
+      - results
     Summary:
       type: object
       properties:

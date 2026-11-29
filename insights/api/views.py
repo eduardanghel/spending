@@ -5,13 +5,21 @@ import re
 
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
-from rest_framework.exceptions import ParseError
+from rest_framework.exceptions import ParseError, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.utils.urls import replace_query_param
 from rest_framework.views import APIView
 
 from insights import selectors
-from insights.api.serializers import SummarySerializer, WidgetSerializer
+from insights.api.serializers import (
+    BudgetsSerializer,
+    ReviewItemSerializer,
+    ReviewPageSerializer,
+    SummarySerializer,
+    WidgetSerializer,
+)
+from spending.api import KeysetPagination
 
 _MONTH = re.compile(r"(\d{4})-(\d{2})")
 
@@ -43,3 +51,48 @@ class WidgetView(APIView):
     @extend_schema(responses=WidgetSerializer, operation_id="widget")
     def get(self, request: Request) -> Response:
         return Response(WidgetSerializer(selectors.widget(timezone.localdate())).data)
+
+
+class BudgetsView(APIView):
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("month", str, description="YYYY-MM. Defaults to the current month.")
+        ],
+        responses=BudgetsSerializer,
+        operation_id="budgets",
+    )
+    def get(self, request: Request) -> Response:
+        today = timezone.localdate()
+        raw = request.query_params.get("month")
+        month = parse_month(raw) if raw is not None else today.replace(day=1)
+        return Response(BudgetsSerializer(selectors.budget_report(month, today=today)).data)
+
+
+class ReviewView(APIView):
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("limit", int, description="Items per page, 1 to 100. Default 50."),
+            OpenApiParameter("cursor", str, description="From `next` on the previous page."),
+        ],
+        responses=ReviewPageSerializer,
+        operation_id="review",
+    )
+    def get(self, request: Request) -> Response:
+        limit = KeysetPagination().get_limit(request)
+        before = request.query_params.get("cursor")
+        if before is not None:
+            try:
+                selectors.validate_cursor(before)
+            except ValueError:
+                raise ValidationError({"cursor": "Invalid cursor."}) from None
+        page, next_cursor = selectors.review_page(limit=limit, before=before)
+        next_url = None
+        if next_cursor is not None:
+            next_url = replace_query_param(request.build_absolute_uri(), "cursor", next_cursor)
+        return Response(
+            {
+                "count": selectors.review_count(),
+                "next": next_url,
+                "results": ReviewItemSerializer(page, many=True).data,
+            }
+        )
