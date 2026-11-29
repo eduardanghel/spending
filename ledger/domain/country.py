@@ -21,3 +21,16 @@ def country_code(value: str | None) -> str:
     except LookupError:
         return ""
     return str(country.alpha_2)
+
+
+def country_name(code: str) -> str:
+    """The short English name for an alpha-2 code ("Taiwan", not the official long form).
+
+    "" for a blank code. A code ISO 3166 doesn't know stands in for its own name.
+    """
+    if not code:
+        return ""
+    found = pycountry.countries.get(alpha_2=code)
+    if found is None:
+        return code
+    return str(getattr(found, "common_name", None) or found.name)

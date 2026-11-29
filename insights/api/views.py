@@ -18,10 +18,12 @@ from insights.api.serializers import (
     NetWorthSerializer,
     ReviewItemSerializer,
     ReviewPageSerializer,
+    SpendingSerializer,
     SubscriptionSerializer,
     SummarySerializer,
     WidgetSerializer,
 )
+from ledger import selectors as ledger_selectors
 from spending.api import KeysetPagination
 
 _MONTH = re.compile(r"(\d{4})-(\d{2})")
@@ -127,3 +129,28 @@ class SubscriptionsView(APIView):
     @extend_schema(responses=SubscriptionSerializer(many=True), operation_id="subscriptions")
     def get(self, request: Request) -> Response:
         return Response(SubscriptionSerializer(selectors.subscriptions_list(), many=True).data)
+
+
+class SpendingView(APIView):
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("month", str, description="YYYY-MM. Defaults to the current month."),
+            OpenApiParameter(
+                "by",
+                str,
+                enum=list(ledger_selectors.BREAKDOWNS),
+                description="What to group spend by. Defaults to merchant.",
+            ),
+        ],
+        responses=SpendingSerializer,
+        operation_id="spending",
+    )
+    def get(self, request: Request) -> Response:
+        today = timezone.localdate()
+        raw = request.query_params.get("month")
+        month = parse_month(raw) if raw is not None else today.replace(day=1)
+        by = request.query_params.get("by", "merchant")
+        if by not in ledger_selectors.BREAKDOWNS:
+            raise ParseError(f"by must be one of: {', '.join(ledger_selectors.BREAKDOWNS)}.")
+        report = ledger_selectors.spend_breakdown(month, by=by, today=today)
+        return Response(SpendingSerializer(report).data)

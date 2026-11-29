@@ -10,4 +10,5 @@ urlpatterns: list[URLPattern] = [
     path("debts", views.DebtsView.as_view()),
     path("subscriptions", views.SubscriptionsView.as_view()),
     path("widget", views.WidgetView.as_view()),
+    path("spending", views.SpendingView.as_view()),
 ]

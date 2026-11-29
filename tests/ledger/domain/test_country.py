@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from ledger.domain.country import country_code
+from ledger.domain.country import country_code, country_name
 
 DOMAIN = Path(__file__).parents[3] / "ledger" / "domain"
 
@@ -52,3 +52,11 @@ def test_no_hardcoded_lists_of_names(module: str) -> None:
             and id(node) not in docstrings
         ):
             assert len(node.value.split()) < 12, f"{module}:{node.lineno} holds a word list"
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [("JP", "Japan"), ("TW", "Taiwan"), ("GB", "United Kingdom"), ("ZZ", "ZZ"), ("", "")],
+)
+def test_country_name_is_the_short_english_name(code: str, expected: str) -> None:
+    assert country_name(code) == expected

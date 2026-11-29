@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-import pycountry
+from ledger.domain.country import country_name
 
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
@@ -35,11 +35,7 @@ def country_counts(countries: Iterable[str]) -> tuple[str, ...]:
 
 def trip_name(country: str, start: date) -> str:
     """For example "Japan, Sep 2026". An unknown code stands in for its own name."""
-    found = pycountry.countries.get(alpha_2=country)
-    name = country
-    if found is not None:
-        name = str(getattr(found, "common_name", None) or found.name)
-    return f"{name}, {MONTHS[start.month - 1]} {start.year}"
+    return f"{country_name(country)}, {MONTHS[start.month - 1]} {start.year}"
 
 
 def detect_trips(

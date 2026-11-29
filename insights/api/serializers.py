@@ -1,4 +1,5 @@
-"""Wire shapes for the summary and widget. Money is always `{amount, currency}`."""
+"""Wire shapes for the summary, widget and spending breakdown. Money is always
+`{amount, currency}`."""
 
 from typing import Any
 
@@ -6,6 +7,7 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from insights.selectors import BudgetReport, DebtLine, SummaryReport
+from ledger.selectors import SpendBreakdown
 from spending.api import MoneyField, MoneyMapField
 
 
@@ -174,3 +176,24 @@ class SubscriptionSerializer(serializers.Serializer[Any]):
         "currency",
         help_text="Approximate: typical amount x 30 / interval_days, rounded down (30-day month).",
     )
+
+
+class SpendGroupSerializer(serializers.Serializer[Any]):
+    key = serializers.CharField(
+        allow_blank=True, help_text='Folded merchant or ISO country code; "" when not known.'
+    )
+    name = serializers.CharField(allow_blank=True, help_text="How to show the group.")
+    spend = MoneyField("spend", "currency")
+    count = serializers.IntegerField(help_text="Rows that added to this group's spend.")
+
+
+class SpendingSerializer(serializers.Serializer[Any]):
+    month = serializers.SerializerMethodField()
+    by = serializers.ChoiceField(choices=["merchant", "country"])
+    currency = serializers.CharField()
+    total = MoneyField("total", "currency")
+    unconverted = serializers.IntegerField()
+    groups = SpendGroupSerializer(many=True)
+
+    def get_month(self, obj: SpendBreakdown) -> str:
+        return obj.month.strftime("%Y-%m")
