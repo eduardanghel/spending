@@ -1,0 +1,141 @@
+{
+  "milestone": "M4 Insights",
+  "issues": [
+    {
+      "key": "M4-1",
+      "title": "Categorise rows with Eddie's rules",
+      "body": "**Goal.** Every booked spend, fee, refund, income and interest row gets its category from Eddie's rules in a new `categorise` sync stage, and rules can also set a row's flow kind (for example, marking a destination as saving). Manual choices are never overwritten. This is the base the model, the inbox and refunds build on.\n\n**Plan:** [docs/plans/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m4-insights.md), chunk 1, tasks 1.1–1.4. **Spec:** [docs/specs/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m4-insights.md) (§4.2; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit and DB tests on the merge commit)\n\n- [ ] CI: manual rules beat learned ones, then higher priority, then lower id. Category and flow kind can come from different rules.\n- [ ] CI: a `manual` category is never changed by the stage. A deleted rule's rows go back to unset.\n- [ ] CI: a `saving_investing` rule on an unpaired outflow sets that kind and clears `transfer_unmatched`. A paired transfer leg ignores it.\n- [ ] CI: an invalid regex never matches and never stops the stage (`rule_invalid` count).\n- [ ] AT: synthetic rows matching a new rule get its category after `categorise`, and a second run writes nothing (`test_insights_rules.py`).\n- [ ] CI: `make check` passes and `makemigrations --check` is clean.\n",
+      "depends_on": [],
+      "human": false,
+      "existing": 29
+    },
+    {
+      "key": "M4-2",
+      "title": "Categorise the rest with Gemini on Vertex AI",
+      "body": "**Goal.** Rows the rules leave are sent in batches to Gemini 3.1 Flash-Lite (Eddie's choice on #7) on Vertex AI's `eu` endpoint, with only merchant, amount, currency, country and MCC. Answers at confidence ≥ 0.8 are applied, and lower ones wait in the review inbox with a suggestion. A Vertex outage never stops the sync. The model ID was probed during planning: it 404s in europe-west2 and answers on `eu` (research §1). This replaces the Claude draft.\n\n**Plan:** [docs/plans/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m4-insights.md), chunk 2, tasks 2.1–2.4. **Spec:** [docs/specs/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m4-insights.md) (§4.3, Rulings 2 and 8; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit and DB tests on the merge commit)\n\n- [ ] CI: the request body built from a row carrying every ledger field contains only the five allowed values per item (plus category labels and opaque refs): no account, IBAN, description, id or date.\n- [ ] CI: confidence 0.800 is applied and 0.799 goes to review with a suggestion. A malformed or adversarial reply (thinking part, duplicate ref, unknown id, confidence as a string or out of range) is handled as the spec says.\n- [ ] CI: a Vertex 500 or timeout leaves rows unset with `category_attempts` +1, the stage stays `ok`, and the third failure sends them to review. With `CATEGORISER_MODEL` blank, unmatched rows go straight to review.\n- [ ] AT: two synthetic merchants are categorised by the real model on staging. Each row ends with a `model` category or a review suggestion, and `model_failed == 0` (`test_insights_categoriser.py`).\n- [ ] V: the `sync` job's env has `CATEGORISER_MODEL=gemini-3.1-flash-lite` and `CATEGORISER_LOCATION=eu` (`gcloud run jobs describe sync`), and `jobs-runtime` holds `roles/aiplatform.user` (`gcloud projects get-iam-policy`).\n- [ ] CI: `make check` passes and `makemigrations --check` is clean.\n",
+      "depends_on": [
+        "M4-1"
+      ],
+      "human": false,
+      "existing": 30
+    },
+    {
+      "key": "M4-3",
+      "title": "Build the review inbox and learn rules from it",
+      "body": "**Goal.** One inbox for everything waiting on Eddie: low-confidence categories, ambiguous and unmatched transfers, and new or repriced subscriptions. Resolving an item changes the ledger, and confirming a category creates or strengthens a learned rule (switching only after two confirmations in a row). It's served in the admin now and through the API in M4-12 and M4-13. Also adds the admin action to flip a category branch's `is_spend` (M2 follow-up).\n\n**Plan:** [docs/plans/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m4-insights.md), chunk 3, tasks 3.1–3.4. **Spec:** [docs/specs/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m4-insights.md) (§4.4, Ruling 6; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit and DB tests on the merge commit)\n\n- [ ] CI: confirming a category creates a learned exact-merchant rule. The same category again raises `confirmations`. A different category switches the rule only on its second confirmation in a row. Manual rules are never edited.\n- [ ] CI: `apply_to_similar` recategorises every non-manual row of that merchant and no manual one.\n- [ ] CI: `pair_with` makes a manual pair and clears both legs' reasons. `set_kind` locks the kind. Resolving a resolved item raises `ReviewStale`.\n- [ ] CI: the admin review page escapes merchant text and shows a plain message for a stale item.\n- [ ] AT: a synthetic low-confidence row, an unmatched transfer and a new subscription all appear in `review_items`. Resolving each removes it and has its effect (`test_insights_review.py`).\n- [ ] AT: `/admin/insights/review/` is behind IAP (`test_admin.py`).\n- [ ] CI: `make check` passes and `makemigrations --check` is clean.\n",
+      "depends_on": [
+        "M4-2",
+        "M4-5"
+      ],
+      "human": false
+    },
+    {
+      "key": "M4-4",
+      "title": "Net refunds against the purchase they reverse",
+      "body": "**Goal.** A credit is linked to its original purchase when the merchant matches exactly (case and spaces folded), on the same account and currency, for no more than the room left on the purchase, within 120 days. The refund takes the purchase's category, so the category nets to the post-refund amount, and a card refund that arrived as an unmatched repayment becomes a refund. Subscription detection, which the draft of this issue also held, is now M4-5.\n\n**Plan:** [docs/plans/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m4-insights.md), chunk 4, tasks 4.1–4.3. **Spec:** [docs/specs/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m4-insights.md) (§4.5, Ruling 9; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit and DB tests on the merge commit)\n\n- [ ] CI: partial refunds fill a purchase in order, a refund larger than any purchase stays unlinked, the newest fitting purchase wins, ties go to the higher id, day 120 links and 121 doesn't, and another account or currency never links.\n- [ ] CI: a linked row stays `refund` after the flow-kind stage re-runs. A stale auto link is removed and its category cleared. Manual links and manual categories are never touched.\n- [ ] CI: a −50.00 purchase and a +20.00 refund leave 30.00 of spend in the purchase's category.\n- [ ] AT: a synthetic card purchase and a later same-merchant credit are linked, the credit becomes `refund` with the purchase's category, and a re-run keeps exactly one link (`test_insights_refunds.py`).\n- [ ] CI: `make check` passes and `makemigrations --check` is clean.\n",
+      "depends_on": [
+        "M4-1"
+      ],
+      "human": false,
+      "existing": 31
+    },
+    {
+      "key": "M4-5",
+      "title": "Detect subscriptions and flag price rises",
+      "body": "**Goal.** Find recurring series (the same merchant and currency, an interval within ±3 days of 7, 30, 91 or 365 days, amounts within 10%, at least 3 charges or 2 for annual) in the sync and daily job. Flag new series and price rises over 5% for the inbox, and mark a series ended after two missed charges. Split out of #31.\n\n**Plan:** [docs/plans/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m4-insights.md), chunk 5, tasks 5.1–5.3. **Spec:** [docs/specs/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m4-insights.md) (§4.6, Ruling 10; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit and DB tests on the merge commit)\n\n- [ ] CI: for each interval, ±3 days fits and ±4 doesn't. 10% fits and 10.1% breaks the series. Two monthly charges aren't a series, and two annual ones are.\n- [ ] CI: a rise of exactly 5% isn't flagged and 5.1% is. A dismissed series is never flagged or revived. An ended series revives as `new`.\n- [ ] CI: a re-run writes nothing. Transfers and repayments never form a series.\n- [ ] AT: four synthetic monthly charges create one `new` subscription with `interval_days=30` and the right typical amount. A fifth charge 8% dearer sets `price_rise_pending` (`test_insights_subscriptions.py`).\n- [ ] CI: `make check` passes and `makemigrations --check` is clean.\n",
+      "depends_on": [],
+      "human": false
+    },
+    {
+      "key": "M4-6",
+      "title": "Tag trips from foreign spend",
+      "body": "**Goal.** Two consecutive days of spend outside Eddie's home country open a trip, and two home-only days close it. The home country is a dated `Residence` row (the UK today, entered by Eddie, never seeded), so a move changes it from then on. Trips are named \"<Country>, <Mon YYYY>\", and renames and hand-tagged rows survive re-runs. Only rows whose provider sends a country can open a trip, which today means the card files (spec risk K2).\n\n**Plan:** [docs/plans/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m4-insights.md), chunk 6, tasks 6.1–6.3. **Spec:** [docs/specs/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m4-insights.md) (§4.7, Ruling 11; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit and DB tests on the merge commit)\n\n- [ ] CI: one foreign day isn't a trip and two are. Days with no country neither break nor close a trip. A mixed day counts as foreign. A trip still running has no end.\n- [ ] CI: a move between residences judges each day against its own home. With no residence, the stage does nothing.\n- [ ] CI: a renamed trip keeps its name, locked rows keep their trip, and an undetected auto trip is removed unless edited.\n- [ ] AT: synthetic rows in a foreign country on 3 consecutive days, then 2 home days, create one trip named by `trip_name` holding exactly those rows. A re-run changes nothing (`test_insights_trips.py`).\n- [ ] CI: `make check` passes and `makemigrations --check` is clean.\n",
+      "depends_on": [],
+      "human": false,
+      "existing": 32
+    },
+    {
+      "key": "M4-7",
+      "title": "Track budgets and queue alerts",
+      "body": "**Goal.** Month-to-date spend per category with the same rules as the spend total, budgets that roll forward from the last month that set them, and alerts queued as `Notification` rows: 80% and 100% once per category per month, any transaction at or over the large-transaction threshold (a setting, 250.00 in the reporting currency today), the Sunday weekly digest and the month-end recap. Push delivery (APNs) needs Eddie's Apple key and is M5's job (#39). Consent reminders are in #41.\n\n**Plan:** [docs/plans/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m4-insights.md), chunk 7, tasks 7.1–7.4. **Spec:** [docs/specs/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m4-insights.md) (§4.8, Rulings 15 and 16; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit and DB tests on the merge commit)\n\n- [ ] CI: per-category spend (top level plus uncategorised) always equals the spend total, checked over 200 random row sets. A refund nets its category.\n- [ ] CI: budget percents round down (79.9% shows 79). A month with no budgets inherits the newest earlier month's.\n- [ ] CI: a 12-month backfill queues no large-transaction alert. A new large row queues exactly one, and re-runs add none.\n- [ ] CI: the weekly digest is keyed by the local ISO week on Sunday only, and the month-end recap on the 1st covers the month just ended.\n- [ ] AT: a synthetic category with a 100.00 budget crosses 80% then 100%: exactly one notification each, and re-runs add none (`test_insights_budgets.py`).\n- [ ] CI: `make check` passes and `makemigrations --check` is clean.\n",
+      "depends_on": [
+        "M4-1"
+      ],
+      "human": false,
+      "existing": 36
+    },
+    {
+      "key": "M4-8",
+      "title": "Compute net worth over time",
+      "body": "**Goal.** A daily net-worth series in the reporting currency: each account's latest balance snapshot carried forward (M3 follow-up), with cards and loans already negative, and a breakdown by account type and by country that sums to the total. It's computed from snapshots, not stored again. Budgets from this draft are now M4-7, and the debt view is M4-9.\n\n**Plan:** [docs/plans/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m4-insights.md), chunk 8, tasks 8.1–8.2. **Spec:** [docs/specs/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m4-insights.md) (§4.9, Rulings 12 and 13; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit and DB tests on the merge commit)\n\n- [ ] CI: balances carry forward between snapshots but never before an account's first. An inactive account stops after its last snapshot. An unconverted snapshot is counted, never treated as 0.\n- [ ] CI: both breakdowns sum to the total, checked over random data.\n- [ ] AT: synthetic current, card and pension accounts with snapshots on different days give the expected total for each of the last 6 days, carried days included (`test_insights_networth.py`).\n- [ ] CI: `make check` passes and `makemigrations --check` is clean.\n",
+      "depends_on": [],
+      "human": false,
+      "existing": 33
+    },
+    {
+      "key": "M4-9",
+      "title": "Show debt payoff dates and warn before promos end",
+      "body": "**Goal.** For each card and loan: what's owed, the current repayment rate (the average monthly fall in its balance over the last 3 complete months, or the minimum payment), and a projected payoff month that switches from the promo rate to the APR when the promo ends. A `promo_ending` notification is queued 60 days before a promo ends.\n\n**Plan:** [docs/plans/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m4-insights.md), chunk 9, tasks 9.1–9.3. **Spec:** [docs/specs/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m4-insights.md) (§4.10, Ruling 14; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit and DB tests on the merge commit)\n\n- [ ] CI: 1,000.00 at 0% and 100.00 a month pays off in 10 months. A promo-then-APR case matches its hand-worked figures. A payment at or below the interest never pays off. The cap is 600 months.\n- [ ] CI: the warning is set 60 days before the promo end and not 61. `DebtTerms` in another currency than its account is refused.\n- [ ] AT: a synthetic card with falling month-end balances and a promo ending in 30 days gets a payoff month, a 300.00 monthly rate and exactly one `promo_ending` notification after two runs (`test_insights_debts.py`).\n- [ ] CI: `make check` passes and `makemigrations --check` is clean.\n",
+      "depends_on": [
+        "M4-5",
+        "M4-8"
+      ],
+      "human": false
+    },
+    {
+      "key": "M4-10",
+      "title": "Sign in with Apple and issue API tokens",
+      "body": "**Goal.** A new `identity` app verifies a Sign in with Apple identity token (signature against Apple's keys, issuer, audience, expiry, nonce, and an allowlist of Apple user ids) and issues a 15-minute access token and a 30-day rotating refresh token. Reusing a refresh token revokes its whole family. `/api/v1` is mounted only on the public `api` service, and every route but sign-in and refresh needs a token. This moves from M5 to M4 (spec amendment). The audience and allowlist settings stay empty until Eddie has an app (M4-H1, #8).\n\n**Plan:** [docs/plans/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m4-insights.md), chunk 10, tasks 10.1–10.4. **Spec:** [docs/specs/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m4-insights.md) (§4.11, Rulings 1, 17 and 18; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit and DB tests on the merge commit)\n\n- [ ] CI: identity tokens with a bad signature, issuer, audience, expiry or nonce, an HS256 token, or a user id that isn't allowlisted all get 401 with the same generic body. A good one gets tokens.\n- [ ] CI: access tokens expire after 15 minutes and aren't signed with the raw `SECRET_KEY`. Refresh rotates, reuse revokes the family, and logout revokes.\n- [ ] CI: no log line contains a token or an Apple user id. import-linter keeps `identity` independent of the other apps.\n- [ ] AT: a forged Apple token gets 401 on staging. A token minted for a throwaway user reaches `/api/v1/auth/me`, and reusing its refresh token revokes it (`test_api_auth.py`).\n- [ ] AT: the `admin` service doesn't serve `/api/v1/`.\n- [ ] CI: `make check` passes and `makemigrations --check` is clean.\n",
+      "depends_on": [],
+      "human": false,
+      "existing": 34
+    },
+    {
+      "key": "M4-11",
+      "title": "Serve the month summary and transactions over the API",
+      "body": "**Goal.** The first `/api/v1` reads: summary, transactions (keyset cursor, filters, search), widget and connection health, with one money field so every amount is minor units plus currency, and a committed OpenAPI schema that a test keeps current. The server computes every total. If drf-spectacular doesn't run on Django 6.1, the chunk stops and asks (spec risk K4). The remaining endpoints are M4-12 and M4-13.\n\n**Plan:** [docs/plans/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m4-insights.md), chunk 11, tasks 11.1–11.4. **Spec:** [docs/specs/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m4-insights.md) (§4.12, Ruling 21; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit and DB tests on the merge commit)\n\n- [ ] CI: every `/api/v1` route except sign-in, refresh and logout gets 401 without a token. No response anywhere contains a JSON float. `openapi.yaml` matches the generated schema.\n- [ ] CI: cursor pages are stable when many rows share a date. Filters combine. Search is case-insensitive over merchant and description. FX rates are strings.\n- [ ] CI: `/connections` shows an error code, never free text.\n- [ ] AT: `/api/v1/summary` on staging equals `month_summary` computed in the test. A synthetic account's 3 rows come back newest first across two pages. No token gets 401 (`test_api_reads.py`).\n- [ ] CI: `make check` passes and `makemigrations --check` is clean.\n",
+      "depends_on": [
+        "M4-7",
+        "M4-10"
+      ],
+      "human": false,
+      "existing": 35
+    },
+    {
+      "key": "M4-12",
+      "title": "Serve the inbox, budgets, wealth, subscriptions and trips over the API",
+      "body": "**Goal.** The rest of the API reads the app's tabs need: the review inbox with its count, budgets for a month, the net-worth series with its breakdown, debts, subscriptions and trips with their spend totals.\n\n**Plan:** [docs/plans/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m4-insights.md), chunk 12, tasks 12.1–12.3. **Spec:** [docs/specs/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m4-insights.md) (§4.12; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit and DB tests on the merge commit)\n\n- [ ] CI: net worth accepts `1m`, `3m`, `1y` and `all`, thins to weekly beyond a year, and refuses other values with 400.\n- [ ] CI: a subscription's monthly equivalent is an integer in minor units. A trip's spend equals `totals()` over its rows.\n- [ ] CI: the new routes pass the auth and no-float checks, and `openapi.yaml` is regenerated.\n- [ ] AT: each of `/review`, `/budgets`, `/net-worth`, `/debts`, `/subscriptions` and `/trips` returns what the matching selector computes for synthetic data in the same test (`test_api_insights.py`).\n- [ ] CI: `make check` passes and `makemigrations --check` is clean.\n",
+      "depends_on": [
+        "M4-3",
+        "M4-6",
+        "M4-9",
+        "M4-11"
+      ],
+      "human": false
+    },
+    {
+      "key": "M4-13",
+      "title": "Let the app edit, register devices and start a sync",
+      "body": "**Goal.** The API's writes: recategorise (optionally applying to similar rows), tag a trip, mark transfer or not, resolve inbox items, set budgets, rename trips, dismiss subscriptions, enter manual valuations, register an APNs device token, and `POST /sync`. That starts the `sync` job at most hourly, at most 4 times a day on demand and 8 `sync` runs a day in all. Each accepted call is recorded in a new `ops.SyncRequest` row before the job starts, so a quick second call is refused even before the job has written its `JobRun`. `api-runtime` may start the `sync` job and nothing else.\n\n**Plan:** [docs/plans/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m4-insights.md), chunk 13, tasks 13.1–13.4. **Spec:** [docs/specs/m4-insights.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m4-insights.md) (§4.12, Ruling 19; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit and DB tests on the merge commit)\n\n- [ ] CI: each edit goes through the review services: a recategorisation teaches a rule, a trip tag locks the row, a stale item gets 409.\n- [ ] CI: `PUT /budgets` upserts and deletes limits, a renamed trip survives the trips stage, a valuation on a non-manual account gets 400, and registering a device twice keeps one row.\n- [ ] CI: `POST /sync` returns 202 when quiet, 429 with `Retry-After` within an hour of a sync or a request, after 4 on-demand requests today or after 8 runs today, and 502 with a code on a Run API error. A second call made before the first execution writes its `JobRun` gets 429, and a failed request doesn't count. Terraform grants `api-runtime` `roles/run.invoker` on the `sync` job only.\n- [ ] AT: on staging, a PATCHed category creates its learned rule, a PUT budget shows in GET, and a device registers. `POST /sync` returns 202 or 429, and an immediate second call gets 429 (`test_api_edits.py`).\n- [ ] V: `gcloud run jobs get-iam-policy sync` lists `api-runtime` as invoker, and no other job does.\n- [ ] CI: `make check` passes and `makemigrations --check` is clean.\n",
+      "depends_on": [
+        "M4-12"
+      ],
+      "human": false
+    },
+    {
+      "key": "M4-H1",
+      "title": "[Human] After the M4 prod release: set up insights on prod",
+      "body": "**What this unblocks.** Trips, budgets, the debt view and the API need a few facts only Eddie knows. Nothing here blocks building M4. Do it after M4 is released to prod.\n\nSteps, all in the prod admin (`/admin/`) unless stated:\n\n1. **Residence:** add one row, country `GB`, `since` = the date you moved to the UK (any date before your 12 months of history works). Trips stay empty until this exists.\n2. **Budgets:** under Insights → Budgets, add this month's limit for each top-level category you want to track, in GBP minor units (£400 is `40000`). Later months inherit them.\n3. **Debt terms:** for each card and loan account, add Debt terms: APR, promo APR and promo end date if any, and the minimum payment, in the account's currency.\n4. **Large-transaction threshold:** if £250 isn't right, tell the agent on this issue and it changes `large_transaction_minor` in `infra/envs/prod.tfvars`.\n5. **First inbox pass:** open Insights → Review inbox and confirm or correct the first page. Each confirmation teaches a rule.\n6. **Apple sign-in:** nothing yet. When the app exists (#8, M5), the M5 plan asks you for the bundle id and your Apple user id.\n\nComment \"done\" (and any threshold change) and close.\n\nThis also answers the spec's open questions on the large-transaction threshold, per-category budgets, and APR and promo dates.\n",
+      "depends_on": [
+        "M4-13"
+      ],
+      "human": true
+    }
+  ],
+  "retire": [
+    {
+      "issue": 7,
+      "reason": "Eddie answered on #7: use Gemini 3.1 Flash-Lite (`gemini-3.1-flash-lite`). The planning run confirmed it answers on Vertex AI's `eu` endpoint in staging (it 404s in europe-west2). Gemini needs no Model Garden terms, and the Vertex API is already enabled by Terraform, so nothing is left for Eddie. M4-2 wires the model ID and location as Terraform variables and grants the runtime access."
+    }
+  ]
+}
