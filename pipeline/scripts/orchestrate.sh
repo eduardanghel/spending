@@ -43,7 +43,9 @@
 #   7. issues awaiting verification whose merge is in the last good deploy, while no deploy
 #      is in flight (unless the verifier said "not yet")
 #   8. builds, then plans (just in time, once the previous milestone is finished), in the
-#      order bug, eddie, milestone, number
+#      order bug, eddie, milestone, number, then follow-up triage on the Follow-ups tracker:
+#      when it has unticked items, no follow-up issue is ready, and no triage, plan run or
+#      plan PR is in flight
 # An item is skipped when it has a run in flight, when it's parked (held, needs-human, hold,
 # blocked-by-pipeline, or a dependency still open), or, for ordinary issues, while a priority
 # issue holds the pipeline or a deploy fix waits for verification. A review, fix, verify or
@@ -1209,6 +1211,60 @@ start_verify() {  # $1 = issue, $2 = whether its verifier said "not yet"
   if [ -n "${started[$1]:-}" ]; then outcome=started; fi
 }
 
+# Start-list item 8, last: triage the Follow-ups tracker into at most 5 issues. It waits
+# while follow-up issues are still ready or being built, so issues don't pile up faster than
+# they're built, and while a plan is in flight, so a planner and triage don't both act on
+# the same notes. Like other ordinary work, it waits for a priority issue or a deploy fix.
+start_triage() {  # $1 = the tracker issue
+  local tracker m follow_ups parked
+  outcome=skipped
+  if has_run "$1" || [ "$(snap '[.runs[] | select(.mode == "triage")] | length')" != 0 ]; then
+    log "#$1: a triage run is in flight"; return
+  fi
+  tracker=$(snap --argjson n "$1" '.issues[] | select(.number == $n)')
+  if [ "$(jq '[.labels[].name] | (index("needs-human") or index("hold") or index("held") or index("blocked-by-pipeline"))' <<<"$tracker")" = true ]; then
+    log "#$1: the Follow-ups tracker is parked; not triaging"; return
+  fi
+  # The newest triage-later marker (apply-triage.py writes it after each triage) lists the
+  # items left for later. Triage again only for an unticked item that isn't one of them, or
+  # a day after that triage, when they're offered again. Otherwise a triage that left
+  # everything for later would be started again by its own hand-back, forever.
+  if [ "$(jq --argjson now "$(date +%s)" '
+      (.body // "" | split("\n") | map(sub("\r$"; ""))
+        | [.[] | select(test("^[ \t]*[-*+][ \t]+\\[[ xX]\\][ \t]+"))]
+        | to_entries | map(select(.value | test("^[ \t]*[-*+][ \t]+\\[ \\]")) | .key + 1)) as $open
+      | ([.body // "" | scan("<!-- triage-later: ([0-9,]*) at: ([0-9]+) -->")] | last) as $m
+      | if $m == null then true
+        else ($m[0] | split(",") | map(select(. != "") | tonumber)) as $later
+          | ($open - $later | length > 0) or ($now - ($m[1] | tonumber) >= 86400)
+        end' <<<"$tracker")" != true ]; then
+    log "#$1: every unticked item was left for later by the last triage; it's offered again a day after it"; return
+  fi
+  # Parked follow-ups (waiting on Eddie or a pipeline bug) don't hold triage up.
+  follow_ups=$(issues_with follow-up | jq -c '[.[] | select([.labels[].name] | (index("ready") or index("in-progress")))
+    | {number, parked: ([.labels[].name] | (index("needs-human") or index("hold") or index("blocked-by-pipeline")))}]')
+  parked=$(jq -r '[.[] | select(.parked) | "#\(.number)"] | join(", ")' <<<"$follow_ups")
+  if [ -n "$parked" ]; then log "#$1: parked follow-up issues ($parked) don't hold up triage"; fi
+  if [ "$(jq '[.[] | select(.parked | not)] | length' <<<"$follow_ups")" != 0 ]; then
+    log "#$1: follow-up issues are still waiting to be built; triage waits for them"; return
+  fi
+  for m in ${started[@]+"${started[@]}"}; do
+    if [ "$m" = plan ]; then log "#$1: a plan started this pass; triage waits for it"; return; fi
+  done
+  if [ "$(snap '[.runs[] | select(.mode == "plan")] | length')" != 0 ] ||
+     [ "$(issues_with kind:plan in-progress | jq length)" != 0 ] ||
+     [ "$(snap '[.prs[] | select([.labels[].name] | index("kind:plan"))] | length')" != 0 ]; then
+    log "#$1: a plan is in flight; triage waits for it"; return
+  fi
+  if [ -n "$holding" ] || [ "$deploy_fix_waiting" = true ]; then
+    log "#$1: triage waits for the priority issue or the deploy fix"; return
+  fi
+  if ! room ordinary; then log "#$1 waits for a free run"; return; fi
+  log "#$1: triaging the Follow-ups tracker"
+  dispatch_capped triage "$1" issue
+  if [ -n "${started[$1]:-}" ]; then outcome=started; fi
+}
+
 # The start list, in order, one "kind tier number [extra]" line per item.
 build_start_list() {
   local pr info
@@ -1231,6 +1287,11 @@ build_start_list() {
       | .[] | "verify ordinary \(.number) \([.labels[].name | select(startswith("wait-"))] | length > 0)"'
   fi
   sed -n 's/^ordinary /issue ordinary /p' <<<"$ready_issues"
+  # The tracker is the open issue titled exactly "Follow-ups" with the label tracker.
+  # Its checklist pattern is apply-triage.py's.
+  snap '[.issues[] | select(.title == "Follow-ups" and ([.labels[].name] | index("tracker")))
+         | select(.body // "" | split("\n") | any(test("^[ \\t]*[-*+][ \\t]+\\[ \\][ \\t]+")))]
+         | sort_by(.number) | .[:1][] | "triage ordinary \(.number)"'
 }
 # Written from a top-level call, not $( ), so set -e holds and a failing read stops the pass.
 start_list=$(mktemp)
@@ -1244,6 +1305,7 @@ while read -r kind tier n extra <&3; do
     pr) start_pr "$n" "$tier" ;;
     human) start_human "$n" ;;
     verify) start_verify "$n" "$extra" ;;
+    triage) start_triage "$n" ;;
   esac
   if [ "$outcome" = started ]; then n_started=$((n_started + 1)); fi
 done 3< "$start_list"

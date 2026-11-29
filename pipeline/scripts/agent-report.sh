@@ -8,6 +8,7 @@
 # HAS_CORRECTION_SECTION, CORRECTION_NONE, CORRECTION_ERROR ("true" or empty).
 set -euo pipefail
 R="$GITHUB_REPOSITORY"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 # agent.yml hands control back to the orchestrator after this, however it ends.
 json="${RESULT:-}"
 if [ -z "$json" ] && [ -n "${RESULT_FILE:-}" ] && [ -f "$RESULT_FILE" ]; then json=$(cat "$RESULT_FILE"); fi
@@ -90,7 +91,7 @@ limit_reset() {  # prints the reset epoch if this run died on a usage limit, els
 # This run doesn't count as an attempt: take back the label its dispatch added.
 give_back_try() {
   local last labels prefix
-  if [ "$MODE" = plan ] || [ "$MODE" = build ] || [ "$MODE" = verify ] || [ "$MODE" = human ]; then
+  if [ "$MODE" = plan ] || [ "$MODE" = build ] || [ "$MODE" = verify ] || [ "$MODE" = human ] || [ "$MODE" = triage ]; then
     last=$(gh issue view "$NUMBER" -R "$R" --json labels --jq '[.labels[].name | select(startswith("attempt-") or startswith("try-"))] | sort | last // empty') || last=""
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress ${last:+--remove-label "$last"} >/dev/null || true
     if [ "$MODE" = human ]; then   # his reply is still unread
@@ -258,11 +259,11 @@ $summary" >/dev/null
 
 $summary" >/dev/null ;;
 
-  plan:needs_approval|build:needs_approval|fix:needs_approval|rebase:needs_approval)
+  plan:needs_approval|build:needs_approval|fix:needs_approval|rebase:needs_approval|triage:needs_approval)
     [ "$MODE" = fix ] || [ "$MODE" = rebase ] || gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
     ask_owner "$NUMBER" "Needs your approval" "$question" ;;
 
-  plan:blocked|build:blocked|fix:blocked|rebase:blocked)
+  plan:blocked|build:blocked|fix:blocked|rebase:blocked|triage:blocked)
     [ "$MODE" = fix ] || [ "$MODE" = rebase ] || gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
     ask_owner "$NUMBER" "Blocked on something only you can do" "$question" ;;
 
@@ -403,6 +404,16 @@ $summary
 
 It will be verified again after $(date -u -d "@$after" '+%H:%M UTC on %a %d %b').
 <!-- verify-after: $after -->" >/dev/null ;;
+
+  triage:done)
+    # apply-triage.py checks the result against the items the brief gave (TRIAGE_ITEMS,
+    # from brief's outputs, passed through as it is: empty means none, and only unset means
+    # the tracker as it is now), creates the issues, ticks the tracker and comments the
+    # table. A rejected result is commented on the tracker and counts as a try.
+    result=$(mktemp)
+    printf '%s' "$json" > "$result"
+    python3 -I "$HERE/apply-triage.py" "$result" "$NUMBER" "$RUN_URL"
+    clear_tries issue ;;
 
   human:done)
     clear_tries issue

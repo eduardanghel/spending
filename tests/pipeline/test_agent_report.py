@@ -20,6 +20,16 @@ NEW_HEAD = "b" * 40
 FAKE_GH = r"""#!/usr/bin/env bash
 EMPTY_LABELS='{"labels":[]}'
 { printf '%s\x1f' "$@"; printf '\x1e'; } >> "$FAKE_LOG"
+# FAKE_BODY_FILE holds an issue body that "issue view" serves and "issue edit --body-file" writes.
+if [ -n "${FAKE_BODY_FILE:-}" ]; then
+  case "$*" in
+    "issue view"*"--json body"*) jq -n --rawfile b "$FAKE_BODY_FILE" '{body: $b}'; exit 0 ;;
+    "issue edit"*"--body-file"*)
+      prev=""
+      for a in "$@"; do [ "$prev" = --body-file ] && cp "$a" "$FAKE_BODY_FILE"; prev="$a"; done
+      exit 0 ;;
+  esac
+fi
 case "$*" in
   "api repos/"*"/branches/"*"--silent"*) ;;
   "api repos/"*"/branches/"*) echo "${FAKE_HEAD:-}" ;;
@@ -566,3 +576,89 @@ def test_review_verdict_from_a_successful_step_sets_the_status(tmp_path: Path) -
     )
     assert result.returncode == 0, result.stderr
     assert any("context=agent-review" in c for c in _status_calls(calls))
+
+
+# --- triage ------------------------------------------------------------------------------
+
+TRACKER_BODY = "Intro\n\n- [ ] One (from #1)\n- [ ] Two (from #2)\n"
+
+
+def _tracker_file(tmp_path: Path) -> str:
+    path = tmp_path / "tracker.md"
+    path.write_text(TRACKER_BODY)
+    return str(path)
+
+
+def _triage(n: int, decision: str) -> dict[str, object]:
+    return {"item": n, "decision": decision, "where": "", "reason": "not worth it"}
+
+
+def test_triage_done_applies_the_result_to_the_tracker(tmp_path: Path) -> None:
+    result_file = tmp_path / "result.json"
+    result_file.write_text(
+        json.dumps(
+            {
+                "status": "done",
+                "summary": "s",
+                "triage": [_triage(1, "dropped"), _triage(2, "later")],
+            }
+        )
+    )
+    result, calls = _run(
+        tmp_path,
+        MODE="triage",
+        NUMBER="88",
+        BRANCH="staging",
+        RESULT_FILE=str(result_file),
+        TRIAGE_ITEMS="1 2",
+        FAKE_BODY_FILE=_tracker_file(tmp_path),
+    )
+    assert result.returncode == 0, result.stderr
+    assert any(c[:3] == ["issue", "edit", "88"] and "--body-file" in c for c in calls)
+    assert "- [x] One (from #1)\n- [ ] Two" in (tmp_path / "tracker.md").read_text()
+    assert any(c[:3] == ["issue", "comment", "88"] for c in calls)
+
+
+def test_triage_result_missing_an_item_fails_the_run(tmp_path: Path) -> None:
+    result_file = tmp_path / "result.json"
+    result_file.write_text(
+        json.dumps({"status": "done", "summary": "s", "triage": [_triage(1, "dropped")]})
+    )
+    result, calls = _run(
+        tmp_path,
+        MODE="triage",
+        NUMBER="88",
+        BRANCH="staging",
+        RESULT_FILE=str(result_file),
+        TRIAGE_ITEMS="1 2",
+        FAKE_BODY_FILE=_tracker_file(tmp_path),
+    )
+    assert result.returncode == 1
+    assert not any(c[:3] == ["issue", "edit", "88"] and "--body-file" in c for c in calls)
+    assert any(c[:3] == ["issue", "comment", "88"] for c in calls)
+
+
+def test_triage_needs_approval_asks_eddie_on_the_tracker(tmp_path: Path) -> None:
+    verdict = json.dumps({"status": "needs_approval", "summary": "s", "question": "Pay for it?"})
+    result, calls = _run(tmp_path, MODE="triage", NUMBER="88", BRANCH="staging", RESULT=verdict)
+    assert result.returncode == 0, result.stderr
+    assert ["issue", "edit", "88", "-R", "o/r", "--add-label", "needs-human"] in calls
+    assert any(c[:3] == ["issue", "comment", "88"] and "Pay for it?" in _body(c) for c in calls)
+
+
+def test_triage_stopped_by_the_usage_limit_treats_the_tracker_as_an_issue(
+    tmp_path: Path,
+) -> None:
+    execution = tmp_path / "execution.json"
+    execution.write_text(json.dumps([{"result": "Claude usage limit reached|4000000000"}]))
+    result, calls = _run(
+        tmp_path,
+        MODE="triage",
+        NUMBER="88",
+        BRANCH="staging",
+        EXECUTION_FILE=str(execution),
+        OUTCOME="failure",
+    )
+    assert result.returncode == 0, result.stderr
+    assert not any(c[:2] == ["pr", "view"] for c in calls)
+    assert any(c[:3] == ["issue", "edit", "88"] for c in calls)

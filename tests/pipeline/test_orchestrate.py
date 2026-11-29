@@ -1979,3 +1979,192 @@ def test_fresh_item_says_how_long_to_wait(tmp_path: Path) -> None:
     result, _ = _run(tmp_path / "b", state, FRESH_WAIT_FILE=str(wait))
     assert result.returncode == 11, result.stderr
     assert wait.read_text() == ""
+
+
+# --- start-list item 8: follow-up triage ---------------------------------------------------
+
+TRACKER_BODY = (
+    "Non-blocking follow-ups.\n\n- [x] Done already (from #1)\n- [ ] Cache FX (from #2)\n"
+)
+TRIAGE = "gh workflow run agent.yml -R o/r --ref staging -f mode=triage -f number=88"
+
+
+def _tracker(body: str = TRACKER_BODY, *labels: str, title: str = "Follow-ups") -> dict[str, Any]:
+    return {**_issue(88, "tracker", *labels, title=title), "body": body, "milestone": None}
+
+
+def test_triage_starts_when_the_tracker_has_unticked_items(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _state([_tracker()]))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE in _acts(result)
+    assert "gh issue edit 88 -R o/r --add-label try-1" in _acts(result)
+
+
+def test_no_triage_when_every_item_is_ticked(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _state([_tracker("- [x] Done (from #1)\n")]))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+
+
+def test_triage_finds_the_tracker_by_title_and_label(tmp_path: Path) -> None:
+    old = _tracker(title="Follow-ups: M2 Enable Banking + ledger")
+    unlabelled = {**_issue(88, title="Follow-ups"), "body": TRACKER_BODY}
+    for issues in ([old], [unlabelled]):
+        result, _ = _run(tmp_path / str(len(issues[0]["labels"])), _state(issues))
+        assert result.returncode == 0, result.stderr
+        assert not any("mode=triage" in a for a in _acts(result))
+
+
+def test_no_triage_while_a_follow_up_issue_is_ready_or_building(tmp_path: Path) -> None:
+    for i, labels in enumerate((("ready",), ("ready", "in-progress"))):
+        issue = {**_issue(50, "follow-up", "kind:chunk", *labels), "milestone": None}
+        result, _ = _run(tmp_path / str(i), _state([_tracker(), issue]))
+        assert result.returncode == 0, result.stderr
+        assert TRIAGE not in _acts(result)
+        assert "follow-up issues are still waiting to be built" in result.stdout
+
+
+def test_triage_starts_while_a_follow_up_issue_is_verified(tmp_path: Path) -> None:
+    issue = {**_issue(50, "follow-up", "kind:chunk", "verifying"), "milestone": None}
+    result, _ = _run(tmp_path, _state([_tracker(), issue]))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE in _acts(result)
+
+
+def test_no_triage_while_a_triage_run_is_in_flight(tmp_path: Path) -> None:
+    state = _state([_tracker()])
+    _in_flight(state, ("triage", 88))
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+
+
+def test_no_triage_while_a_plan_run_is_in_flight(tmp_path: Path) -> None:
+    state = _state([_tracker(), _issue(30, "kind:plan", "in-progress")])
+    _in_flight(state, ("plan", 30))
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+    assert "a plan is in flight; triage waits" in result.stdout
+
+
+def test_no_triage_while_a_plan_pr_is_open(tmp_path: Path) -> None:
+    state = _state(
+        [_tracker(), _issue(30, "kind:plan")], prs=[_pr(31, 30, "agent-pr", "kind:plan")]
+    )
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+
+
+def test_no_triage_in_the_pass_that_starts_a_plan(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _state([_tracker(), _issue(30, "ready", "kind:plan")]))
+    assert result.returncode == 0, result.stderr
+    assert any("mode=plan -f number=30" in a for a in _acts(result))
+    assert TRIAGE not in _acts(result)
+    assert "a plan started this pass" in result.stdout
+
+
+def test_triage_comes_after_builds(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _state([_tracker(), _issue(1, "ready", "kind:chunk")]))
+    assert result.returncode == 0, result.stderr
+    runs = _builds(result)
+    assert runs[-1] == TRIAGE
+    assert any("mode=build -f number=1" in r for r in runs[:-1])
+
+
+def test_no_triage_while_a_priority_issue_holds_the_pipeline(tmp_path: Path) -> None:
+    state = _state([_tracker()])
+    result, _ = _run(tmp_path, state, FAKE_HOLDING="4")
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+
+
+def test_no_triage_on_a_parked_tracker(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _state([_tracker(TRACKER_BODY, "needs-human")]))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+
+
+def _follow_up(n: int, *labels: str) -> dict[str, Any]:
+    return {**_issue(n, "follow-up", "kind:chunk", *labels), "milestone": None}
+
+
+def test_no_triage_while_a_follow_up_issue_is_being_built(tmp_path: Path) -> None:
+    # In progress alone, with its ready label already gone.
+    result, _ = _run(tmp_path, _state([_tracker(), _follow_up(50, "in-progress")]))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+    assert "follow-up issues are still waiting to be built" in result.stdout
+
+
+def test_parked_follow_up_issues_dont_hold_up_triage(tmp_path: Path) -> None:
+    issues = [
+        _tracker(),
+        _follow_up(50, "ready", "needs-human"),
+        _follow_up(51, "ready", "hold"),
+        _follow_up(52, "ready", "blocked-by-pipeline"),
+    ]
+    result, _ = _run(tmp_path, _state(issues))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE in _acts(result)
+    assert "parked follow-up issues (#50, #51, #52) don't hold up triage" in result.stdout
+
+
+def test_no_triage_while_a_plan_run_alone_is_in_flight(tmp_path: Path) -> None:
+    state = _state([_tracker()])
+    _in_flight(state, ("plan", 30))
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+    assert "a plan is in flight; triage waits" in result.stdout
+
+
+def test_no_triage_while_a_plan_issue_alone_is_in_progress(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _state([_tracker(), _issue(30, "kind:plan", "in-progress")]))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+    assert "a plan is in flight; triage waits" in result.stdout
+
+
+def test_no_triage_while_a_deploy_fix_waits_for_verification(tmp_path: Path) -> None:
+    state = _state([_tracker(), _issue(60, "deploy-failure", "bug", "verifying")])
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+    assert "triage waits for the priority issue or the deploy fix" in result.stdout
+
+
+def _later(items: str, ago: int) -> str:
+    """The marker apply-triage.py writes after a triage, `ago` seconds ago."""
+    return f"<!-- triage-later: {items} at: {int(datetime.now(UTC).timestamp()) - ago} -->\n"
+
+
+def test_no_triage_again_when_the_last_left_everything_for_later(tmp_path: Path) -> None:
+    # Its own hand-back wakes the next pass. Without the marker, that pass would triage the
+    # same items again, and again.
+    result, _ = _run(tmp_path, _state([_tracker(TRACKER_BODY + _later("2", 3600))]))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+    assert "every unticked item was left for later" in result.stdout
+
+
+def test_triage_again_for_a_new_item(tmp_path: Path) -> None:
+    body = TRACKER_BODY + _later("2", 3600) + "- [ ] Trim the logs (from #3)\n"
+    result, _ = _run(tmp_path, _state([_tracker(body)]))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE in _acts(result)
+
+
+def test_later_items_are_triaged_again_after_a_day(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _state([_tracker(TRACKER_BODY + _later("2", 90000))]))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE in _acts(result)
+
+
+def test_only_the_newest_triage_marker_counts(tmp_path: Path) -> None:
+    # An older marker left nothing for later; the newest left item 2.
+    body = TRACKER_BODY + _later("", 7200) + _later("2", 60)
+    result, _ = _run(tmp_path, _state([_tracker(body)]))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)

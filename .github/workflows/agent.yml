@@ -10,6 +10,7 @@ run-name: "Agent ${{ inputs.mode }} #${{ inputs.number }}"
 #   rebase (PR):    the PR conflicts with staging; rebase it, keeping every commit's intent
 #   verify (issue): check acceptance criteria on staging after deploy
 #   human  (issue): read Eddie's reply on a human-task issue against its steps
+#   triage (issue): turn the Follow-ups tracker's unticked items into at most 5 issues
 # Scripts and prompts live in pipeline/ (agents fix them through PRs). Only the workflow YAML
 # and the scripts that guard the security model, in .github/workflows/scripts/, are human-only.
 # Interactive @claude mentions are in claude-mention.yml.
@@ -42,10 +43,10 @@ on:
     inputs:
       mode:
         type: choice
-        options: [plan, build, review, fix, arbitrate, rebase, verify, human]
+        options: [plan, build, review, fix, arbitrate, rebase, verify, human, triage]
         required: true
       number:
-        description: Issue number (plan/build/verify/human) or PR number (review/fix/arbitrate/rebase)
+        description: Issue number (plan/build/verify/human/triage) or PR number (review/fix/arbitrate/rebase)
         required: true
 
 permissions: {}   # each job asks for what it needs
@@ -93,6 +94,7 @@ jobs:
       has_correction_section: ${{ steps.ctx.outputs.has_correction_section }}
       correction_none: ${{ steps.ctx.outputs.correction_none }}
       correction_error: ${{ steps.ctx.outputs.correction_error }}
+      triage_items: ${{ steps.ctx.outputs.triage_items }}
       base: ${{ steps.base.outputs.base }}
       control_sha: ${{ steps.control.outputs.sha }}
     steps:
@@ -396,7 +398,7 @@ jobs:
             --max-turns ${{ needs.brief.outputs.max_turns }}
             --allowedTools "${{ steps.prompt.outputs.tools }}"
             ${{ steps.prompt.outputs.extra }}
-            --json-schema '{"type":"object","required":["status","summary"],"properties":{"status":{"description":"Only the statuses your mode prompt names. wait is verify-only; no_change is build-only, for bugs; human uses done or incomplete","enum":["done","incomplete","blocked","needs_approval","approve","changes","pass","fail","wait","no_change","merge","fix"]},"title":{"type":"string","description":"PR title (plan/build): imperative, under 70 chars, human-sounding"},"summary":{"type":"string","description":"Markdown for a human reader: PR description, review, fix report or verification report, as the mode asks"},"why":{"type":"string","description":"plan/build: 2-3 sentences on why this PR exists, used as the merge commit body"},"retry_after":{"type":"string","description":"verify wait: earliest UTC time (ISO 8601) the remaining criteria can be checked"},"question":{"type":"string","description":"needs_approval/blocked: a self-contained question or request for Eddie, with options and your recommendation"},"followups":{"type":"array","description":"arbitrate: issues to file for parked findings","items":{"type":"object","required":["title","body"],"properties":{"title":{"type":"string"},"body":{"type":"string"}}}}}}'
+            --json-schema '{"type":"object","required":["status","summary"],"properties":{"status":{"description":"Only the statuses your mode prompt names. wait is verify-only; no_change is build-only, for bugs; human uses done or incomplete","enum":["done","incomplete","blocked","needs_approval","approve","changes","pass","fail","wait","no_change","merge","fix"]},"title":{"type":"string","description":"PR title (plan/build): imperative, under 70 chars, human-sounding"},"summary":{"type":"string","description":"Markdown for a human reader: PR description, review, fix report or verification report, as the mode asks"},"why":{"type":"string","description":"plan/build: 2-3 sentences on why this PR exists, used as the merge commit body"},"retry_after":{"type":"string","description":"verify wait: earliest UTC time (ISO 8601) the remaining criteria can be checked"},"question":{"type":"string","description":"needs_approval/blocked: a self-contained question or request for Eddie, with options and your recommendation"},"followups":{"type":"array","description":"arbitrate: issues to file for parked findings; triage: the new issues (title, body)","items":{"type":"object","required":["title","body"],"properties":{"title":{"type":"string"},"body":{"type":"string"}}}},"triage":{"type":"array","description":"triage: one decision for every unticked tracker item","items":{"type":"object","required":["item","decision","where","reason"],"properties":{"item":{"type":"integer"},"decision":{"enum":["promoted","covered","dropped","later"]},"where":{"type":"string","description":"promoted: the new issue's exact title; covered: the issue, chunk or code that handles it"},"reason":{"type":"string"}}}}}}'
 
       # Everything publish needs, as files: the result can be too big for a job output.
       # The branch is bundled only if the agent left commits on it beyond staging. The
@@ -593,6 +595,7 @@ jobs:
           HAS_CORRECTION_SECTION: ${{ needs.brief.outputs.has_correction_section }}
           CORRECTION_NONE: ${{ needs.brief.outputs.correction_none }}
           CORRECTION_ERROR: ${{ needs.brief.outputs.correction_error }}
+          TRIAGE_ITEMS: ${{ needs.brief.outputs.triage_items }}
         run: |
           export RESULT_FILE="$RUNNER_TEMP/out/result.json" EXECUTION_FILE="$RUNNER_TEMP/out/execution.json"
           # agent-report.sh also drops a review or arbitrate result unless the Claude step
