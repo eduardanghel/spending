@@ -818,7 +818,7 @@ def scenario(path: Path) -> Iterator[Scenario]: ...
 - [x] **Step 2: Write the acceptance tests**
   - `test_scenario_normalises_as_expected`: rounds 1 and 2, then every expected chunk-3 field per row; rows 15 and 16 leave exactly one booked NETFLIX row and no UBER row.
   - `test_scenario_rerun_changes_nothing`: snapshot all scenario rows, `rerun_stages()`, compare.
-  - `test_live_rows_have_no_rejections` (`test_ledger_live.py`): after `sync`, the newest acceptance JobRun's normalise counts have no `rejected_*` key, and the live account has at least one `Transaction`.
+  - `test_live_rows_have_no_rejections` (`test_ledger_live.py`): after `sync`, the newest acceptance JobRun's normalise counts have no `rejected_*` key, at least one live account has a `Transaction`, and every live account whose stored windows hold a booked row has one. An account the provider sends nothing for, such as a newly linked brokerage, may stay empty.
   - `test_live_pending_rows_have_no_posted_twin`: no booked row's raw `pendingTransactionId` equals a still-pending row's `external_id` on the same account (join through the newest window record).
   - `test_live_accounts_have_recent_snapshots`: each active live BankSync account has a `BalanceSnapshot` dated today or yesterday (local date, `settings.TIME_ZONE`).
 - [x] **Step 3: Run** `uv run pytest tests/test_scenario_harness.py -v` — PASS; `make check` — PASS.
