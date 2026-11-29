@@ -167,7 +167,7 @@ the Apple sign-in settings, then clear the first inbox.
   `CategoriseStage(categoriser_factory: Callable[[], Categoriser | None] | None = None)`.
 - Counts: `rule_applied`, `rule_cleared`, `unmatched`, `moved_cleared`, `rule_invalid`.
 
-- [ ] **Step 1: Write failing DB tests**
+- [x] **Step 1: Write failing DB tests**
   - `test_rule_sets_category_and_source`: the row gets category, `category_source="rule"`, `category_rule` and `category_review=False`.
   - `test_manual_category_survives_rules_and_refunds`: a manual row with a matching rule is unchanged after two runs. (Task 4.2 extends it with the refunds stage.)
   - `test_model_category_overridden_by_new_rule`.
@@ -175,10 +175,10 @@ the Apple sign-in settings, then clear the first inbox.
   - `test_moved_kinds_lose_non_manual_category`: a `transfer` row with a rule category is cleared, and a manual one is kept.
   - `test_window_and_connection_scoping`: rows outside `since`/`until` or outside `connection_ids` are untouched.
   - `test_second_run_writes_nothing`: `updated_at` is unchanged.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/test_categorise_stage.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Candidate filter: `status=booked`, `flow_kind__in=CATEGORISED_KINDS`, `category_source__in=("", "rule", "model")`, plus the window and connection filters as in `ledger/services/flow.py::_considered` (without the pad). Group writes with `bulk_update` on changed rows only. One `transaction.atomic()`.
-- [ ] **Step 4: Run** the stage tests, then `uv run pytest tests/ops -q` (the stage order test). Expected: PASS.
-- [ ] **Step 5: Commit** "Categorise rows by Eddie's rules in the sync".
+- [x] **Step 2: Run** `uv run pytest tests/ledger/test_categorise_stage.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Candidate filter: `status=booked`, `flow_kind__in=CATEGORISED_KINDS`, `category_source__in=("", "rule", "model")`, plus the window and connection filters as in `ledger/services/flow.py::_considered` (without the pad). Group writes with `bulk_update` on changed rows only. One `transaction.atomic()`.
+- [x] **Step 4: Run** the stage tests, then `uv run pytest tests/ops -q` (the stage order test). Expected: PASS.
+- [x] **Step 5: Commit** "Categorise rows by Eddie's rules in the sync".
 
 ### Task 1.4: Rule flow kinds, and acceptance
 

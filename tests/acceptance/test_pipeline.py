@@ -17,6 +17,7 @@ STAGE_NAMES = [
     "fx",
     "transfers",
     "flow_kind",
+    "categorise",
 ]
 
 

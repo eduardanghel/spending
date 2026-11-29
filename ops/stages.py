@@ -4,6 +4,7 @@ from insights.stages import ValuationRemindersTask, ValuationsStage
 from ledger.pipeline import Stage
 from ledger.stages import (
     BalancesStage,
+    CategoriseStage,
     FlowKindStage,
     FxRatesTask,
     FxStage,
@@ -20,5 +21,6 @@ SYNC_STAGES: list[Stage] = [
     FxStage(),
     TransfersStage(),
     FlowKindStage(),
+    CategoriseStage(),
 ]
 DAILY_TASKS: list[Stage] = [FxRatesTask(), ValuationRemindersTask()]
