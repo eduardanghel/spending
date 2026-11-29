@@ -107,7 +107,16 @@ def _responses() -> dict[str, Any]:
                         "pageInfo": page,
                         "nodes": [_pr_node(21, "aaa", contexts), _pr_node(20, "bbb", None)],
                     },
-                    "merged": {"nodes": [{"number": 9, "headRefName": "claude/issue-3"}]},
+                    "merged": {
+                        "nodes": [
+                            {
+                                "number": 9,
+                                "headRefName": "claude/issue-3",
+                                "mergeCommit": {"oid": "m9"},
+                            },
+                            {"number": 8, "headRefName": "claude/issue-2", "mergeCommit": None},
+                        ]
+                    },
                 }
             }
         },
@@ -290,7 +299,11 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
     # No statuses on the head, and no CI run in the listing for it.
     assert pr20["statuses"] == {"agent-review": None, "agent-arbiter": None, "rebase-clean": None}
     assert pr20["ci"] is None
-    assert snap["merged_prs"] == [{"number": 9, "headRefName": "claude/issue-3"}]
+    # The merge commit tells the orchestrator whether a deploy has taken the PR yet.
+    assert snap["merged_prs"] == [
+        {"number": 9, "headRefName": "claude/issue-3", "mergeCommit": "m9"},
+        {"number": 8, "headRefName": "claude/issue-2", "mergeCommit": None},
+    ]
 
     # Both pages of issues, newest first as GitHub gave them.
     assert snap["issues"] == [
@@ -348,6 +361,13 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
         "last_conclusion": "failure",
         "last_decisive_conclusion": "failure",
         "last": {
+            "conclusion": "failure",
+            "headSha": "d2",
+            "databaseId": 502,
+            "url": "u2",
+            "createdAt": "2026-11-29T10:02:00Z",
+        },
+        "last_decisive": {
             "conclusion": "failure",
             "headSha": "d2",
             "databaseId": 502,
@@ -437,6 +457,7 @@ def test_snapshot_with_no_deploys(tmp_path: Path) -> None:
         "last_conclusion": None,
         "last_decisive_conclusion": None,
         "last": None,
+        "last_decisive": None,
         "running": False,
         "pending": False,
     }
@@ -449,6 +470,14 @@ def test_cancelled_deploy_does_not_hide_a_failure(tmp_path: Path) -> None:
     responses["runs_deploy-staging.yml"][2:2] = [{**cancelled, "databaseId": 599}]
     snap, _ = _run(tmp_path, responses)
     assert snap["deploys"]["last_conclusion"] == "cancelled"
+    assert snap["deploys"]["last_decisive_conclusion"] == "failure"
+    # The failed run itself, which the deploy-failure bug is about.
+    assert snap["deploys"]["last_decisive"]["databaseId"] == 502
+
+    # Nor does a skipped one.
+    responses["runs_deploy-staging.yml"][2]["conclusion"] = "skipped"
+    (tmp_path / "skipped").mkdir()
+    snap, _ = _run(tmp_path / "skipped", responses)
     assert snap["deploys"]["last_decisive_conclusion"] == "failure"
 
 

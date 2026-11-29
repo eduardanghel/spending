@@ -9,7 +9,7 @@
 #   11 = waiting on something short that can't wake us: look again soon.
 #
 # Serial steps, in order (each may end the pass, as noted):
-#   1. A staging deploy running                                 -> wait
+#   1. A staging deploy running or queued                       -> no merge, verify or bug filing
 #   2. Release work blocked by a pipeline bug that has since closed, or whose fix merged,
 #      and hold or release work around Eddie's priority issue (hold.py: held PRs and partial
 #      builds take no steps). Then the next step of every agent PR is worked out, and the
@@ -22,7 +22,8 @@
 #      merges that pass. If the clean rebase couldn't, the agent's rebase run does it.
 #   3. Merged plan PR not yet applied                           -> create/rewrite issues
 #      (and Eddie's merged correction: its corrections file, if it has one)
-#   4. Last staging deploy failed                               -> file a bug
+#   4. Last staging deploy that ended failed (a cancelled one since doesn't count)
+#                                                               -> file a bug listing its batch
 #      (a deploy fix in verification: no deploy since -> redeploy; it failed again -> rebuild)
 #   5. Milestone finished                                       -> release email
 #   6. An issue whose PR Eddie merged by hand                   -> verification
@@ -37,7 +38,8 @@
 #      then Eddie) | CI red -> fix | CI green, unreviewed -> review | review rejected -> fix.
 #      After 3 fix rounds an arbiter parks open findings or orders one final fix; Eddie is
 #      asked only if that fails, or if CI won't go green.
-#   7. issues merged and deployed, awaiting verification (unless the verifier said "not yet")
+#   7. issues awaiting verification whose merge is in the last good deploy, while no deploy
+#      is in flight (unless the verifier said "not yet")
 #   8. builds, then plans (just in time, once the previous milestone is finished), in the
 #      order bug, eddie, milestone, number
 # An item is skipped when it has a run in flight, when it's parked (held, needs-human, hold,
@@ -277,9 +279,16 @@ apply_plan() {
 }
 
 # --- 1. A staging deploy in flight? ---------------------------------------------------
-# Agent runs don't stop the pass: the start list skips each item that has one. A deploy
-# still does, because the merge, broken staging and verifies all read how it ended.
-if [ "$(deploy_running)" -gt 0 ]; then log "staging deploy in progress; waiting"; exit 0; fi
+# It doesn't stop the pass: PR steps and builds go on, and the deploy wakes us when it ends.
+# What reads how it ends waits for it. A verify would check a staging that's about to
+# change, and a failure may yet be fixed by the deploy that's queued. Merges wait too: a
+# merge's deploy would only queue behind this one, and while staging is in flux the safer
+# call is to merge nothing. The next PR in line may still be rebased meanwhile.
+deploy_busy=false
+if [ "$(deploy_running)" -gt 0 ]; then
+  deploy_busy=true
+  log "a staging deploy is in flight; verifies wait for it"
+fi
 
 # --- 2. Agent PRs ---------------------------------------------------------------
 # First, work that waited on a pipeline bug gets a fresh start once the bug is closed, or
@@ -607,43 +616,76 @@ count_undeployed() {
   done < "$merges"
 }
 
+# An approved, green PR that a gate has held for over an hour (going by when the PR last
+# changed, which a held PR rarely does) is reported to Eddie once. It isn't parked: it
+# merges by itself once the gate opens. The note says why it waits, so a gate that never
+# opens can't stall the pipeline without anyone hearing of it. The gate-held label marks
+# a PR he was told about; it's in the snapshot, so nothing is read to find out, and a
+# read that fails can't post twice. A failed comment is logged and tried next pass.
+gate_held() {  # $1 = PR, $2 = why it waits; uses $info
+  local age
+  if has_label gate-held <<<"$info"; then return 0; fi
+  age=$(jq -r '(now - ((.updatedAt // "1970-01-01T00:00:00Z") | fromdateiso8601)) | floor' <<<"$info")
+  [ "$age" -gt 3600 ] || return 0
+  if ! act gh pr comment "$1" -R "$R" --body "@$OWNER PR #$1 is approved and green, but it has waited over an hour to merge because $2. It merges by itself once that clears. If it never does, something needs a look."; then
+    log "PR #$1: couldn't tell Eddie it's held; trying again next pass"; return 0
+  fi
+  if ! act gh label create gate-held -R "$R" --color EDEDED --force >/dev/null ||
+     ! act gh pr edit "$1" -R "$R" --add-label gate-held; then
+    log "PR #$1: couldn't mark it as reported; Eddie may hear of it again"
+  fi
+}
+
 # At most one merge a pass: the oldest approved PR that's ready. The deploy fix is the only
-# way staging gets unbroken, so it skips the gates that wait on a deploy. Anything that
-# can't be checked stops the merge for this pass.
+# way staging gets unbroken, so it skips the gates that wait on a deploy. A pipeline fix
+# skips the broken-staging and deploy-fix gates, or a pipeline bug that a deploy fix waits
+# on could never merge, and nothing would move again. Anything that can't be checked stops
+# the merge for this pass. A rebase may go out while a deploy runs, but the merge waits.
 merge_next() {
-  local approved="" pr info sha linked deploy_fix gate="" files where
+  local approved="" pr info sha linked deploy_fix pipeline_fix gate broken="" queue="" verifying="" files where decisive
   for pr in $agent_prs; do
     if [ "${pr_step[$pr]}" = merge ]; then approved+="$pr "; fi
   done
   [ -n "$approved" ] || return 0
-  if [ "$(issues_with deploy-failure verifying | jq length)" != 0 ]; then
-    log "a deploy fix is waiting for verification; nothing merges until it's verified"; return 0
+  # A deploy fix waiting on a pipeline bug isn't being verified, so it holds nothing up.
+  if [ "$(issues_with deploy-failure verifying | jq '[.[] | select([.labels[].name] | index("blocked-by-pipeline") | not)] | length')" != 0 ]; then
+    verifying="a deploy fix is waiting for verification"
   fi
   count_undeployed
-  # A cancelled deploy since the failure leaves staging as broken as it was.
-  if [ "$(snap '.deploys.last_decisive_conclusion // empty')" = failure ]; then
-    gate="staging is broken (the last deploy failed)"
-  elif [ "$undeployed" -ge "$MAX_UNDEPLOYED" ]; then
-    gate="$undeployed merged PRs wait for a deploy"
-  elif [ "$queued_migration" = true ]; then
-    gate="a merged migration waits to deploy on its own"
+  # Any ending but success breaks staging (a timeout too), and a cancelled or skipped deploy
+  # since leaves it as broken as it was.
+  decisive=$(snap '.deploys.last_decisive_conclusion // empty')
+  if [ -n "$decisive" ] && [ "$decisive" != success ]; then
+    broken="staging is broken (the last deploy ended in $decisive)"
   fi
-  if [ -n "$gate" ]; then log "$gate; only the deploy fix may merge"; fi
+  if [ "$undeployed" -ge "$MAX_UNDEPLOYED" ]; then
+    queue="$undeployed merged PRs wait for a deploy"
+  elif [ "$queued_migration" = true ]; then
+    queue="a merged migration waits to deploy on its own"
+  fi
   for pr in $approved; do
     info=$(snap --argjson n "$pr" '.prs[] | select(.number == $n)')
     sha=$(jq -r .headRefOid <<<"$info")
     linked=$(jq -r '.headRefName | capture("^claude/issue-(?<n>[0-9]+)$").n' <<<"$info")
-    deploy_fix=false
+    deploy_fix=false; pipeline_fix=false
     if [ -n "$linked" ] && [ "$(issues_with deploy-failure | jq --argjson n "$linked" '[.[] | select(.number == $n)] | length')" != 0 ]; then
       deploy_fix=true
     fi
-    if [ -n "$gate" ] && [ "$deploy_fix" = false ]; then continue; fi
+    if [ -n "$linked" ] && [ "$(issues_with pipeline | jq --argjson n "$linked" '[.[] | select(.number == $n)] | length')" != 0 ]; then
+      pipeline_fix=true
+    fi
+    if [ "$deploy_fix" = false ]; then
+      gate="$queue"
+      if [ "$pipeline_fix" = false ]; then gate="${verifying:-${broken:-$queue}}"; fi
+      if [ -n "$gate" ]; then log "PR #$pr waits: $gate"; gate_held "$pr" "$gate"; continue; fi
+    fi
     if ! git fetch --quiet origin "+refs/heads/staging:$STAGING" "$sha" || ! files=$(changed_files "$STAGING...$sha"); then
       log "PR #$pr: couldn't read what it changes; no merge this pass"; return 0
     fi
     # Expand, then contract in a later deploy: a migration goes out in a deploy of its own.
     if [ "$deploy_fix" = false ] && [ "$undeployed" -gt 0 ] && has_migration <<<"$files"; then
-      log "PR #$pr adds a migration, so it waits until no merged PR is waiting to deploy ($undeployed are)"; continue
+      log "PR #$pr adds a migration, so it waits until no merged PR is waiting to deploy ($undeployed are)"
+      gate_held "$pr" "it adds a migration, which waits until no merged PR is waiting to deploy"; continue
     fi
     if ! where=$("$HERE/behind.sh" "$sha"); then
       log "PR #$pr: couldn't tell whether it's on top of staging; no merge this pass"; return 0
@@ -652,6 +694,9 @@ merge_next() {
     if [ "$where" = behind ]; then
       if [ "$deploy_fix" = true ]; then request_rebase "$pr" urgent; else request_rebase "$pr" ordinary; fi
       return 0
+    fi
+    if [ "$deploy_busy" = true ]; then
+      log "a staging deploy is in flight; nothing merges until it ends"; return 0
     fi
     merge_pr "$pr" "$files"
   done
@@ -692,11 +737,45 @@ while read -r n merged; do
 done < "$corrections_file"
 
 # --- 4. Broken staging? -------------------------------------------------------------
-# Step 1 waited out any deploy still running, so the newest one has finished.
+# A deploy still in flight may yet go green, or be the redeploy this step would ask for, so
+# the step waits for it. Then the newest deploy has finished.
+SERVER="${GITHUB_SERVER_URL:-https://github.com}"
+# What the failed deploy took that the last good one didn't: staging's merges in between,
+# each with its diff. Whatever it can't read, it says so and points at the run.
+failed_batch() {  # $1 = the failed deploy's SHA, $2 = its run's URL
+  local good list subj
+  local ours='\(#([0-9]+)\)$' github='^Merge pull request #([0-9]+) '
+  good=$(snap '.deploys.last_success_sha // empty')
+  if [ -z "$good" ]; then
+    echo "No staging deploy has succeeded on record, so the suspects are every merge since the last known good deploy (unknown). The failed run is $2."
+    return
+  fi
+  list=$(mktemp)
+  if ! git fetch --quiet origin "+refs/heads/staging:$STAGING" ||
+     ! git log --merges --first-parent --format=%s "$good..$1" > "$list"; then
+    echo "Couldn't read staging's history from ${good:0:7} to ${1:0:7}. The failed run is $2."
+    return
+  fi
+  if [ ! -s "$list" ]; then
+    echo "Nothing merged between the last good deploy (${good:0:7}) and this one, so the cause may be outside the code. The failed run is $2."
+    return
+  fi
+  echo "Merged since the last good deploy (${good:0:7}):"
+  # Agents write the titles, so each is code, which can't @-mention anyone or open an
+  # HTML comment that hides the rest of the body.
+  while IFS= read -r subj; do
+    subj=${subj//\`/\'}
+    if [[ "$subj" =~ $ours ]] || [[ "$subj" =~ $github ]]; then
+      echo "- \`$subj\`: $SERVER/$R/pull/${BASH_REMATCH[1]}/files"
+    else
+      echo "- \`$subj\`"
+    fi
+  done < "$list"
+}
 last=$(snap '.deploys.last // empty')
 last_ok=false
 if [ -n "$last" ] && [ "$(jq -r .conclusion <<<"$last")" = success ]; then last_ok=true; fi
-if [ -n "$last" ] && [ "$last_ok" = false ]; then
+if [ "$deploy_busy" = false ] && [ -n "$last" ] && [ "$last_ok" = false ]; then
   conclusion=$(jq -r .conclusion <<<"$last")
   open=$(issues_with deploy-failure)
   # A deploy fix waiting for verification. If staging hasn't been deployed since it went
@@ -717,14 +796,18 @@ if [ -n "$last" ] && [ "$last_ok" = false ]; then
     act gh issue comment "$fixing" -R "$R" --body "The staging deploy failed again at $(jq -r '.headSha[:7]' <<<"$last") ($conclusion): $(jq -r .url <<<"$last"). Back to a build."
     exit $AGAIN
   fi
-  if [ "$conclusion" = failure ] && [ "$(jq length <<<"$open")" = 0 ]; then
-    sha=$(jq -r .headSha <<<"$last"); url=$(jq -r .url <<<"$last"); id=$(jq -r .databaseId <<<"$last")
+  # The newest decisive deploy ended in anything but success: the newest one, or one
+  # before a cancelled or skipped deploy, which left staging as broken as it was.
+  failed=$(snap '.deploys.last_decisive // empty')
+  if [ -n "$failed" ] && [ "$(jq -r .conclusion <<<"$failed")" != success ] && [ "$(jq length <<<"$open")" = 0 ]; then
+    sha=$(jq -r .headSha <<<"$failed"); url=$(jq -r .url <<<"$failed"); id=$(jq -r .databaseId <<<"$failed")
+    batch=$(failed_batch "$sha" "$url")
     logs=$(gh run view "$id" -R "$R" --log-failed 2>/dev/null | tail -n 150 | cut -c1-300 || true)
     ms=$(gh api "repos/$R/milestones?state=open&sort=due_on" --jq 'sort_by(.title) | .[0].title // empty')
     # shellcheck disable=SC2016
     act gh issue create -R "$R" --label ready --label bug --label deploy-failure ${ms:+--milestone "$ms"} \
       --title "Staging deploy failed at ${sha:0:7}" \
-      --body "$(printf 'The staging deploy of %s failed: %s\n\nThis includes the acceptance tests, which run after the deploy. Find the root cause and fix it. Use `gcloud logging read` and Error Reporting on the staging project if it fails at runtime.\n\n<details><summary>Failed step log (tail)</summary>\n\n```\n%s\n```\n</details>' "$sha" "$url" "$logs")"
+      --body "$(printf 'The staging deploy of %s failed: %s\n\nThis includes the acceptance tests, which run after the deploy. Find the root cause and fix it. Use `gcloud logging read` and Error Reporting on the staging project if it fails at runtime.\n\n**What this deploy took**\n\n%s\n\n<details><summary>Failed step log (tail)</summary>\n\n```\n%s\n```\n</details>' "$sha" "$url" "$batch" "$logs")"
     exit $AGAIN
   fi
 fi
@@ -992,17 +1075,54 @@ start_human() {  # $1 = issue
   if [ -n "${started[$1]:-}" ]; then outcome=started; fi
 }
 
-# Start-list item 7: verify merged work on staging, once the last deploy went green. An
-# issue whose verifier said "not yet" waits for the time it gave. Nothing wakes us then
-# except the cron, so it's verified on the first pass after that time.
+# Start-list item 7: verify merged work on staging, once a successful deploy has taken it:
+# the merge commit of the issue's newest merged PR is an ancestor of the last good deploy.
+# Whatever can't be told (no merge commit, no good deploy, history it can't read) waits. An
+# issue with no merged PR (a bug the build found nothing to change in) needs only the
+# newest deploy to be green, as before. An issue whose verifier said "not yet" waits for
+# the time it gave. Nothing wakes us then except the cron, so it's verified on the first
+# pass after that time.
+staging_read=""
+# Set by verify_deployed when it says no.
+why_not=""
+verify_deployed() {  # $1 = the merge commit; fails unless the last good deploy has it
+  local good
+  good=$(snap '.deploys.last_success_sha // empty')
+  if [ -z "$good" ]; then why_not="no staging deploy has succeeded on record"; return 1; fi
+  if [ -z "$staging_read" ]; then
+    staging_read=ok
+    git fetch --quiet origin "+refs/heads/staging:$STAGING" || staging_read=failed
+  fi
+  if [ "$staging_read" != ok ]; then why_not="couldn't read staging's history"; return 1; fi
+  # 1 means it isn't an ancestor, and anything else an error: either way, not yet.
+  local err rc=0
+  err=$(mktemp)
+  git merge-base --is-ancestor "$1" "$good" 2>"$err" || rc=$?
+  if [ "$rc" = 1 ]; then why_not="its merge isn't deployed yet (${1:0:7} isn't in ${good:0:7})"
+  elif [ "$rc" != 0 ]; then
+    why_not="couldn't tell whether ${1:0:7} is in ${good:0:7} (git: $(head -c 300 "$err" | tr '\n' ' '))"
+  fi
+  rm -f "$err"
+  [ "$rc" = 0 ]
+}
 verify_after() {  # $1 = issue: the latest "verify again after" epoch, or nothing
   gh api "repos/$R/issues/$1/comments" --paginate --jq '.[].body' |
     sed -n 's/.*<!-- verify-after: \([0-9]*\) -->.*/\1/p' | tail -1
 }
 start_verify() {  # $1 = issue, $2 = whether its verifier said "not yet"
-  local after
+  local after merged merge
   outcome=skipped
   if has_run "$1"; then log "#$1 has an agent run in flight"; return; fi
+  merged=$(snap -c --arg b "claude/issue-$1" '[.merged_prs[] | select(.headRefName == $b)][0] // empty')
+  if [ -z "$merged" ]; then
+    if [ "$last_ok" != true ]; then log "#$1 has no merged PR, and the last deploy didn't go green; not verifying yet"; return; fi
+  else
+    merge=$(jq -r '.mergeCommit // empty' <<<"$merged")
+    if [ -z "$merge" ]; then
+      log "#$1: can't tell which commit merged PR #$(jq -r .number <<<"$merged"), so it isn't verified yet"; return
+    fi
+    if ! verify_deployed "$merge"; then log "#$1: $why_not; not verifying yet"; return; fi
+  fi
   if [ "$2" = true ]; then
     after=$(verify_after "$1")
     if [ -n "$after" ] && [ "$(date +%s)" -lt "$after" ]; then
@@ -1030,7 +1150,8 @@ build_start_list() {
     info=$(snap --argjson n "$pr" '.prs[] | select(.number == $n)')
     if ! has_label eddie-new <<<"$info" && ! has_label correction <<<"$info"; then echo "pr ordinary $pr"; fi
   done
-  if [ "$last_ok" = true ]; then
+  # Not on a broken staging either: it isn't running the code the last good deploy had.
+  if [ "$deploy_busy" = false ] && [ "$(snap '.deploys.last_decisive_conclusion // empty')" = success ]; then
     issues_with verifying | jq -r '[.[] | select([.labels[].name] | (index("needs-human") or index("hold") or index("blocked-by-pipeline")) | not)] | sort_by(.number)
       | .[] | "verify ordinary \(.number) \([.labels[].name | select(startswith("wait-"))] | length > 0)"'
   fi

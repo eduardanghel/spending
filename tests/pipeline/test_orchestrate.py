@@ -120,7 +120,8 @@ elif pos[:2] == ["api", "graphql"]:
 
     prs = state["prs"]
     if "pullRequests" in fields["query"]:
-        merged = [{"number": p["number"], "headRefName": p["headRefName"]}
+        merged = [{"number": p["number"], "headRefName": p["headRefName"],
+                   "mergeCommit": {"oid": p["mergeCommit"]} if p.get("mergeCommit") else None}
                   for p in prs if p.get("state") == "MERGED"]
         repo = {"open": {"pageInfo": page, "nodes": [pr_node(p) for p in prs if is_open(p)]},
                 "merged": {"nodes": merged}}
@@ -167,6 +168,7 @@ print("0")
 #   merge_files: {merge sha: files it changed}; any other merge changed app code
 #   pr_files: {PR head sha: files the PR changes}
 #   missing: commits the checkout doesn't have
+#   deployed: merge commits that are ancestors of the last successful deploy
 FAKE_GIT = r"""#!/usr/bin/env python3
 import json, os, sys
 
@@ -194,6 +196,11 @@ if args[0] == "fetch":
     sys.exit(0)
 if args[0] == "cat-file":
     sys.exit(1 if args[-1].removesuffix("^{commit}") in git.get("missing", []) else 0)
+if args[:2] == ["merge-base", "--is-ancestor"]:
+    if git.get("ancestry_error"):
+        sys.stderr.write(f"fatal: Not a valid commit name {args[2]}\n")
+        sys.exit(128)
+    sys.exit(0 if args[2] in git.get("deployed", []) else 1)
 if args[0] == "log":
     for line in git.get("merges", []):
         print(line)
@@ -1261,3 +1268,336 @@ def test_no_merge_while_deploy_fix_verifies(tmp_path: Path) -> None:
     result, _ = _run(tmp_path, state)
     assert result.returncode == 0, result.stderr
     assert _merged(result) == []
+
+
+def _recent(state: dict[str, Any], pr: int) -> None:
+    """The PR changed half an hour ago, so no gate has held it for an hour yet."""
+    at = datetime.fromtimestamp(datetime.now(UTC).timestamp() - 1800, UTC)
+    for p in state["prs"]:
+        if p["number"] == pr:
+            p["updatedAt"] = at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_pipeline_fix_merges_while_staging_is_broken(tmp_path: Path) -> None:
+    # The deploy fix hit the build cap, so it waits on the agent-build pipeline bug #7. Only
+    # #7's fix can release it, and staging stays broken until then: the fix has to merge.
+    issues = [
+        _issue(6, "ready", "bug", "deploy-failure", "blocked-by-pipeline"),
+        _issue(7, "ready", "bug", "pipeline"),
+    ]
+    state = _approved((40, 4), (41, 7), issues=issues)
+    _broken(state)
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["41"]
+
+
+def test_pipeline_fix_merges_while_a_deploy_fix_verifies(tmp_path: Path) -> None:
+    # Verify runs broke while the deploy fix #6 was in verification, so #6 waits on the
+    # agent-verify bug #7, still labelled verifying. #7's fix merges, or nothing moves again.
+    issues = [
+        _issue(6, "verifying", "bug", "deploy-failure", "blocked-by-pipeline"),
+        _issue(7, "ready", "bug", "pipeline"),
+    ]
+    state = _approved((41, 7), issues=issues)
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["41"]
+
+    # A pipeline fix also merges while the deploy fix is verifying normally.
+    issues[0]["labels"] = _labels("verifying", "bug", "deploy-failure")
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["41"]
+
+
+def test_a_parked_deploy_fix_in_verification_holds_no_merge(tmp_path: Path) -> None:
+    # The deploy fix waits on a pipeline bug, so its verification isn't under way.
+    issues = [_issue(6, "verifying", "bug", "deploy-failure", "blocked-by-pipeline")]
+    state = _approved((40, 4), issues=issues)
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["40"]
+
+
+def test_pipeline_fix_still_waits_for_a_full_deploy_queue(tmp_path: Path) -> None:
+    state = _approved((41, 7), issues=[_issue(7, "ready", "bug", "pipeline")])
+    _undeployed(state, *range(20, 30))
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
+
+
+GATE_NOTE = "gh pr comment 40 -R o/r --body @eduardanghel PR #40 is approved and green"
+
+
+def test_eddie_hears_of_a_pr_held_by_a_gate_for_an_hour(tmp_path: Path) -> None:
+    # Held for over an hour (its updatedAt is long ago): Eddie is told once, and the PR
+    # isn't parked, so it merges by itself when the gate opens.
+    state = _approved((40, 4), issues=[_issue(6, "ready", "bug", "deploy-failure")])
+    _broken(state)
+    result, calls = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    notes = [a for a in _acts(result) if a.startswith(GATE_NOTE)]
+    assert len(notes) == 1, _acts(result)
+    assert "staging is broken" in notes[0]
+    assert "gh pr edit 40 -R o/r --add-label gate-held" in _acts(result)
+    assert not [a for a in _acts(result) if "needs-human" in a]
+    # The snapshot's labels say whether he was told, so no comments are read.
+    assert not [c for c in calls if "issues/40/comments" in c]
+
+    # Told already: not again, and still nothing read.
+    state["prs"][0]["labels"].append({"name": "gate-held"})
+    result, calls = _run(tmp_path / "b", state)
+    assert result.returncode == 0, result.stderr
+    assert not [a for a in _acts(result) if a.startswith(GATE_NOTE)]
+    assert not [c for c in calls if "issues/40/comments" in c]
+
+    # Held half an hour: nothing to say yet.
+    state["prs"][0]["labels"].pop()
+    _recent(state, 40)
+    result, _ = _run(tmp_path / "c", state)
+    assert result.returncode == 0, result.stderr
+    assert "PR #40 waits: staging is broken" in result.stdout
+    assert not [a for a in _acts(result) if a.startswith(GATE_NOTE)]
+
+
+def test_eddie_hears_of_a_pr_held_by_a_verifying_deploy_fix(tmp_path: Path) -> None:
+    state = _approved((40, 4), issues=[_issue(6, "verifying", "bug", "deploy-failure")])
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    notes = [a for a in _acts(result) if a.startswith(GATE_NOTE)]
+    assert len(notes) == 1 and "verification" in notes[0], _acts(result)
+
+
+def test_rebase_goes_out_while_a_deploy_runs(tmp_path: Path) -> None:
+    # Only the merge waits for the deploy. The rebase and its CI can run meanwhile.
+    state = _approved((40, 4))
+    _deploy_running(state)
+    result, _ = _run(tmp_path, state, FAKE_BEHIND="sha40")
+    assert result.returncode == 0, result.stderr
+    assert _rebase(40) in _acts(result)
+    assert _merged(result) == []
+
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
+    assert "nothing merges until it ends" in result.stdout
+
+
+# --- deploys: verify what's deployed, and a failed deploy's batch --------------------------
+
+
+def _verifying(n: int, pr: int, *labels: str, merge: str | None = None) -> dict[str, Any]:
+    """An issue waiting for verification, and its merged PR (merge commit m<pr> by default)."""
+    state = _state([_issue(n, "verifying", *labels)])
+    merged = _pr(pr, n, "agent-pr", state="MERGED")
+    state["prs"].append({**merged, "mergeCommit": merge or f"m{pr}"})
+    return state
+
+
+def _deploy_running(state: dict[str, Any], status: str = "in_progress") -> None:
+    run = {"status": status, "conclusion": "", "headSha": "u", "databaseId": 9}
+    state["runs"]["deploy-staging.yml"].insert(0, run)
+
+
+def test_verify_waits_until_deployed(tmp_path: Path) -> None:
+    # The last good deploy doesn't contain the merge yet, so there's nothing to verify.
+    state = _verifying(7, 30)
+    result, calls = _run(tmp_path / "a", state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == []
+    assert "git merge-base --is-ancestor m30 s" in calls
+    assert "#7: its merge isn't deployed yet" in result.stdout
+
+    state["git"] = {"deployed": ["m30"]}
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["verify #7"]
+
+    # A merged PR whose merge commit the snapshot doesn't have: it can't tell, so it waits.
+    state = _verifying(7, 30)
+    state["prs"][0]["mergeCommit"] = None
+    state["git"] = {"deployed": ["m30"]}
+    result, _ = _run(tmp_path / "c", state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == []
+
+    # Nor when the last good deploy isn't known.
+    state = _verifying(7, 30)
+    state["git"] = {"deployed": ["m30"]}
+    state["runs"]["deploy-staging.yml"] = []
+    result, _ = _run(tmp_path / "d", state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == []
+
+
+def test_verify_waits_while_deploy_running(tmp_path: Path) -> None:
+    for status in ("in_progress", "queued"):
+        state = _verifying(7, 30)
+        state["git"] = {"deployed": ["m30"]}
+        _deploy_running(state, status)
+        result, _ = _run(tmp_path / status, state)
+        assert result.returncode == 0, result.stderr
+        assert _started(result) == []
+        assert "verifies wait for it" in result.stdout
+
+
+def test_work_goes_on_while_a_deploy_runs(tmp_path: Path) -> None:
+    # A deploy no longer stops the pass: builds and PR steps start, but nothing merges.
+    state = _approved((40, 4), (41, 5), issues=[_issue(1, "ready", "kind:chunk")])
+    state["statuses"].pop("sha41")
+    _deploy_running(state)
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
+    assert DEPLOY not in _acts(result)
+    assert _started(result) == ["review #41", "build #1"]
+
+
+def _bug_body(result: subprocess.CompletedProcess[str]) -> str:
+    """The deploy-failure bug the pass filed, with its multi-line body."""
+    assert len([a for a in _acts(result) if a.startswith("gh issue create")]) == 1, result.stdout
+    return result.stdout.split("→ gh issue create", 1)[1]
+
+
+def test_deploy_failure_lists_batch(tmp_path: Path) -> None:
+    state = _state([])
+    _broken(state)
+    state["git"] = {"merges": ["PR 20 (#20)", "Merge pull request #21 from o/eddie/tweak"]}
+    # An agent wrote this title: it must not ping anyone or hide the rest of the body.
+    state["git"]["merges"].append("Ping @someone <!-- `x` (#22)")
+    result, calls = _run(tmp_path / "a", state)
+    assert result.returncode == 10, result.stderr
+    body = _bug_body(result)
+    assert "--label deploy-failure" in body
+    assert "git log --merges --first-parent --format=%s s..t" in calls
+    assert "- `PR 20 (#20)`: https://github.com/o/r/pull/20/files" in body
+    hand = "- `Merge pull request #21 from o/eddie/tweak`: https://github.com/o/r/pull/21/files"
+    assert hand in body
+    assert "- `Ping @someone <!-- 'x' (#22)`: https://github.com/o/r/pull/22/files" in body
+
+    # No successful deploy on record: every merge is a suspect, and the run says more.
+    state = _state([])
+    failed = {"status": "completed", "conclusion": "failure", "headSha": "t", "databaseId": 2}
+    state["runs"]["deploy-staging.yml"] = [{**failed, "url": "U"}]
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 10, result.stderr
+    body = _bug_body(result)
+    assert "every merge since the last known good deploy (unknown)" in body
+    assert "The failed run is U." in body
+
+    # A deploy cancelled after the failure leaves it broken, and the bug is about the failure.
+    state = _state([])
+    _broken(state)
+    cancelled = {"status": "completed", "conclusion": "cancelled", "headSha": "u", "databaseId": 3}
+    state["runs"]["deploy-staging.yml"].insert(0, cancelled)
+    result, _ = _run(tmp_path / "c", state)
+    assert result.returncode == 10, result.stderr
+    assert "--title Staging deploy failed at t" in _bug_body(result)
+
+    # While a newer deploy runs, it may yet go green, so no bug is filed.
+    state = _state([])
+    _broken(state)
+    _deploy_running(state, "queued")
+    result, _ = _run(tmp_path / "d", state)
+    assert result.returncode == 0, result.stderr
+    assert not any(a.startswith("gh issue create") for a in _acts(result))
+
+
+def test_newer_green_deploy_clears_broken(tmp_path: Path) -> None:
+    # The deploy fix merged and a newer deploy went green: no new bug, and the fix is verified.
+    state = _verifying(6, 41, "bug", "deploy-failure")
+    green = {"status": "completed", "conclusion": "success", "headSha": "v", "databaseId": 4}
+    _broken(state)
+    state["runs"]["deploy-staging.yml"].insert(0, green)
+    state["git"] = {"deployed": ["m41"]}
+    result, calls = _run(tmp_path / "a", state)
+    assert result.returncode == 0, result.stderr
+    assert "git merge-base --is-ancestor m41 v" in calls
+    acts = _acts(result)
+    assert not any(a.startswith("gh issue create") or "--remove-label verifying" in a for a in acts)
+    assert _started(result) == ["verify #6"]
+
+    # Once the fix is verified and closed, merges go on.
+    state = _approved((40, 4))
+    _broken(state)
+    state["runs"]["deploy-staging.yml"].insert(0, green)
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["40"]
+
+
+def test_only_deploy_fix_merges_when_broken(tmp_path: Path) -> None:
+    issues = [_issue(6, "ready", "bug", "deploy-failure")]
+    state = _approved((40, 4), (41, 6), issues=issues)
+    _broken(state)
+    result, _ = _run(tmp_path / "a", state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["41"]
+    assert "staging is broken" in result.stdout
+
+    # Not even the fix merges while a deploy runs: what staging is about to be isn't known.
+    _deploy_running(state)
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
+    assert "a staging deploy is in flight; nothing merges until it ends" in result.stdout
+
+    # While the fix waits for verification, nothing else merges.
+    issues = [_issue(6, "verifying", "bug", "deploy-failure")]
+    state = _approved((40, 4), issues=issues)
+    result, _ = _run(tmp_path / "c", state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
+
+
+def test_verify_waits_while_staging_is_broken(tmp_path: Path) -> None:
+    # The merge is in the last good deploy, but a newer one failed: staging isn't that code.
+    state = _verifying(7, 30)
+    state["git"] = {"deployed": ["m30"]}
+    _broken(state)
+    state["issues"].append(_issue(6, "bug", "deploy-failure"))  # filed already
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == []
+
+
+def test_timed_out_deploy_is_broken(tmp_path: Path) -> None:
+    # Any ending but success breaks staging, or nothing would file a bug and nothing merge.
+    state = _approved((40, 4))
+    timed_out = {"status": "completed", "conclusion": "timed_out", "headSha": "t", "databaseId": 2}
+    state["runs"]["deploy-staging.yml"].insert(0, timed_out)
+    result, _ = _run(tmp_path / "a", state)
+    assert result.returncode == 10, result.stderr
+    assert _merged(result) == []
+    assert "staging is broken" in result.stdout
+    assert "--title Staging deploy failed at t" in _bug_body(result)
+
+    # A skipped deploy after it doesn't hide it.
+    skipped = {"status": "completed", "conclusion": "skipped", "headSha": "u", "databaseId": 3}
+    state["runs"]["deploy-staging.yml"].insert(0, skipped)
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 10, result.stderr
+    assert _merged(result) == []
+    assert "--title Staging deploy failed at t" in _bug_body(result)
+
+
+def test_ancestry_error_is_logged(tmp_path: Path) -> None:
+    state = _verifying(7, 30)
+    state["git"] = {"ancestry_error": True}
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == []
+    assert "fatal: Not a valid commit name m30" in result.stdout
+
+
+def test_skipped_deploy_does_not_redeploy_forever(tmp_path: Path) -> None:
+    # deploy-staging.yml skips itself when staging isn't configured, and still wakes us.
+    # Redeploying on a skip would loop: only a cancelled deploy is redeployed.
+    state = _state([_issue(6, "verifying", "bug", "deploy-failure")])
+    _broken(state)
+    skipped = {"status": "completed", "conclusion": "skipped", "headSha": "u", "databaseId": 3}
+    state["runs"]["deploy-staging.yml"].insert(0, skipped)
+    result, _ = _run(tmp_path, state)
+    assert DEPLOY not in _acts(result), result.stdout

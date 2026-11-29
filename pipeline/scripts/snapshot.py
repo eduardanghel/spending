@@ -52,7 +52,7 @@ query($owner: String!, $name: String!, $cursor: String) {
     }
     merged: pullRequests(states: MERGED, first: 100,
                          orderBy: {field: CREATED_AT, direction: DESC}) {
-      nodes { number headRefName }
+      nodes { number headRefName mergeCommit { oid } }
     }
   }
 }
@@ -176,14 +176,17 @@ def shape_deploys(runs: list[dict[str, Any]]) -> dict[str, Any]:
     done = [r for r in runs if r.get("status") == "completed"]
     success = next((r for r in done if r.get("conclusion") == "success"), None)
     last = done[0] if done else None
-    # A cancelled deploy says nothing about whether staging works, so it can't hide a failure.
-    decisive = next((r for r in done if r.get("conclusion") != "cancelled"), None)
+    # A cancelled or skipped deploy says nothing about whether staging works, so it can't
+    # hide a failure.
+    decisive = next((r for r in done if r.get("conclusion") not in ("cancelled", "skipped")), None)
     keys = ("conclusion", "headSha", "databaseId", "url", "createdAt")
     return {
         "last_success_sha": success["headSha"] if success else None,
         "last_conclusion": last["conclusion"] if last else None,
         "last_decisive_conclusion": decisive["conclusion"] if decisive else None,
         "last": {k: last.get(k) for k in keys} if last else None,
+        # The run that decided staging's state, which a deploy-failure bug is about.
+        "last_decisive": {k: decisive.get(k) for k in keys} if decisive else None,
         "running": any(r.get("status") == "in_progress" for r in runs),
         "pending": any(r.get("status") not in ("completed", "in_progress") for r in runs),
     }
@@ -215,7 +218,15 @@ def snapshot(repo: str, stop_below: int) -> dict[str, Any]:
     )
     pr_pages = graphql(PRS_QUERY, owner, name)
     snap["prs"] = [shape_pr(n, ci_runs) for p in pr_pages for n in p["open"]["nodes"]]
-    snap["merged_prs"] = pr_pages[0]["merged"]["nodes"]
+    # The merge commit says whether a deploy has taken the PR yet (verification waits for it).
+    snap["merged_prs"] = [
+        {
+            "number": n["number"],
+            "headRefName": n["headRefName"],
+            "mergeCommit": (n.get("mergeCommit") or {}).get("oid"),
+        }
+        for n in pr_pages[0]["merged"]["nodes"]
+    ]
     issue_pages = graphql(ISSUES_QUERY, owner, name)
     snap["issues"] = [shape_issue(n) for p in issue_pages for n in p["issues"]["nodes"]]
     snap["milestones"] = issue_pages[0]["milestones"]["nodes"]
