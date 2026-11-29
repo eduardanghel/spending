@@ -1,0 +1,325 @@
+"""The flow-kind stage (spec S4.6, S4.7): kinds, review reasons, investing names, scoping."""
+
+from collections.abc import Callable
+from datetime import date
+from itertools import count
+from typing import Any
+
+import pytest
+from django.db import connection as db_connection
+from django.test.utils import CaptureQueriesContext
+
+from connections.models import Account, Connection, Institution
+from ledger.models import Transaction, TransferPair
+from ledger.pipeline import StageContext
+from ledger.services.flow import classify_window
+from ledger.stages import FlowKindStage, TransfersStage
+
+pytestmark = pytest.mark.django_db
+
+DAY = date(2026, 11, 10)
+_seq = count()
+Make = Callable[..., Transaction]
+
+
+def _institution(name: str | None = None, **kw: Any) -> Institution:
+    n = next(_seq)
+    return Institution.objects.create(
+        name=name or f"Synthetic Bank {n}", country="GB", connector_type="banksync", **kw
+    )
+
+
+def _account(institution: Institution | None = None, **kw: Any) -> Account:
+    n = next(_seq)
+    conn = Connection.objects.create(institution=institution or _institution(), status="active")
+    fields: dict[str, Any] = {
+        "connection": conn,
+        "external_id": f"acc_{n}",
+        "name": "Synthetic",
+        "type": "current",
+        "currency": "GBP",
+    }
+    fields.update(kw)
+    return Account.objects.create(**fields)
+
+
+def _txn(account: Account, amount: int, booked_on: date = DAY, **kw: Any) -> Transaction:
+    fields: dict[str, Any] = {
+        "account": account,
+        "dedupe_hash": f"h-{next(_seq)}",
+        "booked_on": booked_on,
+        "amount": amount,
+        "currency": "GBP",
+    }
+    fields.update(kw)
+    return Transaction.objects.create(**fields)
+
+
+def _fresh(row: Transaction) -> Transaction:
+    return Transaction.objects.get(id=row.id)
+
+
+def _run(**kw: Any) -> Any:
+    return classify_window(StageContext(**kw))
+
+
+def _pair(out: Transaction, into: Transaction, method: str = "auto") -> None:
+    TransferPair.objects.create(out_txn=out, in_txn=into, method=method, confidence="0.9")
+
+
+def test_plain_rows_get_spend_and_income() -> None:
+    a = _account()
+    spend, income = _txn(a, -500), _txn(a, 700)
+    result = _run()
+    assert (_fresh(spend).flow_kind, _fresh(income).flow_kind) == ("spend", "income")
+    assert result.ok
+    assert result.counts == {"spend": 1, "income": 1, "classified": 2, "changed": 2, "unmatched": 0}
+
+
+def test_locked_row_kept() -> None:
+    a = _account()
+    row = _txn(a, -500, flow_kind="transfer", flow_kind_locked=True)
+    _run()
+    assert _fresh(row).flow_kind == "transfer"
+
+
+def test_pending_rows_unclassified() -> None:
+    a = _account()
+    row = _txn(a, -500, status="pending")
+    _run()
+    assert _fresh(row).flow_kind == ""
+
+
+def test_both_legs_of_a_pair_share_kind() -> None:
+    cur, card = _account(), _account(type="card")
+    out, into = _txn(cur, -5000), _txn(card, 5000)
+    _pair(out, into)
+    _run()
+    assert _fresh(out).flow_kind == _fresh(into).flow_kind == "debt_repayment"
+
+
+def test_manual_pair_legs_get_pair_kind() -> None:
+    cur, sav = _account(), _account(type="savings")
+    out, into = _txn(cur, -5000), _txn(sav, 5000)
+    _pair(out, into, "manual")
+    _run()
+    assert _fresh(out).flow_kind == _fresh(into).flow_kind == "saving_investing"
+
+
+def test_rerun_is_idempotent() -> None:
+    a = _account()
+    row = _txn(a, 500, flow_hint="transfer")
+    _run()
+    first = _fresh(row)
+    result = _run()
+    second = _fresh(row)
+    assert second.updated_at == first.updated_at
+    assert result.counts["changed"] == 0
+    assert result.counts["classified"] == 1
+    assert result.counts["unmatched"] == 1
+
+
+def test_hint_only_change_reclassifies() -> None:
+    a = _account()
+    row = _txn(a, -500)
+    _run()
+    assert _fresh(row).flow_kind == "spend"
+    Transaction.objects.filter(id=row.id).update(flow_hint="fee")
+    _run()
+    assert _fresh(row).flow_kind == "fee"
+
+
+def test_unmatched_sets_reason_and_review() -> None:
+    a = _account()
+    row = _txn(a, 500, flow_hint="transfer")
+    result = _run()
+    got = _fresh(row)
+    assert (got.flow_kind, got.review_reason, got.needs_review) == (
+        "income",
+        "transfer_unmatched",
+        True,
+    )
+    assert result.counts["unmatched"] == 1
+
+
+def test_unmatched_reason_cleared_once_paired() -> None:
+    cur, other = _account(), _account()
+    into = _txn(cur, 500, flow_hint="transfer")
+    _run()
+    assert _fresh(into).review_reason == "transfer_unmatched"
+    out = _txn(other, -500)
+    _pair(out, into)
+    _run()
+    got = _fresh(into)
+    assert (got.flow_kind, got.review_reason, got.needs_review) == ("transfer", "", False)
+
+
+def test_never_overwrites_ambiguous_reason() -> None:
+    a = _account()
+    row = _txn(a, 500, flow_hint="transfer", review_reason="transfer_ambiguous", needs_review=True)
+    _run()
+    got = _fresh(row)
+    assert got.flow_kind == "income"
+    assert (got.review_reason, got.needs_review) == ("transfer_ambiguous", True)
+
+
+def test_other_review_state_untouched() -> None:
+    a = _account()
+    row = _txn(a, -500, needs_review=True)
+    _run()
+    assert _fresh(row).needs_review is True
+
+
+def test_window_and_blank_kind_anywhere() -> None:
+    a = _account()
+    old_done = _txn(a, -100, date(2026, 1, 1), flow_kind="income")  # outside window, has a kind
+    old_blank = _txn(a, -100, date(2026, 1, 2))  # outside window, blank kind
+    inside = _txn(a, -100, DAY, flow_kind="income")
+    _run(since=date(2026, 11, 1), until=date(2026, 11, 30))
+    assert _fresh(old_done).flow_kind == "income"
+    assert _fresh(old_blank).flow_kind == "spend"
+    assert _fresh(inside).flow_kind == "spend"
+
+
+def test_connection_scoping() -> None:
+    mine, theirs = _account(), _account()
+    a, b = _txn(mine, -100), _txn(theirs, -100)
+    _run(connection_ids=[mine.connection_id])
+    assert _fresh(a).flow_kind == "spend"
+    assert _fresh(b).flow_kind == ""
+
+
+def test_descriptor_falls_back_to_merchant() -> None:
+    _account(_institution("Quillfeather"), type="broker")
+    a = _account()
+    by_merchant = _txn(a, -100, merchant="Quillfeather")
+    by_description = _txn(a, -100, merchant="x", description="to Quillfeather ltd")
+    _run()
+    assert _fresh(by_merchant).flow_kind == "saving_investing"
+    assert _fresh(by_description).flow_kind == "saving_investing"
+
+
+def test_bank_with_savings_and_current_is_not_investing() -> None:
+    bank = _institution("Mossgate")
+    _account(bank, type="savings")
+    _account(bank, type="current")
+    row = _txn(_account(), -100, description="Mossgate payment")
+    _run()
+    assert _fresh(row).flow_kind == "spend"
+
+
+def test_own_institution_name_is_not_investing() -> None:
+    broker = _institution("Quillfeather")
+    acc = _account(broker, type="broker")
+    row = _txn(acc, -100, description="Quillfeather fee run")
+    _run()
+    assert _fresh(row).flow_kind == "spend"
+
+
+def test_broker_only_institution_is_investing() -> None:
+    inst = _institution("Quillfeather")
+    _account(inst, type="broker")
+    _account(inst, type="pension")
+    row = _txn(_account(), -100, description="Quillfeather top up")
+    _run()
+    assert _fresh(row).flow_kind == "saving_investing"
+
+
+def test_institution_without_active_accounts_is_not_investing() -> None:
+    _institution("Emptyname")
+    inactive = _institution("Dormantname")
+    _account(inactive, type="broker", is_active=False)
+    a = _account()
+    r1 = _txn(a, -100, description="Emptyname")
+    r2 = _txn(a, -100, description="Dormantname")
+    _run()
+    assert (_fresh(r1).flow_kind, _fresh(r2).flow_kind) == ("spend", "spend")
+
+
+def test_marked_institution_is_investing() -> None:
+    _institution("Alphaname", is_investing=True)
+    marked_card = _institution("Betaname", is_investing=True)
+    _account(marked_card, type="card")
+    a = _account()
+    r1 = _txn(a, -100, description="Alphaname")
+    r2 = _txn(a, -100, description="Betaname")
+    _run()
+    assert (_fresh(r1).flow_kind, _fresh(r2).flow_kind) == ("saving_investing",) * 2
+
+
+def test_query_count_is_bounded() -> None:
+    a = _account()
+    for i in range(8):
+        _txn(a, -100 - i)
+    with CaptureQueriesContext(db_connection) as ctx:
+        _run()
+    first = len(ctx)
+    for i in range(8):
+        _txn(a, -900 - i, flow_hint="fee")
+    with CaptureQueriesContext(db_connection) as ctx:
+        _run()
+    assert len(ctx) <= first + 2  # more rows cost at most a couple of grouped writes
+    assert len(ctx) <= 15
+
+
+def test_stage_wrapper() -> None:
+    a = _account()
+    _txn(a, -100)
+    result = FlowKindStage().run(StageContext())
+    assert result.name == "flow_kind"
+    assert result.counts["classified"] == 1
+
+
+def _converted(account: Account, amount: int, booked_on: date) -> Transaction:
+    return _txn(
+        account,
+        amount,
+        booked_on,
+        reporting_currency="GBP",
+        amount_reporting=amount,
+        fx_source="none",
+    )
+
+
+def test_windowed_run_reclassifies_the_leg_outside_the_window() -> None:
+    cur, card = _account(), _account(type="card")
+    out = _converted(cur, -5000, date(2026, 11, 11))
+    into = _converted(card, 5000, date(2026, 11, 12))
+    _run()  # an earlier full run: both legs by sign
+    assert _fresh(out).flow_kind == "spend"
+    ctx = StageContext(since=date(2026, 11, 12), until=date(2026, 11, 12))
+    TransfersStage().run(ctx)
+    FlowKindStage().run(ctx)
+    assert _fresh(out).flow_kind == _fresh(into).flow_kind == "debt_repayment"
+
+
+def test_windowed_run_reverts_the_outside_leg_when_a_pair_is_removed() -> None:
+    cur, card = _account(), _account(type="card")
+    out = _converted(cur, -5000, date(2026, 11, 11))
+    into = _converted(card, 5000, date(2026, 11, 12))
+    full = StageContext()
+    TransfersStage().run(full)
+    FlowKindStage().run(full)
+    assert _fresh(out).flow_kind == "debt_repayment"
+    Transaction.objects.filter(id=into.id).update(amount=4000, amount_reporting=4000)
+    ctx = StageContext(since=date(2026, 11, 12), until=date(2026, 11, 12))
+    TransfersStage().run(ctx)
+    FlowKindStage().run(ctx)
+    assert not TransferPair.objects.exists()
+    assert _fresh(out).flow_kind == "spend"
+
+
+def test_row_locked_during_the_run_is_not_overwritten(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ledger.services import flow
+
+    a = _account()
+    row = _txn(a, -500)
+    real = flow._investing_names
+
+    def lock_then_names() -> dict[int, str]:
+        Transaction.objects.filter(id=row.id).update(flow_kind="transfer", flow_kind_locked=True)
+        return real()
+
+    monkeypatch.setattr(flow, "_investing_names", lock_then_names)
+    _run()
+    assert _fresh(row).flow_kind == "transfer"

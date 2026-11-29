@@ -17,6 +17,7 @@ from connections.services.ingest import ingest_connection
 from ledger.pipeline import StageContext, StageResult
 from ledger.services.balances import snapshot_balances
 from ledger.services.failures import record_connection_failure, record_connection_ok
+from ledger.services.flow import classify_window
 from ledger.services.fx import convert_to_reporting, ensure_rates
 from ledger.services.normalise import normalise
 from ledger.services.transfers import match_window
@@ -186,6 +187,15 @@ class TransfersStage:
 
     def run(self, ctx: StageContext) -> StageResult:
         return match_window(ctx)
+
+
+class FlowKindStage:
+    """Decide each booked row's flow kind (spec S4.7)."""
+
+    name = "flow_kind"
+
+    def run(self, ctx: StageContext) -> StageResult:
+        return classify_window(ctx)
 
 
 class FxRatesTask:

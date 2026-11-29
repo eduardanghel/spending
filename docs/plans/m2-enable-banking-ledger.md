@@ -1100,9 +1100,9 @@ while holding a card account; both count). Counts by kind and `unmatched`.
 Pending rows keep a blank kind. Each row's `FlowInput.hint` is its `flow_hint` column
 (task 5.3); the descriptor passed in is the row's `description`, else its `merchant`.
 
-- [ ] **Step 1: Failing tests** — `test_locked_row_kept`, `test_both_legs_of_a_pair_share_kind`, `test_rerun_is_idempotent`, `test_unmatched_reason_cleared_once_paired`, `test_never_overwrites_ambiguous_reason`, `test_pending_rows_unclassified`.
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Run flow-kind classification in the sync`
+- [x] **Step 1: Failing tests** — `test_locked_row_kept`, `test_both_legs_of_a_pair_share_kind`, `test_rerun_is_idempotent`, `test_unmatched_reason_cleared_once_paired`, `test_never_overwrites_ambiguous_reason`, `test_pending_rows_unclassified`.
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5: Commit** — `Run flow-kind classification in the sync`
 
 ### Task 5.5: Acceptance tests for chunk 5
 

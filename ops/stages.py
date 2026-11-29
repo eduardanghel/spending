@@ -3,11 +3,11 @@
 from ledger.pipeline import Stage
 from ledger.stages import (
     BalancesStage,
+    FlowKindStage,
     FxRatesTask,
     FxStage,
     IngestStage,
     NormaliseStage,
-    PlaceholderStage,
     TransfersStage,
 )
 
@@ -17,6 +17,6 @@ SYNC_STAGES: list[Stage] = [
     BalancesStage(),
     FxStage(),
     TransfersStage(),
-    PlaceholderStage("flow_kind"),
+    FlowKindStage(),
 ]
 DAILY_TASKS: list[Stage] = [FxRatesTask()]
