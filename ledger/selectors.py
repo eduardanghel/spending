@@ -12,7 +12,7 @@ from datetime import date
 from decimal import Decimal
 
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 
 from connections.models import Account, BalanceSnapshot
 from ledger.domain.totals import BOOKED, TotalRow, Totals, totals
@@ -180,3 +180,22 @@ def spend_on(day: date, currency: str) -> list[tuple[str, int]]:
         status=BOOKED, flow_kind=FlowKind.SPEND, amount__lt=0, booked_on=day, currency=currency
     ).values_list("merchant", "amount")
     return [(merchant, -amount) for merchant, amount in rows]
+
+
+def transactions(
+    *, category: int | None, account: int | None, trip: int | None, q: str
+) -> QuerySet[Transaction]:
+    """Rows for the app's list. Filters are ANDed. A parent category also matches its
+    children, because the summary shows parents with their children rolled up. The caller
+    orders and pages."""
+    rows = Transaction.objects.select_related("account", "category", "trip")
+    if category is not None:
+        rows = rows.filter(Q(category_id=category) | Q(category__parent_id=category))
+    if account is not None:
+        rows = rows.filter(account_id=account)
+    if trip is not None:
+        rows = rows.filter(trip_id=trip)
+    q = q.strip()
+    if q:
+        rows = rows.filter(Q(merchant__icontains=q) | Q(description__icontains=q))
+    return rows

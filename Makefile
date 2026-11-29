@@ -1,4 +1,4 @@
-.PHONY: check lint type test db fmt hooks promote
+.PHONY: schema check lint type test db fmt hooks promote
 
 check: lint type test   ## everything CI runs for Python
 
@@ -25,3 +25,6 @@ hooks:   ## enable the repo's commit-msg hook
 
 promote:   ## fast-forward main to the last staging deploy and deploy prod
 	.github/workflows/scripts/promote.sh
+
+schema:   ## regenerate openapi.yaml (a test fails when it is stale)
+	SERVICE_ROLE=api uv run python manage.py spectacular --file openapi.yaml --validate --fail-on-warn

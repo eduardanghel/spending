@@ -701,10 +701,10 @@ the Apple sign-in settings, then clear the first inbox.
 - Modify: `pyproject.toml` (`drf-spectacular>=0.30.0`), `uv.lock`, `spending/settings.py` (`DEFAULT_SCHEMA_CLASS`), `spending/api_urls.py` (`GET /api/v1/schema` via `SpectacularAPIView`, authenticated)
 - Test: `tests/api/__init__.py`, `tests/api/test_api_base.py`
 
-- [ ] **Step 1: Check drf-spectacular on Django 6.1 first.** `uv add drf-spectacular` and `uv run python manage.py spectacular --file /tmp/s.yaml --validate --fail-on-warn`. If it errors on Django 6.1, stop the chunk and return `needs_approval`, proposing either pinning a fork or writing the schema by hand (S§9 K4).
-- [ ] **Step 2: Write failing tests**: `test_every_route_needs_auth` (walk `get_resolver(build_urlpatterns("api"))`, and every `api/v1/` route except `auth/apple`, `auth/refresh` and `auth/logout` gives 401 without a token, for each of its methods), `test_no_float_in_any_response` (helper `assert_no_float(obj)`, applied to every GET in `tests/api` through a shared fixture `api_client`), and `test_openapi_up_to_date` (generate and compare with the committed `openapi.yaml`; the failure message names `make schema`).
-- [ ] **Step 3: Run** `uv run pytest tests/api -q`. Expected: FAIL. Implement, add a `make schema` target, regenerate, then run again. Expected: PASS.
-- [ ] **Step 4: Commit** "Add the API's money field, pagination and schema".
+- [x] **Step 1: Check drf-spectacular on Django 6.1 first.** `uv add drf-spectacular` and `uv run python manage.py spectacular --file /tmp/s.yaml --validate --fail-on-warn`. If it errors on Django 6.1, stop the chunk and return `needs_approval`, proposing either pinning a fork or writing the schema by hand (S§9 K4).
+- [x] **Step 2: Write failing tests**: `test_every_route_needs_auth` (walk `get_resolver(build_urlpatterns("api"))`, and every `api/v1/` route except `auth/apple`, `auth/refresh` and `auth/logout` gives 401 without a token, for each of its methods), `test_no_float_in_any_response` (helper `assert_no_float(obj)`, applied to every GET in `tests/api` through a shared fixture `api_client`), and `test_openapi_up_to_date` (generate and compare with the committed `openapi.yaml`; the failure message names `make schema`).
+- [x] **Step 3: Run** `uv run pytest tests/api -q`. Expected: FAIL. Implement, add a `make schema` target, regenerate, then run again. Expected: PASS.
+- [x] **Step 4: Commit** "Add the API's money field, pagination and schema".
 
 ### Task 11.2: Summary and widget
 
@@ -717,8 +717,8 @@ the Apple sign-in settings, then clear the first inbox.
 - Consumes: `month_summary` (7.2).
 - Produces: `GET /api/v1/summary?month=YYYY-MM` (default current; a bad month gives 400) returning spend, income, the moved kinds, previous spend to date, top 5 categories `{id, name, spend}`, budgets, `unconverted`, `pending_excluded` and `review_count`. `GET /api/v1/widget` returns `{month_spend, budget_percent, top_categories[3]}`, where `budget_percent` is total spend over the sum of limits, rounded down, or null.
 
-- [ ] **Step 1: Write failing tests**: `test_summary_equals_selector`, `test_summary_bad_month_400`, `test_widget_top_three`. Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Commit** "Serve the month summary and widget".
+- [x] **Step 1: Write failing tests**: `test_summary_equals_selector`, `test_summary_bad_month_400`, `test_widget_top_three`. Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Commit** "Serve the month summary and widget".
 
 ### Task 11.3: Transactions list and connections
 
@@ -731,14 +731,14 @@ the Apple sign-in settings, then clear the first inbox.
 - Produces: `GET /api/v1/transactions` items `{id, booked_on, merchant, amount{amount,currency}, amount_reporting{...}|null, original{...}|null, fx_rate (string)|null, fx_source, flow_kind, category, category_source, trip, account{id,name}, status, needs_review}`.
   `GET /api/v1/connections` returns `{id, institution, status, last_synced_at, consent_expires_at, last_error_code}`. `last_error` is shown only as its code token, never free text.
 
-- [ ] **Step 1: Write failing tests**: `test_cursor_pages_are_stable_with_equal_dates`, `test_filters_and`, `test_q_matches_merchant_or_description_case_insensitive`, `test_fx_rate_is_string`, `test_connections_hide_free_text_error`. Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Commit** "Serve transactions and connection health".
+- [x] **Step 1: Write failing tests**: `test_cursor_pages_are_stable_with_equal_dates`, `test_filters_and`, `test_q_matches_merchant_or_description_case_insensitive`, `test_fx_rate_is_string`, `test_connections_hide_free_text_error`. Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Commit** "Serve transactions and connection health".
 
 ### Task 11.4: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_api_reads.py`. A fixture `api_token` mints tokens for a throwaway user (task 10.4's pattern). `test_summary_matches_selector_on_staging` GETs `/api/v1/summary` and compares it with `month_summary` computed in the test (staging data, whatever it holds). `test_transactions_page_on_staging` creates 3 synthetic rows, GETs with `account=<id>&limit=2` and follows the cursor: 3 rows in total, newest first. `test_unauthenticated_401_on_staging` checks `/api/v1/summary` without a token.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check the first API reads on staging".
+- [x] **Step 1: Write** `tests/acceptance/test_api_reads.py`. A fixture `api_token` mints tokens for a throwaway user (task 10.4's pattern). `test_summary_matches_selector_on_staging` GETs `/api/v1/summary` and compares it with `month_summary` computed in the test (staging data, whatever it holds). `test_transactions_page_on_staging` creates 3 synthetic rows, GETs with `account=<id>&limit=2` and follows the cursor: 3 rows in total, newest first. `test_unauthenticated_401_on_staging` checks `/api/v1/summary` without a token.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check the first API reads on staging".
 
 ## Chunk 12: API reads for the inbox and insights
 

@@ -1,0 +1,260 @@
+"""The API's shared glue: auth on every route, no floats, money, paging and the schema."""
+
+import datetime as dt
+import re
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+import yaml
+from django.core.management import call_command
+from django.http import HttpResponse
+from django.urls import URLPattern, URLResolver, path
+from django.urls.resolvers import RoutePattern, get_resolver
+from drf_spectacular.generators import SchemaGenerator
+from drf_spectacular.utils import extend_schema
+from rest_framework import serializers
+from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.test import APIClient, APIRequestFactory
+from rest_framework.views import APIView
+
+from ledger.models import Transaction
+from spending.api import KeysetPagination, MoneyField
+from spending.urls import build_urlpatterns
+from tests.api.conftest import CheckedClient, assert_no_float, check_body
+
+pytestmark = pytest.mark.urls("tests.urlconfs.api")
+
+OPEN_ROUTES = {"api/v1/auth/apple", "api/v1/auth/refresh", "api/v1/auth/logout"}
+SAMPLES = {"int": "1", "str": "x", "slug": "x", "uuid": str(uuid.uuid4()), "path": "x"}
+
+
+def _routes(patterns: list[Any], prefix: str = "") -> list[tuple[str, Any]]:
+    found: list[tuple[str, Any]] = []
+    for p in patterns:
+        assert isinstance(p.pattern, RoutePattern), f"cannot exercise regex route {p.pattern}"
+        route = prefix + str(p.pattern)
+        if isinstance(p, URLResolver):
+            found += _routes(p.url_patterns, route)
+        else:
+            assert isinstance(p, URLPattern)
+            found.append((route, p.callback))
+    return found
+
+
+def _fill(route: str) -> str:
+    def sample(m: re.Match[str]) -> str:
+        converter = m.group(1) or "str"
+        assert converter in SAMPLES, f"no sample for converter {converter!r} in {route}"
+        return SAMPLES[converter]
+
+    return "/" + re.sub(r"<(?:(\w+):)?\w+>", sample, route)
+
+
+def _methods(callback: Any) -> list[str]:
+    if hasattr(callback, "actions"):
+        return sorted(callback.actions)
+    cls = getattr(callback, "cls", None)
+    assert cls is not None, f"cannot tell the methods of {callback}"
+    # OPTIONS and HEAD are left out: DRF answers them for every view, so they add nothing.
+    return [m for m in cls.http_method_names if m not in ("options", "head") and hasattr(cls, m)]
+
+
+def test_every_route_needs_auth(anon_client: APIClient) -> None:
+    resolver = get_resolver("tests.urlconfs.api")
+    assert [str(p.pattern) for p in resolver.url_patterns] == [
+        str(p.pattern) for p in build_urlpatterns("api")
+    ]
+    routes = [(r, cb) for r, cb in _routes(resolver.url_patterns) if r.startswith("api/v1/")]
+    assert {"api/v1/auth/me", "api/v1/schema"} <= {r for r, _ in routes}
+    checked = 0
+    for route, callback in routes:
+        if route in OPEN_ROUTES:
+            continue
+        methods = _methods(callback)
+        assert methods, f"{route} has no methods to check"
+        for method in methods:
+            response = anon_client.generic(method.upper(), _fill(route))
+            status = response.status_code
+            assert status == 401, f"{method.upper()} {route} -> {status}"
+            checked += 1
+    assert checked >= 2
+
+
+def test_assert_no_float_catches_floats() -> None:
+    assert_no_float({"a": [1, {"b": "1.5"}], "c": None})
+    with pytest.raises(AssertionError):
+        assert_no_float({"a": [{"b": 1.5}]})
+
+
+def test_body_check_rejects_a_float_literal() -> None:
+    check_body(HttpResponse(b'{"amount": 100}', content_type="application/json"))
+    with pytest.raises(AssertionError):
+        check_body(HttpResponse(b'{"amount": 1.0}', content_type="application/json"))
+
+
+def test_no_float_in_any_response(api_client: CheckedClient) -> None:
+    # The client checks every GET; this one proves it is wired up on real endpoints.
+    assert api_client.get("/api/v1/auth/me").status_code == 200
+    assert api_client.get("/api/v1/schema", HTTP_ACCEPT="application/json").status_code == 200
+
+
+def test_schema_is_served_with_bearer_auth(api_client: CheckedClient) -> None:
+    doc = yaml.safe_load(api_client.get("/api/v1/schema").content)
+    scheme = doc["components"]["securitySchemes"]["bearerAuth"]
+    assert scheme == {"type": "http", "scheme": "bearer"}
+
+
+def test_money_field_becomes_a_reusable_money_component() -> None:
+    class Row(serializers.Serializer[Any]):
+        price = MoneyField("amount", "currency")
+        other = MoneyField("amount", "currency")
+
+    class RowView(APIView):
+        @extend_schema(responses=Row)
+        def get(self, request: Request) -> Response:
+            return Response({})
+
+    doc = SchemaGenerator(patterns=[path("t", RowView.as_view())]).get_schema(public=True)  # type: ignore[no-untyped-call]
+    money = doc["components"]["schemas"]["Money"]
+    assert money["properties"]["amount"]["type"] == "integer"
+    assert money["properties"]["amount"]["format"] == "int64"
+    assert money["properties"]["currency"]["type"] == "string"
+    price = doc["components"]["schemas"]["Row"]["properties"]["price"]
+    assert price["nullable"] is True and price["readOnly"] is True
+    assert "Money" in str(price)
+
+
+def test_openapi_up_to_date(tmp_path: Path) -> None:
+    fresh = tmp_path / "openapi.yaml"
+    call_command(
+        "spectacular",
+        "--urlconf",
+        "tests.urlconfs.api",
+        "--file",
+        str(fresh),
+        "--validate",
+        "--fail-on-warn",
+    )
+    committed = Path(__file__).parents[2] / "openapi.yaml"
+    assert committed.read_bytes() == fresh.read_bytes(), "openapi.yaml is stale: run `make schema`"
+
+
+def test_money_field() -> None:
+    field = MoneyField("amount", "currency")
+    assert field.to_representation(SimpleNamespace(amount=-1234, currency="GBP")) == {
+        "amount": -1234,
+        "currency": "GBP",
+    }
+    assert field.to_representation(SimpleNamespace(amount=None, currency="GBP")) is None
+    assert field.read_only
+
+
+def test_money_field_with_other_attribute_names() -> None:
+    field = MoneyField("amount_gbp", "reporting_currency")
+    obj = SimpleNamespace(amount_gbp=5, reporting_currency="GBP", amount=1, currency="USD")
+    assert field.to_representation(obj) == {"amount": 5, "currency": "GBP"}
+
+
+# --- keyset paging ---------------------------------------------------------------------
+
+
+def _page(rows: Any, query: str = "") -> tuple[list[Transaction], Any]:
+    request = Request(APIRequestFactory().get("/api/v1/x" + query))
+    paginator = KeysetPagination()
+    page = paginator.paginate_queryset(rows, request)
+    return page, paginator.get_paginated_response([t.pk for t in page]).data
+
+
+def _walk(limit: int) -> list[list[int]]:
+    pages: list[list[int]] = []
+    query = f"?limit={limit}"
+    while True:
+        page, data = _page(Transaction.objects.all(), query)
+        pages.append([t.pk for t in page])
+        assert data["previous"] is None
+        if data["next"] is None:
+            return pages
+        query = "?" + urlparse(data["next"]).query
+        assert f"limit={limit}" in query
+
+
+@pytest.mark.django_db
+def test_keyset_pages_cover_every_row_once_with_shared_dates(
+    make_txn: Callable[..., Transaction],
+) -> None:
+    days = [dt.date(2026, 11, 3)] * 7 + [dt.date(2026, 11, 2)] * 2 + [dt.date(2026, 11, 1)] * 4
+    # Insert out of order so id order and date order disagree.
+    for day in reversed(days):
+        make_txn(booked_on=day)
+    rows = sorted(Transaction.objects.all(), key=lambda t: (t.booked_on, t.pk), reverse=True)
+    expected = [t.pk for t in rows]
+    for limit in (1, 3, 5, 13, 100):
+        pages = _walk(limit)
+        assert [pk for page in pages for pk in page] == expected
+        assert all(len(p) <= limit for p in pages)
+
+
+@pytest.mark.django_db
+def test_keyset_exact_multiple_has_no_empty_last_page(
+    make_txn: Callable[..., Transaction],
+) -> None:
+    for _ in range(4):
+        make_txn()
+    assert [len(p) for p in _walk(2)] == [2, 2]
+
+
+@pytest.mark.django_db
+def test_keyset_stable_when_new_rows_arrive(make_txn: Callable[..., Transaction]) -> None:
+    for _ in range(4):
+        make_txn()
+    first, data = _page(Transaction.objects.all(), "?limit=2")
+    make_txn(booked_on=dt.date(2026, 12, 1))  # newest row lands between page loads
+    second, _ = _page(Transaction.objects.all(), "?" + urlparse(data["next"]).query)
+    assert not {t.pk for t in first} & {t.pk for t in second}
+    assert len(second) == 2
+
+
+@pytest.mark.django_db
+def test_keyset_limit_defaults_and_caps(make_txn: Callable[..., Transaction]) -> None:
+    for _ in range(105):
+        make_txn()
+    assert len(_page(Transaction.objects.all())[0]) == 50
+    assert len(_page(Transaction.objects.all(), "?limit=1000")[0]) == 100
+    with pytest.raises(ValidationError):
+        _page(Transaction.objects.all(), "?limit=abc")
+    with pytest.raises(ValidationError):
+        _page(Transaction.objects.all(), "?limit=0")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "cursor", ["!!!", "bm90LWEtY3Vyc29y", "MjAyNi0xMy0wMXwx", "MjAyNi0xMS0wMXx4", "é"]
+)
+def test_keyset_malformed_cursor_is_a_client_error(cursor: str) -> None:
+    with pytest.raises(NotFound):
+        _page(Transaction.objects.all(), f"?cursor={cursor}")
+
+
+@pytest.mark.django_db
+def test_keyset_next_link_keeps_other_query_params(make_txn: Callable[..., Transaction]) -> None:
+    for _ in range(3):
+        make_txn()
+    _, data = _page(Transaction.objects.all(), "?limit=2&x=1")
+    query = parse_qs(urlparse(data["next"]).query)
+    assert query["x"] == ["1"] and query["limit"] == ["2"] and "cursor" in query
+
+
+def test_keyset_schema_describes_the_envelope_and_params() -> None:
+    paginator = KeysetPagination()
+    schema = paginator.get_paginated_response_schema({"type": "array"})
+    assert set(schema["properties"]) == {"next", "previous", "results"}
+    params = {p["name"]: p for p in paginator.get_schema_operation_parameters(None)}  # type: ignore[arg-type]
+    assert params["limit"]["schema"]["maximum"] == 100
+    assert "cursor" in params
