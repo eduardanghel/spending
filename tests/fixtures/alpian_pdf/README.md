@@ -30,3 +30,4 @@ transactions 42.5, 119.1, 195.6, 283.5, 396.9, 453.5, 515.9.
 | `currency_after_subtotal.pdf` | after the Overview rows, a `Total` line, then `GBP 5.00 0.00 0.00 5.00` |
 | `second_iban.pdf` | `Correspondent IBAN GB82WEST12345698765432` (valid checksum) above the title |
 | `bad_iban.pdf` | the account IBAN is `CH5604835012345678008`, which fails the mod-97 check |
+| `symbol_amount.pdf` | the first row's credit reads `$50.00`, a currency symbol in a CHF cell |

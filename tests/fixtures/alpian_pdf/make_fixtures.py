@@ -2,6 +2,7 @@
 
 import datetime as dt
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from fpdf import FPDF
@@ -38,6 +39,14 @@ TABLE_ROWS = [
         "Payment",
     ),
 ]
+# The first row with its credit printed after a currency symbol, in a CHF table.
+SYMBOL_ROWS = [
+    (
+        ("2026-10-05", "2026-10-05", "Incoming Payment", "A. Example", "0.00", "$50.00", "150.00"),
+        None,
+    ),
+    TABLE_ROWS[1],
+]
 
 
 def _build(
@@ -52,8 +61,13 @@ def _build(
     rows_per_page: int | None = None,
     first_row: int = 42,
     wrap_gap: int = 4,
+    rows: Sequence[tuple[tuple[str, ...], str | None]] | None = None,
+    encoding: str = "",
 ) -> None:
+    table = TABLE_ROWS if rows is None else rows
     pdf = FPDF(unit="mm", format="A4")
+    if encoding:  # "windows-1252" can draw a euro sign, the default latin-1 can't
+        pdf.core_fonts_encoding = encoding
     pdf.set_creation_date(dt.datetime(2026, 11, 1, tzinfo=dt.UTC))
     pdf.set_compression(False)
     pdf.set_auto_page_break(False)
@@ -84,9 +98,9 @@ def _build(
             pdf.text(x, 72 + 6 * i, cell)
 
     # Each transactions page repeats the column header and carries the footer, if any.
-    per_page = rows_per_page or len(TABLE_ROWS)
+    per_page = rows_per_page or len(table)
     header = [debit_header if h == "Debit" else h for h in TABLE_HEADER]
-    for first in range(0, len(TABLE_ROWS), per_page):
+    for first in range(0, len(table), per_page):
         pdf.add_page()
         if first == 0:
             pdf.set_font("Helvetica", "B", 12)
@@ -96,7 +110,7 @@ def _build(
             pdf.text(x, 35, label)
         pdf.set_font("Helvetica", size=8)
         y = first_row
-        for values, wrapped in TABLE_ROWS[first : first + per_page]:
+        for values, wrapped in table[first : first + per_page]:
             for x, cell in zip(TABLE_X, values, strict=True):
                 pdf.text(x, y, cell)
             if wrapped:
@@ -118,6 +132,7 @@ def make(out_dir: Path | None = None) -> None:
     _build(out / "currency_after_subtotal.pdf", overview_tail=OVERVIEW_TAIL)
     _build(out / "second_iban.pdf", above_title=f"Correspondent IBAN {OTHER_IBAN}")
     _build(out / "bad_iban.pdf", iban=BAD_IBAN)
+    _build(out / "symbol_amount.pdf", rows=SYMBOL_ROWS)
 
 
 if __name__ == "__main__":

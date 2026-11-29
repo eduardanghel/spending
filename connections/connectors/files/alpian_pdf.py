@@ -29,7 +29,11 @@ from connections.domain.statements import (
     StatementBalance,
     StatementError,
     StatementRow,
+    check_running_balances,
     check_running_total,
+    check_sum,
+    debit_credit_amount,
+    debit_credit_direction,
     parse_amount,
     statement_account_id,
 )
@@ -144,19 +148,10 @@ def _cells(line: Line, starts: Sequence[int]) -> list[str]:
 
 
 def _money(text: str, currency: str) -> int:
+    """An amount in the table's own currency, which may carry a sign. A currency symbol
+    is `_Bad`: "$50.00" in a CHF column must not be read as francs."""
     try:
-        value = parse_amount(text, currency)
-    except ValueError:
-        raise _Bad from None
-    if value < 0:
-        raise _Bad
-    return value
-
-
-def _money_signed(text: str, currency: str) -> int:
-    """A running balance, which may be negative."""
-    try:
-        return parse_amount(text, currency)
+        return parse_amount(text, currency, symbols=False)
     except ValueError:
         raise _Bad from None
 
@@ -234,8 +229,11 @@ def _overview(first: list[Line]) -> dict[str, _Totals]:
             raise _Bad from None
         if currency in totals or not all(cells):
             raise _Bad
-        start, end = _money_signed(cells[1], currency), _money_signed(cells[4], currency)
-        credits, debits = _money(cells[2], currency), _money(cells[3], currency)
+        start, credits, debits, end = (_money(cell, currency) for cell in cells[1:5])
+        try:
+            debit_credit_amount(debits, credits)  # signed totals would flip a direction
+        except ValueError:
+            raise _Bad from None
         totals[currency] = _Totals(start, credits, debits, end)
     if not totals:
         raise _Bad
@@ -293,19 +291,26 @@ def _rows(table: _Table, currency: str, totals: _Totals) -> _Account:
         else:
             raise _Bad
     account = _Account()
-    balance, credits, debits = totals.start, 0, 0
+    amounts: list[int] = []
+    balances: list[int] = []
+    credits: list[int] = []
+    debits: list[int] = []
     for index, cells in enumerate(joined):
         if not _DATE.fullmatch(cells[_BOOKED]) or not cells[_BALANCE]:
             raise _Bad
         booked = _date(cells[_BOOKED])
         value = _date(cells[_VALUE]) if cells[_VALUE] else None
         debit, credit = _money(cells[_DEBIT], currency), _money(cells[_CREDIT], currency)
-        if balance + credit - debit != _money_signed(cells[_BALANCE], currency):
-            raise _Mismatch
-        balance += credit - debit
-        credits += credit
-        debits += debit
-        if (debit == 0) == (credit == 0):
+        try:
+            amount = debit_credit_amount(debit, credit)
+            direction = debit_credit_direction(debit, credit)
+        except ValueError:
+            raise _Bad from None
+        amounts.append(amount)
+        balances.append(_money(cells[_BALANCE], currency))
+        credits.append(credit)
+        debits.append(debit)
+        if direction is None:
             account.rejected.append(Rejected(index, "ambiguous_direction"))
             continue
         kind, narrative = cells[_TYPE], cells[_NARRATIVE]
@@ -313,14 +318,19 @@ def _rows(table: _Table, currency: str, totals: _Totals) -> _Account:
             StatementRow(
                 booked_on=booked,
                 value_on=value,
-                amount=credit - debit,
+                amount=amount,
                 currency=currency,
                 description=f"{kind}: {narrative}" if kind and narrative else kind or narrative,
                 merchant_raw=narrative,
                 external_id=None,
             )
         )
-    if (credits, debits, balance) != (totals.credits, totals.debits, totals.end):
+    if not (
+        check_running_balances(totals.start, amounts, balances)
+        and check_sum(credits, totals.credits)
+        and check_sum(debits, totals.debits)
+        and check_running_total(totals.start, amounts, totals.end)
+    ):
         raise _Mismatch
     return account
 
@@ -338,7 +348,8 @@ def _read(pdf: Any) -> Statement:
         raise _Bad  # a currency with rows but no Overview line
     accounts: list[StatementAccount] = []
     for currency, totals in overview.items():
-        if not check_running_total(totals.start, [totals.credits, -totals.debits], totals.end):
+        movement = debit_credit_amount(totals.debits, totals.credits)
+        if not check_running_total(totals.start, [movement], totals.end):
             raise _Mismatch
         table = tables.get(currency, _Table())
         account = _rows(table, currency, totals)
