@@ -1,7 +1,7 @@
 import random
 from typing import Any
 
-from ledger.domain.totals import TotalRow, Totals, totals
+from ledger.domain.totals import CategoryRow, TotalRow, Totals, spend_by_category, totals
 
 GBP = "GBP"
 
@@ -124,3 +124,77 @@ def test_total_equals_sum_of_rows() -> None:
     )
     assert t.pending_excluded == sum(1 for r in rows if r.status == "pending")
     assert t.needs_review == sum(1 for r in rows if r.status == "booked" and r.needs_review)
+
+
+def crow(
+    category_id: int | None, reporting: int | None = -1000, kind: str = "spend", **over: Any
+) -> CategoryRow:
+    base = row(reporting, kind, **over)
+    return CategoryRow(
+        base.amount_reporting,
+        base.reporting_currency,
+        base.amount,
+        base.flow_kind,
+        base.status,
+        base.needs_review,
+        category_id,
+    )
+
+
+def test_refund_nets_its_category() -> None:
+    rows = [crow(1, -5000), crow(1, 1500, "refund"), crow(2, -700)]
+    assert spend_by_category(rows, parents={1: None, 2: None}, currency=GBP) == {1: 3500, 2: 700}
+
+
+def test_child_rolls_up_into_parent() -> None:
+    rows = [crow(1, -100), crow(2, -250), crow(3, -50)]
+    result = spend_by_category(rows, parents={1: None, 2: 1, 3: 1}, currency=GBP)
+    assert result == {1: 400, 2: 250, 3: 50}
+
+
+def test_unknown_category_is_top_level_and_none_is_uncategorised() -> None:
+    rows = [crow(99, -100), crow(None, -40)]
+    assert spend_by_category(rows, parents={}, currency=GBP) == {99: 100, None: 40}
+
+
+def test_pending_unconverted_and_moved_rows_are_ignored() -> None:
+    rows = [
+        crow(1, -100, status="pending"),
+        crow(1, None),
+        crow(1, -100, reporting_currency="USD"),
+        crow(1, -100, "transfer"),
+        crow(1, -100, ""),
+    ]
+    assert spend_by_category(rows, parents={1: None}, currency=GBP) == {}
+
+
+def test_top_level_plus_none_equals_spend_total() -> None:
+    parents: dict[int, int | None] = {1: None, 2: None, 3: 1, 4: 1, 5: 2}
+    kinds = [
+        "spend",
+        "fee",
+        "refund",
+        "income",
+        "interest",
+        "transfer",
+        "debt_repayment",
+        "saving_investing",
+        "",
+    ]
+    for seed in range(200):
+        rng = random.Random(seed)  # noqa: S311 - a fixed-seed test oracle
+        rows = []
+        for _ in range(rng.randint(0, 40)):
+            amount = rng.randint(-20000, 20000)
+            rows.append(
+                crow(
+                    rng.choice([None, 1, 2, 3, 4, 5, 77]),
+                    None if rng.random() < 0.1 else amount,
+                    rng.choice(kinds),
+                    status=rng.choice(["booked", "booked", "pending"]),
+                    reporting_currency=rng.choice([GBP, GBP, GBP, "USD"]),
+                )
+            )
+        result = spend_by_category(rows, parents=parents, currency=GBP)
+        top = sum(v for k, v in result.items() if k is not None and parents.get(k) is None)
+        assert top + result.get(None, 0) == totals(rows, currency=GBP).spend, seed

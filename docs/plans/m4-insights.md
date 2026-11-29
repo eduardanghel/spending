@@ -506,11 +506,11 @@ the Apple sign-in settings, then clear the first inbox.
   `spend_by_category(rows: Iterable[CategoryRow], *, parents: Mapping[int, int | None], currency: str) -> dict[int | None, int]`.
   It holds each child's own spend and each top-level category's rolled-up spend, and `None` is uncategorised.
 
-- [ ] **Step 1: Write failing tests**: `test_top_level_plus_none_equals_spend_total` (a property-style loop over 200 seeded random row sets built with `random.Random(n)`, mixing kinds, signs, pending and unconverted rows), `test_refund_nets_its_category`, `test_child_rolls_up_into_parent`.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/domain/test_totals.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** by reusing `totals()`'s kind rules through one shared helper `_spend_value(row, currency) -> int | None`, so the two can't drift.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Break spend down by category with the same rules as the total".
+- [x] **Step 1: Write failing tests**: `test_top_level_plus_none_equals_spend_total` (a property-style loop over 200 seeded random row sets built with `random.Random(n)`, mixing kinds, signs, pending and unconverted rows), `test_refund_nets_its_category`, `test_child_rolls_up_into_parent`.
+- [x] **Step 2: Run** `uv run pytest tests/ledger/domain/test_totals.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement** by reusing `totals()`'s kind rules through one shared helper `_spend_value(row, currency) -> int | None`, so the two can't drift.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Break spend down by category with the same rules as the total".
 
 ### Task 7.2: Month summary selector
 

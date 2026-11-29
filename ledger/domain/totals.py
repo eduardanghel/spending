@@ -8,7 +8,7 @@ never treated as zero. Pending rows are only counted. A booked row with a blank 
 not classified yet, so it is in no sum until the classifier gives it one.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from ledger.domain.flow import (
@@ -39,6 +39,11 @@ class TotalRow:
 
 
 @dataclass(frozen=True, slots=True)
+class CategoryRow(TotalRow):
+    category_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class Totals:
     currency: str
     spend: int
@@ -47,6 +52,23 @@ class Totals:
     unconverted: int
     pending_excluded: int
     needs_review: int
+
+
+def _spend_value(row: TotalRow, currency: str) -> int | None:
+    """What a row adds to spend (negated amount), or None if it adds nothing.
+
+    The one place that decides which rows are spend, shared by `totals` and
+    `spend_by_category` so the two cannot drift.
+    """
+    if row.status == PENDING:
+        return None
+    value = row.amount_reporting
+    if value is None or row.reporting_currency != currency:
+        return None
+    kind = row.flow_kind
+    if kind in _SPEND_KINDS or (kind == INTEREST and value < 0):
+        return -value
+    return None
 
 
 def totals(rows: Iterable[TotalRow], *, currency: str) -> Totals:
@@ -63,10 +85,33 @@ def totals(rows: Iterable[TotalRow], *, currency: str) -> Totals:
             unconverted += 1
             continue
         kind = row.flow_kind
-        if kind in _SPEND_KINDS or (kind == INTEREST and value < 0):
-            spend -= value
+        spend_value = _spend_value(row, currency)
+        if spend_value is not None:
+            spend += spend_value
         elif kind in (INCOME, INTEREST):
             income += value
         elif kind in moved:
             moved[kind] += value
     return Totals(currency, spend, income, moved, unconverted, pending_excluded, needs_review)
+
+
+def spend_by_category(
+    rows: Iterable[CategoryRow], *, parents: Mapping[int, int | None], currency: str
+) -> dict[int | None, int]:
+    """Spend per category, using the same row rules as `totals`.
+
+    A child holds its own spend and also adds it to its parent. A category missing
+    from `parents` counts as top-level, so no row drops out of the sum. `None` is
+    uncategorised.
+    """
+    result: dict[int | None, int] = {}
+    for row in rows:
+        value = _spend_value(row, currency)
+        if value is None:
+            continue
+        key = row.category_id
+        result[key] = result.get(key, 0) + value
+        parent = parents.get(key) if key is not None else None
+        if parent is not None:
+            result[parent] = result.get(parent, 0) + value
+    return result
