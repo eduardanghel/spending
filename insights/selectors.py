@@ -4,16 +4,18 @@ from calendar import monthrange
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date, timedelta
+from decimal import Decimal
 
 from django.conf import settings
-from django.db.models import Max
+from django.db.models import Max, Q
 
 from connections.models import Account, BalanceSnapshot
-from insights.domain import debt
+from insights.domain import debt, subscriptions
 from insights.domain.budgets import BudgetLine, budget_lines
 from insights.domain.debt import Projection, Terms
 from insights.domain.networth import GROUP_OF, AccountMeta, NetWorthDay, SnapshotPoint, series
-from insights.models import Budget
+from insights.models import Budget, Subscription
+from ledger import selectors as ledger_selectors
 from ledger.domain.totals import (
     CategoryRow,
     Totals,
@@ -189,4 +191,129 @@ def month_summary(month: date, *, today: date) -> MonthSummary:
         top_categories=ranked[:TOP_CATEGORY_COUNT],
         budgets=budget_lines(budget_limits(month), by_category, currency),
         uncategorised=uncategorised,
+    )
+
+
+# --- review inbox (spec S4.4) ---------------------------------------------------------------
+
+_PREFIXES = ("sub", "txn")
+# A price rise is a question only while the series is still tracked (new or active).
+WAITING_SUBSCRIPTIONS = Q(status=Subscription.Status.NEW) | Q(
+    price_rise_pending=True,
+    status__in=[Subscription.Status.NEW, Subscription.Status.ACTIVE],
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewItem:
+    """One thing waiting on Eddie. `id` is opaque to callers: `txn:<id>` or `sub:<id>`.
+
+    `amount` is signed minor units of `currency`; a subscription's is negative (money out).
+    """
+
+    id: str
+    kind: str
+    created: date
+    transaction_id: int | None
+    subscription_id: int | None
+    merchant: str
+    amount: int
+    currency: str
+    suggestion_id: int | None
+    confidence: Decimal | None
+
+
+SortKey = tuple[int, str, int]
+
+
+def _key(created: date, item_id: str) -> SortKey:
+    """Newest first; on the same day subscriptions before transactions, then higher id first."""
+    prefix, sep, number = item_id.partition(":")
+    if not sep or prefix not in _PREFIXES or not number.isdigit():
+        raise ValueError("malformed review item id")
+    return (-created.toordinal(), prefix, -int(number))
+
+
+def cursor(item: ReviewItem) -> str:
+    """The `before` value that asks for the items after this one."""
+    return f"{item.created.isoformat()}|{item.id}"
+
+
+def _parse_cursor(before: str) -> SortKey:
+    day, sep, item_id = before.partition("|")
+    if not sep:
+        raise ValueError("malformed review cursor")
+    return _key(date.fromisoformat(day), item_id)
+
+
+def _new_charge_size(sub: Subscription) -> int:
+    """The size of the charge that raised a subscription's price, else its typical amount."""
+    if sub.price_rise_on is None:
+        return sub.typical_amount
+    charges = ledger_selectors.spend_on(sub.price_rise_on, sub.currency)
+    size = subscriptions.new_charge_size(sub.merchant, charges)
+    return sub.typical_amount if size is None else size
+
+
+def _subscription_item(sub: Subscription) -> ReviewItem:
+    if sub.price_rise_pending:
+        kind, created = "subscription_price", sub.price_rise_on or sub.last_seen
+        size = _new_charge_size(sub)
+    else:
+        kind, created = "subscription_new", sub.last_seen
+        size = sub.typical_amount
+    return ReviewItem(
+        id=f"sub:{sub.id}",
+        kind=kind,
+        created=created,
+        transaction_id=None,
+        subscription_id=sub.id,
+        merchant=sub.merchant,
+        amount=-size,
+        currency=sub.currency,
+        suggestion_id=None,
+        confidence=None,
+    )
+
+
+def _all_review_items() -> list[ReviewItem]:
+    items = [
+        ReviewItem(
+            id=f"txn:{row.id}",
+            kind=row.review_reason or "category",
+            created=row.booked_on,
+            transaction_id=row.id,
+            subscription_id=None,
+            merchant=row.merchant,
+            amount=row.amount,
+            currency=row.currency,
+            suggestion_id=row.suggestion_id,
+            confidence=row.confidence,
+        )
+        for row in ledger_selectors.review_rows()
+    ]
+    items += [_subscription_item(s) for s in Subscription.objects.filter(WAITING_SUBSCRIPTIONS)]
+    items.sort(key=lambda i: _key(i.created, i.id))
+    return items
+
+
+def review_items(*, limit: int = 50, before: str | None = None) -> list[ReviewItem]:
+    """Up to `limit` waiting items, newest first, starting after the `before` cursor.
+
+    `before` comes from `cursor()` on the last item of the previous page, and still works
+    if that item has been resolved since. A malformed cursor raises `ValueError`. Every
+    waiting item is loaded and sorted in Python, which is fine at one person's scale.
+    """
+    items = _all_review_items()
+    if before is not None:
+        after = _parse_cursor(before)
+        items = [i for i in items if _key(i.created, i.id) > after]
+    return items[:limit]
+
+
+def review_count() -> int:
+    """How many items `review_items` lists in total: the inbox badge."""
+    return (
+        ledger_selectors.review_row_count()
+        + Subscription.objects.filter(WAITING_SUBSCRIPTIONS).count()
     )

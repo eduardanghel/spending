@@ -5,10 +5,12 @@ give or take a few days) whose amounts stay within 10% of the chain's running me
 Money is whole minor units and all comparisons are exact integer maths (spec S4.6).
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+
+from ledger.domain.rules import fold
 
 INTERVALS = (7, 30, 91, 365)
 TOLERANCE_DAYS = 3
@@ -150,3 +152,13 @@ def is_overdue(last_seen: date, interval_days: int, today: date) -> bool:
 
 def is_ended(series: Series, today: date) -> bool:
     return is_overdue(series.last_seen, series.interval_days, today)
+
+
+def new_charge_size(merchant: str, charges: Iterable[tuple[str, int]]) -> int | None:
+    """The size of the charge that raised a subscription's price, if it is among `charges`.
+
+    `merchant` is the subscription's folded merchant and `charges` are (raw merchant, size)
+    pairs for the spend rows on the day of the rise in its currency. The largest size whose
+    merchant folds to `merchant` wins; with none, the answer is None.
+    """
+    return max((size for name, size in charges if fold(name) == merchant), default=None)

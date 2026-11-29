@@ -327,11 +327,11 @@ the Apple sign-in settings, then clear the first inbox.
   `review_count() -> int`; `resolve(item_id: str, action: str, **params: object) -> None` with actions
   `set_category`, `pair_with`, `set_kind`, `confirm`, `dismiss`. An unknown action or id raises `ReviewStale`.
 
-- [ ] **Step 1: Write failing tests**: `test_items_cover_all_kinds` (one of each S§4.4 kind), `test_count_matches_items`, `test_resolve_each_kind_removes_it`, `test_dismissed_subscription_not_listed`, `test_confirm_price_rise_accepts_new_amount` (`typical_amount` becomes the new amount, flag cleared).
-- [ ] **Step 2: Run** `uv run pytest tests/insights/test_review.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** The selector reads transactions with `Q(category_review=True) | ~Q(review_reason="")` and subscriptions with `status="new"` or `price_rise_pending=True`.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "List everything waiting on Eddie in one inbox".
+- [x] **Step 1: Write failing tests**: `test_items_cover_all_kinds` (one of each S§4.4 kind), `test_count_matches_items`, `test_resolve_each_kind_removes_it`, `test_dismissed_subscription_not_listed`, `test_confirm_price_rise_accepts_new_amount` (`typical_amount` becomes the new amount, flag cleared).
+- [x] **Step 2: Run** `uv run pytest tests/insights/test_review.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** The selector reads transactions with `Q(category_review=True) | ~Q(review_reason="")` and subscriptions with `status="new"` or `price_rise_pending=True`.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "List everything waiting on Eddie in one inbox".
 
 ### Task 3.3: Admin review page and the category branch action
 
