@@ -86,9 +86,18 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
     )
     search_fields = ("merchant", "description", "external_id")
     date_hierarchy = "booked_on"
-    raw_id_fields = ("account", "category", "trip")
     list_select_related = ("account", "category")
-    readonly_fields = ("created_at", "updated_at")
+    raw_id_fields = ("account", "category", "trip", "category_rule", "category_suggestion")
+    readonly_fields = (
+        "category_source",
+        "category_rule",
+        "category_suggestion",
+        "category_confidence",
+        "category_review",
+        "category_attempts",
+        "created_at",
+        "updated_at",
+    )
     change_list_template = "admin/ledger/transaction/change_list.html"
 
     def get_urls(self) -> list[URLPattern]:
@@ -173,6 +182,7 @@ class RuleAdmin(admin.ModelAdmin[Rule]):
         "id",
         "priority",
         "match_merchant_regex",
+        "match_merchant_exact",
         "match_account",
         "set_category",
         "set_flow_kind",
@@ -180,4 +190,5 @@ class RuleAdmin(admin.ModelAdmin[Rule]):
         "is_active",
     )
     list_filter = ("source", "is_active", "set_flow_kind", "set_category")
-    search_fields = ("match_merchant_regex",)
+    search_fields = ("match_merchant_regex", "match_merchant_exact")
+    readonly_fields = ("confirmations",)

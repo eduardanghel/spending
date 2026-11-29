@@ -11,6 +11,10 @@ from functools import lru_cache
 
 MANUAL, LEARNED = "manual", "learned"
 
+# Who set a transaction's category. `Transaction.CategorySource` carries the same values.
+SOURCE_NONE, SOURCE_RULE, SOURCE_MODEL = "", "rule", "model"
+SOURCE_MANUAL, SOURCE_REFUND = "manual", "refund"
+
 
 @dataclass(frozen=True, slots=True)
 class RuleSpec:

@@ -145,11 +145,11 @@ the Apple sign-in settings, then clear the first inbox.
   (PositiveIntegerField, `db_default=0`). The `rule_matches_something` check gains `match_merchant_exact`.
   Check `txn_confidence_0_1`.
 
-- [ ] **Step 1: Write failing tests**: `test_category_confidence_must_be_between_0_and_1` (IntegrityError at 1.001), `test_rule_with_only_exact_merchant_is_valid`, `test_category_source_choices_match_domain` (the values equal the constants `ledger/domain/rules.py` exports: `SOURCE_RULE` etc.).
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/test_categorise_models.py -q`. Expected: FAIL.
-- [ ] **Step 3: Add the fields**, then `uv run python manage.py makemigrations ledger -n categorisation`.
-- [ ] **Step 4: Run** the tests and `uv run python manage.py makemigrations --check`. Expected: PASS, "No changes detected".
-- [ ] **Step 5: Commit** "Record who set each category and why a row waits for review".
+- [x] **Step 1: Write failing tests**: `test_category_confidence_must_be_between_0_and_1` (IntegrityError at 1.001), `test_rule_with_only_exact_merchant_is_valid`, `test_category_source_choices_match_domain` (the values equal the constants `ledger/domain/rules.py` exports: `SOURCE_RULE` etc.).
+- [x] **Step 2: Run** `uv run pytest tests/ledger/test_categorise_models.py -q`. Expected: FAIL.
+- [x] **Step 3: Add the fields**, then `uv run python manage.py makemigrations ledger -n categorisation`.
+- [x] **Step 4: Run** the tests and `uv run python manage.py makemigrations --check`. Expected: PASS, "No changes detected".
+- [x] **Step 5: Commit** "Record who set each category and why a row waits for review".
 
 ### Task 1.3: Categorise stage, rules part
 
