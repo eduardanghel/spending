@@ -4,7 +4,7 @@ Nov 27, 2026 · @Eddie
 
 ## Goals and scope
 
-One view, in his reporting currency (GBP today), of what Eddie spends, saves, owes and owns across all his providers (19 today, in five countries), synced automatically every 6 hours and read on iPhone.
+One view, in his reporting currency (GBP today), of what Eddie spends, saves, owes and owns across all his providers (19 today, in five countries), synced automatically (BankSync pushes new data after each hourly feed run, and the app pulls everything every 6 hours) and read on iPhone.
 
 **In scope (v1 = everything below)**
 
@@ -42,7 +42,7 @@ All 20 decisions from the 27 Nov 2026 interview; each is a default to revisit, n
 | iOS editing | Review inbox, recategorise, tag trips, set budgets, enter pension; rules and admin stay on web |
 | iOS surfaces | App + home-screen widget |
 | Cloud | GCP, europe-west2 (London) |
-| Sync cadence | Every 6 hours + on app open |
+| Sync cadence | Every 6 hours + on app open, plus BankSync pushing new data after its hourly feed runs |
 | LLM | Gemini 3.1 Flash-Lite via Vertex AI in the same GCP project, on the EU multi-region endpoint (Eddie, #7) |
 | Web UI | Django admin only |
 | Admin protection | Google Identity-Aware Proxy, Eddie's Google account only |
@@ -80,7 +80,7 @@ The table is Eddie's providers today. They can change at any time, so the app ho
 
 **Consent lifecycle.** Store each link's expiry. Push a renewal reminder 7 days before it expires; the renewal deep-links to the bank's redirect flow. Banks linked through BankSync are re-consented in BankSync's app, which reports the problem through the bank's connection status.
 
-**Accounts to open:** a BankSync workspace on a plan with API access and room for 14 bank connections (Professional allows 15), with an API key that holds `banks:read`. BankSync's write scopes only manage the BankSync workspace, its feeds and bank links, and none of them can move money, so the key may hold them for now (Eddie, #20). They can be narrowed later. Banks are linked in BankSync's own app, so our app never starts a bank connection.
+**Accounts to open:** a BankSync workspace on a plan with API access and room for 14 bank connections (Professional allows 15), with an API key that holds `banks:read`. BankSync's write scopes only manage the BankSync workspace, its feeds and bank links, and none of them can move money, so the key may hold them for now (Eddie, #20). They can be narrowed later. Banks are linked in BankSync's own app, so our app never starts a bank connection. In the same app, Eddie points a webhook endpoint at `/callbacks/banksync` and creates two hourly feeds to it, one for transactions and one for balances, covering every account (`docs/specs/banksync-push.md` §4.1). When a bank is linked, its accounts are added to both feeds.
 
 Sources: [BankSync API reference](https://banksync.io/docs/api/reference) · [BankSync pricing](https://banksync.io/pricing) · [bLink](https://blink.six-group.com/en/get-started/guide-for-fintechs)
 
@@ -117,11 +117,11 @@ One Django codebase deploys as two Cloud Run workloads: a sync job that writes, 
 
 &#91;embedded content: system architecture · 5 sources, 5 GCP components, iPhone\]
 
-File uploads go to the API, which parses them inline. Bank OAuth callbacks also land on the API, then hand off to the sync job. Infrastructure is all Terraform: one GCP project per environment (staging and prod), Artifact Registry, Cloud Run services `api` (public) and `admin` (behind Cloud Run's native IAP), the `sync`, `daily` and `migrate` jobs, Cloud Scheduler, Cloud SQL (Postgres 16), Secret Manager and KMS.
+File uploads go to the API, which parses them inline. Bank OAuth callbacks also land on the API, then hand off to the sync job. So do BankSync's webhook deliveries: the API verifies and stores each one, and a `sync-push` job runs the pipeline on the stored rows without calling BankSync (`docs/specs/banksync-push.md`). Infrastructure is all Terraform: one GCP project per environment (staging and prod), Artifact Registry, Cloud Run services `api` (public) and `admin` (behind Cloud Run's native IAP), the `sync`, `sync-push`, `daily` and `migrate` jobs, Cloud Scheduler, Cloud SQL (Postgres 16), Secret Manager and KMS.
 
 ## Data model
 
-There are 22 Django models in six apps (`connections`, `ledger`, `insights`, `notify`, `identity`, `ops`). Money is stored as integer minor units plus an ISO currency, and is never a float.
+There are 23 Django models in six apps (`connections`, `ledger`, `insights`, `notify`, `identity`, `ops`). Money is stored as integer minor units plus an ISO currency, and is never a float.
 
 | Model | Key fields | Purpose |
 | --- | --- | --- |
@@ -130,6 +130,7 @@ There are 22 Django models in six apps (`connections`, `ledger`, `insights`, `no
 | Account | connection, external\_id, name, type (current/savings/card/loan/broker/pension), currency, is\_active | Normalised account |
 | BalanceSnapshot | account, as\_of, amount, currency, amount\_reporting, reporting\_currency | Daily balances; net-worth history |
 | RawRecord | connection, kind, payload (JSONB), fetched\_at, hash | Untouched source data; lets every stage re-run |
+| WebhookDelivery | delivery\_id, event\_type, feed\_id, job\_id, payload (JSONB), received\_at, status | One verified BankSync push, stored untouched and deduplicated by its id before anything is applied (`connections` app) |
 | Transaction | account, external\_id, dedupe\_hash, booked\_on, value\_on, amount, currency, original\_amount, original\_currency, amount\_reporting, reporting\_currency, fx\_rate, fx\_source, merchant, description, country, mcc, status, flow\_kind, category, trip, needs\_review | Core table |
 | TransferPair | out\_txn, in\_txn, confidence, method (auto/manual) | Links both legs of a transfer or card repayment |
 | RefundLink | refund\_txn, original\_txn | Refund netting |
@@ -167,8 +168,8 @@ The REST API (DRF, `/api/v1`) is shaped for screens: the server computes every t
 | GET /subscriptions, /trips | Lists with totals; PATCH to rename trips or dismiss subscriptions |
 | POST /valuations | Monthly balance for a manually entered account (Smart Pension today) |
 | POST /imports | Multipart upload of a statement file from the share extension; returns parse result (built in M5 with auth; M3 imports through the admin) |
-| POST /sync | Trigger sync on app open (rate-limited per connection to the 4/day background allowance) |
-| GET /connections | Health, last sync, consent expiry, re-link URL |
+| POST /sync | Trigger sync on app open (rate-limited per connection to the 4/day background allowance); a refusal says when the next one is allowed |
+| GET /connections | Health, last pull and last push, data as of, consent expiry, re-link URL, whether each account is in BankSync's push feeds, when the next manual refresh is allowed |
 | POST /devices | Register APNs token |
 | GET /widget | Tiny payload: month-to-date spend, budget %, top 3 categories |
 
@@ -200,7 +201,7 @@ The system is read-only at every provider, nothing is reachable without Eddie's 
 - Every provider scope is read-only, and no payment or order endpoints are wired.
 - Provider tokens and the BankSync API key sit in Secret Manager, encrypted with a Cloud KMS key. The database stores only `secret_ref`.
 - Cloud SQL has a private IP only, with the Cloud SQL Auth Proxy connector, IAM database auth and SSL enforced.
-- `/admin` is served only by the separate `admin` Cloud Run service, which sits behind IAP (Eddie's Google account); the public `api` service returns 404 for it. `/api` uses Apple-verified JWT; `/callbacks/*` are the only unauthenticated paths, each validating `state` and nonce.
+- `/admin` is served only by the separate `admin` Cloud Run service, which sits behind IAP (Eddie's Google account); the public `api` service returns 404 for it. `/api` uses Apple-verified JWT; `/callbacks/*` are the only unauthenticated paths, each proving its sender: OAuth callbacks by `state` and nonce, BankSync's webhook by its Standard Webhooks signature and a 5-minute timestamp window.
 - The LLM call sends only merchant, amount, currency, country and MCC, and runs on Vertex AI in the same project (EU multi-region endpoint).
 - Separate service accounts for API, sync job and CI, each with least privilege. Cloud Audit Logs are on.
 
@@ -208,8 +209,8 @@ The system is read-only at every provider, nothing is reachable without Eddie's 
 
 - Cloud SQL automated backups, 7-day point-in-time recovery, plus a weekly `pg_dump` to a locked GCS bucket kept for 90 days (built in milestone 6, with the restore drill).
 - Structured JSON logs to Cloud Logging and exceptions to Error Reporting. A failed sync for any connection pushes an alert to the phone.
-- A daily health check: each active connection synced in the last 24 hours, else alert.
-- Two Cloud Run Jobs on Cloud Scheduler: `sync` (every 6 hours) and `daily` (FX rates, balance snapshots, subscriptions, digests, consent reminders).
+- A daily health check: each active connection synced in the last 24 hours, else alert. Once pushes are on, also alert when BankSync has sent nothing for 26 hours, or an account has been missing from its push feeds for 2 days.
+- Two Cloud Run Jobs on Cloud Scheduler: `sync` (every 6 hours) and `daily` (FX rates, balance snapshots, subscriptions, digests, consent reminders). A third, `sync-push`, is started by the API when BankSync pushes new rows, one run at a time.
 
 **CI/CD (GitHub Actions)**
 
@@ -247,7 +248,8 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 | --- | --- |
 | A bank isn't on BankSync, or BankSync changes its plans or API | Enable Banking or GoCardless Bank Account Data as a second aggregator behind the same connector interface; file import as last resort |
 | BankSync has no sandbox, so staging can't exercise a real bank link | Connector unit tests run on synthetic fixtures. Staging holds a key that sees one low-traffic real account, and the connector only ever sends it GETs, so acceptance tests can call the live API |
-| BankSync may serve reads from a cache up to 6 hours old | Record `X-BankSync-Cache` and `Age` with each raw payload; sync cadence stays at 6 hours |
+| BankSync may serve reads from a cache up to 6 hours old, and a REST read never asks the bank for new data | Record `X-BankSync-Cache` and `Age` with each raw payload. Hourly BankSync feeds ask each bank to refresh (at most every 6 hours per connection) and push the result to us, so freshness doesn't depend on how often we poll; the pull stays at 6 hours |
+| A pushed row and its pulled twin carry different ids, doubling spend | Checked on staging before pushes go on in prod; afterwards any pushed row a later pull doesn't confirm goes to review, out of spend (`docs/specs/banksync-push.md` §4.5) |
 | Background-sync limits or re-auth friction | Push reminders before expiry; sync on app open counts as a user-present session |
 | Wrong transfer matching inflates spend | Matching tests on real fixtures; unmatched candidates go to the inbox, never silently counted |
 | A broker's BankSync balance is cash only, or Trading 212's card spend doesn't come through | Eddie checks both on prod (M3-H1); holdings or a T212 CSV importer follow if needed |
@@ -297,3 +299,4 @@ category need Eddie's sign-off first.
 | 2026-11-29 | Adds models `Residence` (the dated home country for trips, in `ledger`) and `RefreshToken` (in a new `identity` app): 21 models in six apps. | Spec stage 9 says the home country is data with dates, and refresh tokens must be stored to rotate and revoke them. | `docs/specs/m4-insights.md` §4.7 and §4.11; `docs/decisions.md` (#53) |
 | 2026-11-29 | Adds model `SyncRequest` in `ops`: 22 models in six apps. `POST /sync` writes one before it starts the `sync` job and counts them for its limit. | The job's own `JobRun` row only appears once its container starts, so a second call in that gap would start a second execution. | PR #136 review; `docs/specs/m4-insights.md` §4.12 and Ruling 19 |
 | 2026-11-29 | `POST /sync`'s "4/day background allowance" is read as 4 on-demand runs a day on top of the 4 scheduled ones, at most one an hour, with 8 `sync` runs a day in all as a backstop. | The spec line could mean either a shared 4 or 4 more. The scheduled runs alone use 4, so a shared 4 would leave the app nothing. | PR #136 review; `docs/specs/m4-insights.md` §4.12 |
+| 2026-11-29 | BankSync pushes data as well as being pulled: two hourly feeds with a webhook destination, a verified receiver at `/callbacks/banksync`, a `WebhookDelivery` model (23 models in six apps), a `sync-push` job, freshness fields on `GET /connections` and `POST /sync` refusals, and two push health checks. Goals, decisions, accounts to open, architecture, data model, API, security, operations and risks are updated. Built through the follow-up lane after #143. | Eddie asked on #162 for push alongside pull and a manual fetch. BankSync's REST reads never ask the bank for new data; only feed runs do, at most every 6 hours per connection, and scheduled feed runs don't use our API budget. Webhooks come with BankSync Professional at no extra cost. | Issue #162; `docs/research/banksync-push.md`; <https://banksync.io/docs/api/webhooks-reference>; <https://banksync.io/docs/api/resources> |
