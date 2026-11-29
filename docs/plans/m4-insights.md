@@ -343,11 +343,11 @@ the Apple sign-in settings, then clear the first inbox.
 **Interfaces:**
 - Consumes: `review_items`, `resolve`. `ledger.admin` may not import `insights` (layers), so the page is registered in `insights/admin.py` at `/admin/insights/review/` (S§4.4), with a view added through a `get_urls` override on `SubscriptionAdmin`.
 
-- [ ] **Step 1: Write failing tests**: `test_review_page_lists_items_escaped` (a merchant `<b>x</b>` renders escaped), `test_post_resolves_and_redirects`, `test_stale_post_shows_message`, `test_branch_action_flips_children`.
-- [ ] **Step 2: Run** `uv run pytest tests/insights/test_review_admin.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** with the existing import page (`ledger/templates/admin/ledger/import.html`) as the pattern for layout and CSRF.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Add the review inbox to the admin".
+- [x] **Step 1: Write failing tests**: `test_review_page_lists_items_escaped` (a merchant `<b>x</b>` renders escaped), `test_post_resolves_and_redirects`, `test_stale_post_shows_message`, `test_branch_action_flips_children`.
+- [x] **Step 2: Run** `uv run pytest tests/insights/test_review_admin.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement** with the existing import page (`ledger/templates/admin/ledger/import.html`) as the pattern for layout and CSRF.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Add the review inbox to the admin".
 
 ### Task 3.4: Acceptance
 
