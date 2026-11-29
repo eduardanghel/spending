@@ -105,26 +105,27 @@ def test_unexpected_exception_returns_1(test_commands: None) -> None:
     assert jobrun.main(["jobrun_test_boom"]) == 1
 
 
-def test_sidecar_quit_called_on_success_and_failure(
+def test_sidecar_quit_only_after_success(
     quit_server: QuitServer, monkeypatch: pytest.MonkeyPatch, test_commands: None
 ) -> None:
+    # The first container to exit decides the task's outcome, so a failing job
+    # must exit before the sidecar does. Only a success asks the sidecar to quit.
     monkeypatch.setenv("CLOUD_SQL_PROXY", "1")
     assert jobrun.main(["check"]) == 0
     assert quit_server.posts == ["/quitquitquit"]
     assert jobrun.main(["jobrun_test_fail"]) == 3
-    assert len(quit_server.posts) == 2
     assert jobrun.main(["jobrun_test_boom"]) == 1
-    assert len(quit_server.posts) == 3
+    assert quit_server.posts == ["/quitquitquit"]
 
 
-def test_proxy_never_up_exits_2_and_still_quits(
+def test_proxy_never_up_exits_2_without_quitting(
     quit_server: QuitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("CLOUD_SQL_PROXY", "1")
     monkeypatch.setattr(jobrun, "PROXY_PORT", _free_port())
     monkeypatch.setattr(jobrun, "PROXY_WAIT_S", 0.3)
     assert jobrun.main(["check"]) == 2
-    assert len(quit_server.posts) == 1
+    assert quit_server.posts == []
 
 
 def test_no_proxy_mode_skips_wait_and_quit(
