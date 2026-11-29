@@ -63,7 +63,8 @@ Each app uses the same layout. Create a file only when something goes in it.
 | `api/` | DRF views, serializers and URL patterns for `/api/v1`. Thin: validate input, call a service or selector, serialise the result. | services, selectors |
 | `admin.py` | Django admin registrations. | models, services |
 | `management/commands/` | Thin wrappers that parse arguments and call a service. | services |
-| `connectors/` (`connections` only) | One module per connector: an aggregator, a provider's API or a file format. Each maps that API or format to raw payloads, for any number of institutions. | `connections.domain`, `connections.models`, HTTP clients, `connections.secrets` |
+| `forms.py` | Django forms for admin pages, such as the statement upload: fields, input validation and the choices offered. Saving calls a service. | Django forms and settings, models (for choices and querysets), `domain/` (for its error types), services |
+| `connectors/` (`connections` only) | One module per connector, each serving any number of institutions. An aggregator or provider API connector maps responses to raw payloads (contract: `connectors/base.py`). A file importer in `connectors/files/` parses an uploaded file into a `Statement` (contract: `connectors/files/base.py`). | `connections.domain`, `connections.models`, `connections.secrets`, `spending.money`, `spending.errors`, HTTP clients, file-parsing libraries. `connectors/base.py` itself imports only the stdlib and `spending.errors`, because `domain/` imports it; import-linter enforces this. |
 
 Why this split: the numbers in the app (spend totals, transfer matches, currency conversions)
 are decided by pure functions that can be tested exhaustively and adversarially without a
