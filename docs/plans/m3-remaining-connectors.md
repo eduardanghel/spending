@@ -191,7 +191,7 @@ pension entry on prod; after chunks 2–5 reach prod).
   `ValueError`; strips `'`, `,` (when `decimal="."`), spaces and a leading currency symbol
   `$ £ €`; refuses empty, exponent and extra decimals).
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `statement_account_id("mt940", "CH9300762011623852957")` starts with `"f-"`, is 34
     characters, is stable, and differs for family `"alpian_pdf"`.
   - `occurrences` of rows `[A, B, A, A]` (A identical) is `[0, 0, 1, 2]`; descriptions
@@ -203,10 +203,10 @@ pension entry on prod; after chunks 2–5 reach prod).
     `parse_amount("1.005", "GBP")` raises; `parse_amount("1E3", "GBP")` raises;
     `parse_amount("", "GBP")` raises; `parse_amount("$1,234.56", "USD") == 123456`.
   - `StatementError("balance_mismatch")` is a `SafeError` and `str()` is the code.
-- [ ] **Step 2:** `uv run pytest tests/connections/domain/test_statements.py -v` — FAIL.
-- [ ] **Step 3: Implement** the module. Add it to the float scanner's module list.
-- [ ] **Step 4:** run again plus `uv run pytest tests/connections -v` — PASS.
-- [ ] **Step 5: Commit** `Model parsed statements as pure data`.
+- [x] **Step 2:** `uv run pytest tests/connections/domain/test_statements.py -v` — FAIL.
+- [x] **Step 3: Implement** the module. Add it to the float scanner's module list.
+- [x] **Step 4:** run again plus `uv run pytest tests/connections -v` — PASS.
+- [x] **Step 5: Commit** `Model parsed statements as pure data`.
 
 ### Task 2.2: Importer registry and the MT940 importer
 

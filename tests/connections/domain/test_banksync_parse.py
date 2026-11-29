@@ -10,10 +10,10 @@ import pytest
 from connections.domain.banksync import (
     NormalisedTransaction,
     ParsedBalance,
-    Rejected,
     parse_balance,
     parse_window,
 )
+from connections.domain.statements import Rejected
 
 CASES = json.loads(
     (Path(__file__).parents[2] / "fixtures" / "banksync" / "parse_cases.json").read_text()
