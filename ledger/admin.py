@@ -9,6 +9,7 @@ from django.urls import URLPattern, path
 from django.utils import timezone
 
 from connections.domain.statements import StatementError
+from connections.models import RawRecord
 from ledger.forms import ImportForm, import_error_message, other_counts
 from ledger.models import Category, FxRate, RefundLink, Rule, Transaction, TransferPair, Trip
 from ledger.selectors import reconcile
@@ -125,6 +126,11 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
             "form": form,
             "result": result,
             "other_counts": other_counts(result) if result else [],
+            "earlier": (
+                RawRecord.objects.filter(id=result.record_id).first()
+                if result and result.already_imported
+                else None
+            ),
             "error": error,
         }
         return TemplateResponse(request, "admin/ledger/import.html", context)

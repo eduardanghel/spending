@@ -44,7 +44,10 @@ def test_mt940_import_on_staging(db_connection: BaseDatabaseWrapper) -> None:
         pytest.skip("the import check writes rows, so it never runs on prod")
     statement = (STATEMENTS_DIR / "statement.mt940").read_bytes()
     overlap = (STATEMENTS_DIR / "overlap.mt940").read_bytes()
-    keys = statement_account_ids("statement.mt940", statement)
+    two = (STATEMENTS_DIR / "two_accounts.mt940").read_bytes()
+    keys = statement_account_ids("two_accounts.mt940", two)
+    assert keys[0] == statement_account_ids("statement.mt940", statement)[0]
+    quiet = keys[1]  # the account with no movements
 
     with throwaway_import(keys) as throwaway:
         first = import_statement(
@@ -69,12 +72,14 @@ def test_mt940_import_on_staging(db_connection: BaseDatabaseWrapper) -> None:
             filename="statement.mt940", data=statement, connection_id=first.connection_id, now=NOW
         )
         assert again.already_imported, again
-        assert again.record_id is None
+        assert again.record_id == first.record_id, (again, first)
 
         # No connection named: the file's account is already known, so it finds its home.
         more = import_statement(filename="overlap.mt940", data=overlap, now=NOW)
         assert (more.already_imported, more.connection_id) == (False, first.connection_id)
         assert more.counts["duplicates"] == 3, more.counts
+        assert more.counts["new"] == 1, more.counts
+        assert more.counts["rows"] == 4, more.counts
         assert failed_stages([NormaliseStage().run(ctx)]) == []
         assert txns.count() == 6
         assert txns.filter(external_id="REF0006").count() == 1
@@ -93,6 +98,17 @@ def test_mt940_import_on_staging(db_connection: BaseDatabaseWrapper) -> None:
         assert failed_stages([rerun]) == []
         assert rerun.counts["records"] == 2, rerun.counts
         assert _state(throwaway) == before
+
+        # Two accounts in one file, one of them quiet: its balance is written all the same.
+        both = import_statement(filename="two_accounts.mt940", data=two, now=NOW)
+        assert (both.already_imported, both.connection_id) == (False, first.connection_id)
+        assert both.counts["new"] == 1 and both.counts["accounts_created"] == 1, both.counts
+        assert failed_stages([NormaliseStage().run(ctx)]) == []
+        assert not txns.filter(account__external_id=quiet).exists()
+        quiet_snapshots = rows["snapshots"].filter(account__external_id=quiet)
+        assert list(quiet_snapshots.values_list("as_of", "amount", "currency")) == [
+            (date(2026, 11, 10), 25000, "CHF")
+        ]
 
     assert throwaway.leftovers() == {}
 

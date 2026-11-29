@@ -48,12 +48,15 @@ class _Segment:
     account: str
     currency: str
     opening: int
+    opened_on: date
     rows: list[StatementRow] = field(default_factory=list)
+    entry: dict[str, Any] | None = None  # the :61: an immediately following :86: joins
 
 
 @dataclass(slots=True)
 class _Account:
     currency: str
+    opened_on: date  # the earliest opening balance's date
     rows: list[StatementRow] = field(default_factory=list)
     closing: StatementBalance | None = None
 
@@ -111,17 +114,13 @@ class _Builder:
     def build(self) -> list[StatementAccount]:
         account = ""
         segment: _Segment | None = None
-        entry: dict[str, Any] | None = None  # the :61: an immediately following :86: joins
         for kind, value in self.events:
-            if kind == "details":
-                if entry is not None and segment is not None:
-                    segment.rows.append(self._row(entry, str(value or ""), segment.currency))
-                    entry = None
+            if segment is not None and segment.entry is not None:
+                details = str(value or "") if kind == "details" else ""
+                segment.rows.append(self._row(segment.entry, details, segment.currency))
+                segment.entry = None
+            if kind == "details":  # joins the entry before it, if any
                 continue
-            if entry is not None:
-                assert segment is not None
-                segment.rows.append(self._row(entry, "", segment.currency))
-                entry = None
             if kind == "account":
                 if segment is not None:
                     raise _Bad
@@ -130,19 +129,20 @@ class _Builder:
                 if segment is not None or not account:
                     raise _Bad
                 currency, amount = self._balance(value)
-                segment = _Segment(account, currency, amount)
+                segment = _Segment(account, currency, amount, self._date(value))
             elif kind == "entry":
                 if segment is None:
                     raise _Bad
-                entry = value
+                segment.entry = value
             elif kind == "closing":
                 if segment is None:
                     raise _Bad
                 self._close(segment, value)
                 segment = None
-        if segment is not None or entry is not None:
+        if segment is not None:
             raise _Bad
-        return [self._account(key, acc) for key, acc in self.accounts.items() if acc.rows]
+        # An account with no movements still has its balance, so it is kept.
+        return [self._account(key, acc) for key, acc in self.accounts.items()]
 
     @staticmethod
     def _balance(balance: object) -> tuple[str, int]:
@@ -153,6 +153,12 @@ class _Builder:
             raise _Bad
         currency = currency_code(amount.currency)
         return currency, _signed(amount.amount, balance.status, currency)
+
+    @staticmethod
+    def _date(balance: object) -> date:
+        if not isinstance(balance, Balance) or not isinstance(balance.date, date):
+            raise _Bad
+        return _plain(balance.date)
 
     @staticmethod
     def _row(entry: dict[str, Any], details: str, currency: str) -> StatementRow:
@@ -174,17 +180,16 @@ class _Builder:
 
     def _close(self, segment: _Segment, balance: object) -> None:
         currency, closing = self._balance(balance)
-        if not isinstance(balance, Balance) or not isinstance(balance.date, date):
-            raise _Bad
+        as_of = self._date(balance)
         if currency != segment.currency:
             raise _Bad
         if not check_running_total(segment.opening, [r.amount for r in segment.rows], closing):
             raise StatementError("balance_mismatch")
-        account = self.accounts.setdefault(segment.account, _Account(currency))
+        account = self.accounts.setdefault(segment.account, _Account(currency, segment.opened_on))
         if account.currency != currency:
             raise _Bad
         account.rows.extend(segment.rows)
-        as_of = _plain(balance.date)
+        account.opened_on = min(account.opened_on, segment.opened_on)
         if account.closing is None or as_of >= account.closing.as_of:
             account.closing = StatementBalance(as_of, closing, currency)
 
@@ -206,7 +211,11 @@ class _Builder:
     @staticmethod
     def _account(identifier: str, account: _Account) -> StatementAccount:
         rows = _Builder._keyed(account.rows)
+        if account.closing is None:  # every kept statement has closed
+            raise _Bad
         booked = [row.booked_on for row in rows]
+        if not booked:  # balances only: the window is the statements' own period
+            booked = [account.opened_on, account.closing.as_of]
         return StatementAccount(
             external_id=statement_account_id(FORMAT, identifier),
             name="Account …" + "".join(identifier.split())[-4:],

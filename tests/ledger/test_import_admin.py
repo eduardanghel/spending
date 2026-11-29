@@ -68,8 +68,11 @@ def test_second_upload_says_already_imported(staff: Client) -> None:
     staff.post(URL, {"file": _upload("statement.mt940"), "new_institution": "Alpine"})
     connection = Connection.objects.get()
     response = staff.post(URL, {"file": _upload("statement.mt940"), "connection": connection.pk})
-    assert "already imported" in response.content.decode()
-    assert RawRecord.objects.count() == 1
+    record = RawRecord.objects.get()
+    page = response.content.decode()
+    assert "already imported" in page
+    assert f"record {record.pk}" in page
+    assert "15 Nov 2026 12:00" in page
 
 
 def test_bad_balance_is_refused_and_stores_nothing(staff: Client) -> None:
