@@ -1171,9 +1171,9 @@ def totals(rows: Iterable[TotalRow]) -> Totals: ...
 
 Rules in S§4.8. `moved` keys: `transfer`, `debt_repayment`, `saving_investing`.
 
-- [ ] **Step 1: Failing tests** — `test_refund_reduces_spend`, `test_negative_interest_is_spend_positive_is_income`, `test_fee_is_spend`, `test_transfers_never_in_spend`, `test_null_reporting_amount_counted_not_zeroed` (a NULL row, or one converted into an old reporting currency, changes `unconverted`, not `spend`), `test_pending_excluded`, `test_review_rows_still_count`, `test_total_equals_sum_of_rows` (property-style over 200 random rows with a fixed seed).
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Define spend, income and moved totals`
+- [x] **Step 1: Failing tests** — `test_refund_reduces_spend`, `test_negative_interest_is_spend_positive_is_income`, `test_fee_is_spend`, `test_transfers_never_in_spend`, `test_null_reporting_amount_counted_not_zeroed` (a NULL row, or one converted into an old reporting currency, changes `unconverted`, not `spend`), `test_pending_excluded`, `test_review_rows_still_count`, `test_total_equals_sum_of_rows` (property-style over 200 random rows with a fixed seed).
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5: Commit** — `Define spend, income and moved totals`
 
 ### Task 6.2: `reconcile()`
 
@@ -1210,9 +1210,9 @@ def reconcile(
 ) -> Reconciliation: ...
 ```
 
-- [ ] **Step 1: Failing tests** — `test_overall_equals_sum_of_accounts`, `test_drift_zero_when_balances_agree`, `test_drift_reported_when_not`, `test_no_snapshots_means_no_drift`, `test_query_count_is_bounded` (`django_assert_max_num_queries(6)` regardless of row count).
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Reconcile accounts over any date range`
+- [x] **Step 1: Failing tests** — `test_overall_equals_sum_of_accounts`, `test_drift_zero_when_balances_agree`, `test_drift_reported_when_not`, `test_no_snapshots_means_no_drift`, `test_query_count_is_bounded` (`django_assert_max_num_queries(6)` regardless of row count).
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5: Commit** — `Reconcile accounts over any date range`
 
 ### Task 6.3: The admin Reconciliation page
 
@@ -1224,18 +1224,18 @@ formatted from minor units in the template (a small `minor_to_major` template fi
 using `minor_exponent`, no float). Bad dates give a form error, not a 500. A link to it
 sits on the Transaction changelist.
 
-- [ ] **Step 1: Failing tests** — `test_staff_sees_report`, `test_bad_dates_show_error`, `test_api_role_404s` (with the `api` URLconf from `tests/urlconfs/api.py`), `test_amounts_render_without_float` (JPY row shows `1,500`, GBP `302.38`).
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Show reconciliation in the admin`
+- [x] **Step 1: Failing tests** — `test_staff_sees_report`, `test_bad_dates_show_error`, `test_api_role_404s` (with the `api` URLconf from `tests/urlconfs/api.py`), `test_amounts_render_without_float` (JPY row shows `1,500`, GBP `302.38`).
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5: Commit** — `Show reconciliation in the admin`
 
 ### Task 6.4: Acceptance tests for chunk 6 and the prod check notes
 
 **Files:** extend `expected.json` (totals, drift) and `tests/acceptance/test_scenario.py`; create `tests/acceptance/test_reconcile_live.py`.
 
-- [ ] **Step 1: Write the tests**
+- [x] **Step 1: Write the tests**
   - `test_scenario_totals`: `reconcile(date(2010, 3, 1), date(2010, 3, 12), connection_ids=...)` gives spend 32,238 (row 7 is now a repayment under review, not a refund; task 5.5), income 261,623, drift 0 on A, B, C, E and −500 on D, `unconverted == 0`, `pending_excluded == 0` after round 2.
   - `test_scenario_canary_marker`: print `canary(reversed)=` plus the reversed scenario canary, so the verifier can check it never reached a log.
   - `test_live_reconcile_last_month`: `reconcile()` over the previous calendar month on live staging data returns without error, and every booked row older than 4 days in GBP or an ECB currency is converted.
-- [ ] **Step 2: Run** `uv run pytest tests/test_scenario_harness.py -v` and `make check` — PASS.
-- [ ] **Step 3: Write the prod check** into the PR description (the issue M2-H2 body already holds it): which admin URL, which ranges, what "within £5" compares.
-- [ ] **Step 4: Commit** — `Check the month's totals on staging`
+- [x] **Step 2: Run** `uv run pytest tests/test_scenario_harness.py -v` and `make check` — PASS.
+- [x] **Step 3: Write the prod check** into the PR description (the issue M2-H2 body already holds it): which admin URL, which ranges, what "within £5" compares.
+- [x] **Step 4: Commit** — `Check the month's totals on staging`

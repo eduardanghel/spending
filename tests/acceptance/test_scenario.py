@@ -78,6 +78,26 @@ def test_scenario_kinds_and_reasons(month: Month) -> None:
     assert all(wanted <= want.keys() for want in EXPECTED["transactions"].values())
 
 
+def test_scenario_totals(month: Month) -> None:
+    from datetime import date
+
+    from ledger.selectors import reconcile
+
+    want = EXPECTED["totals"]
+    result = reconcile(date(2010, 3, 1), date(2010, 3, 12), connection_ids=month.sc.connection_ids)
+    got = {k: getattr(result.overall, k) for k in want}
+    assert got == want
+    by_account = {a.account_id: a for a in result.accounts}
+    drift = {key: by_account[pk].drift for key, pk in month.sc.account_ids.items()}
+    assert drift == EXPECTED["drift"]
+
+
+def test_scenario_canary_marker(month: Month) -> None:
+    # The verifier checks that this token, reversed here so the marker itself can't match,
+    # appears in no staging log entry.
+    print("canary(reversed)=" + month.sc.canary[::-1])
+
+
 def test_scenario_rerun_changes_nothing(month: Month) -> None:
     before = state(month.sc)
     assert failed_stages(month.sc.rerun_stages()) == []
