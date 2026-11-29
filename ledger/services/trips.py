@@ -58,14 +58,51 @@ def _overlap(span: Span, trip: Trip, today: date) -> int:
 
 
 def _candidates(ctx: StageContext) -> list[Trip]:
-    auto = Trip.objects.filter(source=Trip.Source.AUTO).order_by("id")
+    """The auto trips this run owns, row-locked so an admin rename can't land mid-run."""
+    auto = Trip.objects.filter(source=Trip.Source.AUTO)
     if ctx.connection_ids:
         in_scope = Q(transactions__account__connection_id__in=ctx.connection_ids)
-        auto = auto.annotate(
-            inside=Count("transactions", filter=in_scope),
-            outside=Count("transactions", filter=~in_scope),
-        ).filter(inside__gt=0, outside=0)
-    return list(auto)
+        ids = (
+            auto.annotate(
+                inside=Count("transactions", filter=in_scope),
+                outside=Count("transactions", filter=~in_scope),
+            )
+            .filter(inside__gt=0, outside=0)
+            .values("id")
+        )
+        auto = Trip.objects.filter(id__in=ids, source=Trip.Source.AUTO)
+    # NO KEY UPDATE still blocks a rename, but not a row being pointed at the trip meanwhile
+    # (its foreign key check takes KEY SHARE), which would deadlock with the stage's writes.
+    return list(auto.select_for_update(no_key=True, of=("self",)).order_by("id"))
+
+
+def _worth_pairing(
+    rows: list[_Row], best: Trip | None, free: dict[int, Trip], owned: set[int], held: set[int]
+) -> bool:
+    """Whether a span should get an auto trip, or is already covered by trips Eddie kept.
+
+    A row counts for the span when it is already on `best` (locked or not), or when this run
+    will move it: unlocked, and off any trip or on an owned auto trip that can't turn manual.
+    Every other row stays where it is. When those outnumber the rest, Eddie's trip already
+    covers the span, and an auto twin would list the same days again, often with no rows.
+    """
+
+    def counts(r: _Row) -> bool:
+        if best is not None and r.trip_id == best.id:
+            return True
+        if r.locked:
+            return False
+        if r.trip_id is None:
+            return True
+        if r.trip_id not in owned:
+            return False
+        # A free auto trip Eddie renamed or locked a row on turns manual if no later span
+        # takes it, and keeps this row. Already paired, or plain, it gives the row up.
+        trip = free.get(r.trip_id)
+        return trip is None or not (trip.name_edited or trip.id in held)
+
+    ours = sum(1 for r in rows if counts(r))
+    return ours > 0 and ours > len(rows) - ours
 
 
 def tag_trips(ctx: StageContext, *, today: date) -> StageResult:
@@ -114,23 +151,23 @@ def tag_trips(ctx: StageContext, *, today: date) -> StageResult:
         candidates = _candidates(ctx)
         free = {t.id: t for t in candidates}
         owned = set(free)  # the auto trips this run may change, matched or not
+        # Auto trips holding a locked row. Left unpaired, they turn manual and keep their rows.
+        held = set(
+            Transaction.objects.filter(trip_id__in=owned, trip_locked=True).values_list(
+                "trip_id", flat=True
+            )
+        )
         trip_of: dict[int, int] = {}  # row id -> the trip it belongs to
         handled: set[int] = set()
         for f in found:
-            # Rows locked or on a trip this run doesn't own stay put. When they outnumber
-            # the rest, Eddie's trip already covers the span, and an auto twin would list
-            # the same days again (often with no rows at all).
-            movable = sum(
-                1 for r in f.rows if not r.locked and (r.trip_id is None or r.trip_id in owned)
-            )
-            if movable == 0 or len(f.rows) - movable >= movable:
-                continue
             best: Trip | None = None
             best_days = 0
             for trip in free.values():  # ids ascending, so a tie keeps the lower id
                 days_shared = _overlap(f.span, trip, today)
                 if days_shared > best_days:
                     best, best_days = trip, days_shared
+            if not _worth_pairing(f.rows, best, free, owned, held):
+                continue
             countries = list(country_counts(r.country for r in f.rows))
             auto_name = trip_name((countries or list(f.span.countries))[0], f.span.start)
             if best is None:
@@ -165,11 +202,6 @@ def tag_trips(ctx: StageContext, *, today: date) -> StageResult:
 
         # Auto trips no longer detected: kept as manual when Eddie touched them.
         to_delete: list[int] = []
-        held = set(
-            Transaction.objects.filter(trip_id__in=free, trip_locked=True).values_list(
-                "trip_id", flat=True
-            )
-        )
         for trip in free.values():
             if trip.name_edited or trip.id in held:
                 trip.source = Trip.Source.MANUAL
