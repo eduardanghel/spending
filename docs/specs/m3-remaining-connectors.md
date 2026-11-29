@@ -132,7 +132,8 @@ admin upload / manage.py import_statement
   ▼
 detect(filename, head) ─► one importer, or refuse: unknown_format / ambiguous_format
   ▼
-importer.parse(bytes) ─► Statement (pure dataclasses), or refuse: bad_file, balance_mismatch, no_accounts
+importer.parse(bytes) ─► Statement (pure dataclasses), or refuse: bad_file, balance_mismatch,
+  │  no_accounts, no_valid_rows (nothing imports, some rows rejected), only_pending (every row pending)
   ▼
 lock the sha256 until commit, so parallel uploads of one file run one after the other
   ▼
@@ -238,8 +239,8 @@ decide numbers live in pure helpers in `connections/domain/statements.py`.
 | Format | Module | Detect | Rows | Balances and checks |
 | --- | --- | --- | --- | --- |
 | `mt940` | `mt940.py` (`mt-940` package) | starts with `{1:` or `:20:` after whitespace | each `:61:`: booked on the entry date, value on the value date, sign from `C`/`D`/`RC`/`RD`, bank reference as id, description = supplementary details + `:86:` text, merchant = description. `NTRF` → hint `transfer`, `NCHG` → `fee`, `NINT` → `interest` | per statement: `:60F:` + entries = `:62F:` exactly, else `balance_mismatch`. Closing balance → snapshot. Account type `current`. Several statements in one file are fine |
-| `ubs_card_csv` | `ubs_card_csv.py` | ISO-8859-1, optional `sep=;`, header equals the 13 known columns | one per row with an account number; `Booked` = booked on, `Purchase date` = value on; exactly one of `Debit`/`Credit` (else `ambiguous_direction`); amount in `Currency`; original = `Amount` in `Original currency` | no balance. Trailing `Total` lines are ignored. Account type `card` |
-| `swisscard_csv` | `swisscard_csv.py` | UTF-8 (BOM allowed), header equals the 12 known columns | `Posted` rows only (`Pending` counted `pending_skipped`); direction from `Debit/Credit`, and `Amount`'s sign must agree (debit ≥ 0, credit ≤ 0) else `amount_mismatch`; merchant = `Merchant`; original = `Amount in foreign currency` in `Foreign Currency` | no balance. Account type `card` |
+| `ubs_card_csv` | `ubs_card_csv.py` | ISO-8859-1, optional `sep=;`, header equals the 13 known columns | one per row with an account number; `Booked` = booked on, `Purchase date` = value on; exactly one of `Debit`/`Credit` (else `ambiguous_direction`); amount in `Currency`; original = `Amount` in `Original currency`. A row without an account number is rejected as `bad_row` under the file's first kept account, as are the rejections of an account that keeps no rows | no balance. The first blank line or `Total` line ends the rows, and nothing after it is read. Account type `card` |
+| `swisscard_csv` | `swisscard_csv.py` | UTF-8 (BOM allowed), header equals the 12 known columns | `Posted` rows only (`Pending` counted `pending_skipped`; a file of only pending rows is refused as `only_pending`); what a card that keeps no rows rejected or skipped is counted under the first kept card; direction from `Debit/Credit`, and `Amount`'s sign must agree (debit ≥ 0, credit ≤ 0) else `amount_mismatch`; merchant = `Merchant`; original = `Amount in foreign currency` in `Foreign Currency` | no balance. Account type `card` |
 | `alpian_pdf` | `alpian_pdf.py` (`pdfplumber`) | `%PDF`, and page 1 has the Overview table and an "Account Statement" for an IBAN | one statement account per currency with activity or a non-zero balance; rows from word positions (wrapped `Type` cells joined); debit/credit columns give the sign | per currency: start + credits − debits = end; each row's running balance follows from the previous one; the IBAN on the line under the title passes mod 97; no Overview-shaped line after the Overview stops. End balance → snapshot on the period's last day. Type `current` |
 | `robinhood_pdf` | `robinhood_pdf.py` (`pdfplumber`) | `%PDF`, page 1 has "Account Summary" and "Portfolio Value" | none (activity tables are ignored and counted) | Total Securities + Brokerage Cash + Deposit Sweep = closing Portfolio Value, else `balance_mismatch`. Closing Portfolio Value (USD) → snapshot on the period's last day. Type `broker` |
 
@@ -332,7 +333,7 @@ class Statement:
 
 class StatementError(SafeError):  # code only: unknown_format, ambiguous_format,
     code: str  # too_large, bad_file, balance_mismatch,
-    # no_accounts, unknown_account, account_conflict
+    # no_accounts, no_valid_rows, only_pending, unknown_account, account_conflict
     reason: str  # account_conflict only: other_connection, two_homes, no_connection,
     # not_file, revoked, name_taken, name_too_long
 
