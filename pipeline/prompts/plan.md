@@ -41,6 +41,7 @@ You own this milestone's design. Produce three committed artefacts on `{{BRANCH}
    - Human tasks are `"human": true`. Make their steps exact and minimal, and say what they unblock.
    - Every open issue in the milestone must be either kept (`existing`) or retired with a reason.
    - Use `depends_on` only within this milestone (keys) or on existing issue numbers.
+   - List only real dependencies in `depends_on`. Independent chunks can be built at the same time.
    - Open follow-up issues are in `.agent/followup-issues.json`. Don't plan the same work.
      If a chunk covers one, list it under `retire` with the reason.
 

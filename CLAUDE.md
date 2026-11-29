@@ -43,7 +43,9 @@ Work lands on `staging`, the default branch, and staging deploys from it. `main`
   merged.**
 - **Prod.** Eddie deploys prod by hand, about once per milestone, from a release-note email.
   GCP refuses the prod deployer to anything but his own manual run. Don't try to work around this.
-- **One thing at a time:** one agent run, one open agent PR, one deploy.
+- **Many things at once:** up to 10 agent runs, any number of open PRs. Merges and staging deploys are
+  one at a time, a PR merges only on top of the current `staging`, and at most 10 merged PRs wait
+  for a deploy.
 
 ## When to ask Eddie, and when not to
 

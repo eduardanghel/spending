@@ -1,60 +1,89 @@
 #!/usr/bin/env bash
-# Stateless reconciler for the agent pipeline (CLAUDE.md "How work flows").
-# Each pass reads GitHub state once, takes the shared serial steps (at most one merge), then
-# starts every ready piece of work, up to MAX_RUNS agent runs in flight. One item (an issue or
-# a PR) never has more than one run. Deploys and merges stay one at a time.
-# orchestrate-loop.sh runs passes until one exits 0. Exit codes:
-#   0 = something in flight will wake us (or Eddie was asked, or nothing to do),
-#   10 = state changed and nothing else will notice: look again now,
-#   11 = waiting on something short that can't wake us (GitHub computing mergeability, or a
-#        run that may be starting): look again soon. CI on a branch isn't one: its wake job
-#        starts the orchestrator when it finishes.
+# Stateless reconciler for the agent pipeline (CLAUDE.md "How work flows"). Many things run
+# at once: up to MAX_RUNS agent runs and any number of open PRs. Merges and staging deploys
+# stay one at a time, and one item (an issue or a PR) never has more than one run.
+# orchestrator.yml's concurrency group runs one pass at a time, so passes never race.
 #
-# Serial steps, in order (each may end the pass, as noted):
-#   1. A staging deploy running or queued                       -> no merge, verify or bug filing
-#   2. Release work blocked by a pipeline bug that has since closed, or whose fix merged,
-#      and hold or release work around Eddie's priority issue (hold.py: held PRs and partial
-#      builds take no steps). Then the next step of every agent PR is worked out, and the
-#      oldest PR that's ready is merged, then staging deployed. Ready means green, approved,
-#      mergeable, no unread feedback from Eddie, staging not broken, fewer than
-#      MAX_UNDEPLOYED merged PRs waiting for a deploy (none at all for a migration), and on
-#      top of the current staging. Only the deploy fix merges while staging is broken, and
-#      nothing does while it waits for verification. An approved PR that's behind staging is
-#      sent to rebase.yml, a trusted job that rebases it when that's clean, and nothing else
-#      merges that pass. If the clean rebase couldn't, the agent's rebase run does it.
-#   3. Merged plan PR not yet applied                           -> create/rewrite issues
+# A pass, in order:
+#
+# The state, read once. Unless AGENTS_PAUSED is set, the pass first waits for the run that
+# woke it (FINISHED_RUN) to finish. snapshot.py then reads open PRs and issues, recently
+# merged PRs, milestones, agent runs in flight, the deploys and the API rate limit in a few
+# batch calls. The workflow token shares about 1,000 requests an hour across the repo, so
+# below MIN_BUDGET requests left the pass starts and merges nothing, and exits 0 with the
+# reset time. The 3-hourly cron and the next wake-up take it from there. A new run also
+# needs RUN_BUDGET (30) more per run in flight, so the runs already going can report. If
+# a page of the run listing comes back full, the count can't be trusted: nothing starts.
+#
+# The shared one-at-a-time steps. Each may end the pass, as noted.
+#   0. A usage-limit cooldown (the cooldown issue)                 -> stop until it ends
+#   1. A staging deploy running or queued       -> no merge, verify or bug filing this pass
+#      (a rebase of the next PR in line still goes out, so it's ready when the deploy ends)
+#   2. Release work blocked by a pipeline bug that has since closed, or whose fix merged.
+#      Hold or release work around Eddie's priority issue (hold.py): held PRs and partial
+#      builds take no steps, and items whose run was in flight when the hold began are held
+#      too. Then each agent PR's next step is worked out, and at most one PR merges: the
+#      oldest approved one that's ready (merge_next). Ready means CI green on its head,
+#      agent-review success, mergeable, no unread feedback from Eddie, not held, staging not
+#      broken, fewer than MAX_UNDEPLOYED merged PRs waiting for a deploy (none at all for a
+#      migration, which deploys on its own), and on top of the current staging (behind.sh,
+#      which ignores staging commits that touch only .github/workflows/). Only the deploy
+#      fix and pipeline fixes merge while staging is broken, and only pipeline fixes while
+#      the deploy fix waits for verification. A PR a gate has held for over an hour is
+#      reported to Eddie once, so a gate that never opens can't stall things unnoticed. An
+#      approved PR that's behind is sent to rebase.yml, a trusted job that rebases it when
+#      that's clean, and nothing else merges that pass. If it couldn't, the agent's rebase
+#      run does it. A merge deploys staging and ends the pass. Merges wait out each deploy,
+#      so normally at most one merged PR waits for a deploy and merges go about as fast as
+#      deploys do. MAX_UNDEPLOYED is a ceiling for when that breaks down, not a working depth.
+#   3. A merged plan PR not yet applied                            -> create/rewrite issues
 #      (and Eddie's merged correction: its corrections file, if it has one)
-#   4. Last staging deploy that ended failed (a cancelled one since doesn't count)
-#                                                               -> file a bug listing its batch
+#   4. The last decisive staging deploy failed      -> file a bug listing what it took
 #      (a deploy fix in verification: no deploy since -> redeploy; it failed again -> rebuild)
-#   5. Milestone finished                                       -> release email
-#   6. An issue whose PR Eddie merged by hand                   -> verification
+#   5. A milestone finished                                        -> release email
+#   6. An issue whose PR Eddie merged by hand                      -> verification
+#   Then in-progress issues with no run in flight lose the label.
 #
-# Then the start list, in this order. Items 1-4 may use all MAX_RUNS runs; items 5-8 leave
-# URGENT_RESERVE of them free, so urgent work can always start.
+# The start list, in priority order:
 #   1. deploy-failure fixes   2. pipeline bugs   3. Eddie's priority issues
 #   4. agent PRs labelled eddie-new (he commented) or correction (released after his
 #      correction merged): a fix run outside the fix-N cap
 #   5. Eddie's replies on human-task issues (human-reply)
 #   6. the other agent PRs, oldest first: conflicts with staging -> rebase (twice at most,
-#      then Eddie) | CI red -> fix | CI green, unreviewed -> review | review rejected -> fix.
-#      After 3 fix rounds an arbiter parks open findings or orders one final fix; Eddie is
-#      asked only if that fails, or if CI won't go green.
-#   7. issues awaiting verification whose merge is in the last good deploy, while no deploy
-#      is in flight (unless the verifier said "not yet")
+#      then Eddie) | no CI -> start it | CI red -> fix | CI green, unreviewed -> review |
+#      review rejected -> fix. After 3 fix rounds an arbiter parks open findings or orders
+#      one final fix. Eddie is asked only if that fails, or if CI won't go green.
+#   7. issues awaiting verification whose merge commit is in the last good deploy, while no
+#      deploy is in flight and staging is green (unless the verifier said "not yet")
 #   8. builds, then plans (just in time, once the previous milestone is finished), in the
-#      order bug, eddie, milestone, number, then follow-up triage on the Follow-ups tracker:
-#      when it has unticked items, no follow-up issue is ready, and no triage, plan run or
-#      plan PR is in flight
-# An item is skipped when it has a run in flight, when it's parked (held, needs-human, hold,
-# blocked-by-pipeline, or a dependency still open), or, for ordinary issues, while a priority
-# issue holds the pipeline or a deploy fix waits for verification. A review, fix, verify or
-# build that ends without a result 3 times files a pipeline bug (pipeline_bug.py), and the
-# item waits on it, labelled blocked-by-pipeline. That bug is per mode, not per item, and
-# while it's open the mode starts nothing except pipeline work.
+#      order bug, eddie, milestone, number. Last, follow-up triage on the Follow-ups tracker:
+#      when it has unticked items the last triage didn't leave for later (or that triage
+#      was a day ago), no unparked follow-up issue is ready or being built, and no triage,
+#      plan run or plan PR is in flight.
+# Runs start down the list until MAX_RUNS (10) are in flight, counting every agent.yml run
+# whatever its mode. Items 5-8 leave the last URGENT_RESERVE (2) of them free, so items 1-4
+# can always start. An item is skipped when it has a run in flight or one this pass started,
+# or when it's parked: held, needs-human, hold, blocked-by-pipeline, or a dependency still
+# open. While a priority issue holds the pipeline, or a deploy fix waits for verification,
+# only urgent work starts. A run takes a few seconds to be listed, so the pass remembers
+# what it started, and waits up to a minute for those runs to show up before it ends.
+# A review, fix, verify or build that ends without a result 3 times files a pipeline bug
+# (pipeline_bug.py), and the item waits on it, labelled blocked-by-pipeline. That bug is per
+# mode, not per item, and while it's open the mode starts nothing except pipeline work.
+# Side steps (the corrections apply, follow-up collection, the release email) also file a
+# pipeline bug when they fail, and are skipped while it's open.
 #
-# Side steps (the corrections apply, follow-up collection, the release email) file a
-# pipeline bug when they fail, and are skipped while a pipeline bug for them is open.
+# Exit codes, read by orchestrate-loop.sh, which runs passes until one exits 0:
+#   0  = something in flight will wake us (an agent run or a deploy), Eddie was asked,
+#        the pipeline is paused, cooling down or low on API budget, or there's nothing to do
+#   10 = state changed and nothing else will notice: look again now
+#   11 = waiting on something short that can't wake us: GitHub computing mergeability (the
+#        loop looks at most 3 times), or an item that changed in the last 2 minutes and may
+#        have a run starting (the loop waits that out once)
+#   other = an error, such as a state it couldn't read: the loop retries, and
+#        after three in a row it files a pipeline bug
+# Nothing polls for CI. ci.yml's wake job starts the orchestrator when an agent branch's CI
+# finishes, and agent runs, rebase.yml and deploys hand back the same way.
 #
 # Labels: ready, in-progress, verifying, agent-pr, kind:plan, kind:chunk, bug,
 #         deploy-failure, needs-human, human-task, human-reply (he replied on one), hold, draft, release, cooldown,
@@ -64,6 +93,8 @@
 #         fix-N (rounds on a PR), rebase-N (conflict rebases on a PR), attempt-N (runs on an issue),
 #         try-N (review/verify runs that ended without a result),
 #         wait-N (verify runs that said "not checkable yet"; the time is in a comment),
+#         vfail-N (failed verifications; from the third, Eddie is asked before each rebuild),
+#         gate-held (Eddie was told a gate has held this approved PR for over an hour),
 #         arbitrated, final-fix, follow-up, tracker (the rolling Follow-ups list),
 #         pipeline (a bug in the pipeline itself), blocked-by-pipeline (waits on one).
 set -euo pipefail
