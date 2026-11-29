@@ -955,7 +955,7 @@ while True:
 ambiguous = {e.out_id for e in edges} | {e.in_id for e in edges}
 ```
 
-- [ ] **Step 1: Failing tests** (each a small hand-built list of legs):
+- [x] **Step 1: Failing tests** (each a small hand-built list of legs):
   `test_simple_pair`; `test_same_currency_must_match_to_the_penny` (−100.00 vs +99.99: no edge);
   `test_cross_currency_within_2_percent` (GBP 500.00 vs EUR leg worth 490.01: pair) and
   `test_cross_currency_just_outside` (worth 489.99: no edge); `test_six_days_apart_is_no_edge`;
@@ -967,8 +967,8 @@ ambiguous = {e.out_id for e in edges} | {e.in_id for e in edges}
   `test_chain_resolves_after_first_acceptance` (accepting one pair leaves another uniquely best);
   `test_result_is_independent_of_input_order` (shuffle the legs 20 times with a fixed seed: same pairs);
   `test_confidence_values` (same day exact → `1.000`; 3 days, 1% → `0.750`; floor `0.500`).
-- [ ] **Step 2–4:** fail, implement, pass (`uv run pytest tests/ledger/domain/test_transfers.py -v`).
-- [ ] **Step 5: Commit** — `Pair transfers only when the match is unambiguous`
+- [x] **Step 2–4:** fail, implement, pass (`uv run pytest tests/ledger/domain/test_transfers.py -v`).
+- [x] **Step 5: Commit** — `Pair transfers only when the match is unambiguous`
 
 ### Task 5.2: The transfers stage
 
