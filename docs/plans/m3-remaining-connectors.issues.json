@@ -1,0 +1,723 @@
+{
+  "milestone": "M3 Remaining connectors",
+  "issues": [
+    {
+      "key": "M3-1",
+      "existing": 24,
+      "human": false,
+      "depends_on": [],
+      "title": "Get BankSync ready for the US banks and brokers",
+      "body": "**Goal.** Eddie is linking Trading 212, Schwab, Amex US and HSBC US in BankSync (#4, #5, #2), so discovery will meet a second bank with a taken name, and M2's reviews found it then fails every BankSync connection. Fix that, guard against an empty bank list, show BankSync's error code, and make the staging checks trustworthy (the acceptance job was seen passing with a failing test). SimpleFIN is no longer used: this issue replaces the SimpleFIN connector draft.\n\n**Plan:** [docs/plans/m3-remaining-connectors.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m3-remaining-connectors.md), chunk 1, tasks 1.1–1.4. **Spec:** [docs/specs/m3-remaining-connectors.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m3-remaining-connectors.md) (§8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: a new bank whose name and id-suffixed name are both taken gets ` (2)`, then ` (3)`; at 100 characters the name is cut to fit; when no name is free only that bank fails (`name_taken`).\n- [ ] CI: an empty `/v1/banks` list revokes and creates nothing, counts `empty_bank_list`, and the known connections are still ingested.\n- [ ] CI: a BankSync error with `code` and `referenceId` shows both in the `ConnectorError` text; `ConnectorError` pickles.\n- [ ] CI: `python -m spending.jobrun pytest` on a failing test exits non-zero (or, if the workflow is at fault, the run returned `needs_approval` with the exact diff).\n- [ ] CI: `tests/pipeline/test_promote.py` passes with `safe.bareRepository=explicit` set globally.\n- [ ] AT: `test_banksync_readiness.py` creates three distinctly named institutions and connections for colliding names, and an empty bank list leaves them active.\n- [ ] AT: `test_live_sync_ingests` counts only raw records fetched in this run.\n- [ ] V: the `acceptance` execution for the deploy has the same pass/fail state as the pytest summary in its logs.\n"
+    },
+    {
+      "key": "M3-2",
+      "existing": 22,
+      "human": false,
+      "depends_on": [
+        "M3-1"
+      ],
+      "title": "Import statement files, starting with UBS MT940",
+      "body": "**Goal.** Build the file-import path every Swiss provider and Robinhood will use: the uploaded file is stored untouched, parsed by a per-format importer in the normalise stage, and its rows go through FX, transfers and flow kind like BankSync rows. MT940 (the UBS current account) is the first format. Uploads go through an admin page and `manage.py import_statement`; `POST /api/v1/imports` comes with auth in M5 (spec Ruling R4), so this issue no longer stubs an unauthenticated endpoint. This also covers the old UBS camt.053 draft (#23 now holds the card CSVs).\n\n**Plan:** [docs/plans/m3-remaining-connectors.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m3-remaining-connectors.md), chunk 2, tasks 2.1–2.6. **Spec:** [docs/specs/m3-remaining-connectors.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m3-remaining-connectors.md) (§8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: `statement.mt940` imports as five rows with the right signs, booking and value dates, bank references and hints, plus a closing snapshot of 3,149.85 CHF on 2026-10-31.\n- [ ] CI: `bad_balance.mt940` is refused `balance_mismatch` and nothing is stored, not even a new institution.\n- [ ] CI: the same bytes under another name are `already_imported`; `overlap.mt940` adds exactly one new row and reports three duplicates.\n- [ ] CI: a first upload with no connection is refused `unknown_account`; a file for an account known on another connection, or on a revoked one, is refused `account_conflict`.\n- [ ] CI: with the sync lock held, the file is stored and left for the normalise stage, which then applies it.\n- [ ] CI: the admin import page lists only file-import connections, shows counts and plain-language refusals, and escapes names.\n- [ ] AT: on staging, the MT940 fixtures import into a throwaway institution: 5 rows and a snapshot, then `already_imported`, then one new row; after `fx`, `transfers`, `flow_kind` no imported row is unconverted; a `--since` normalise re-run changes nothing (`test_imports.py`).\n- [ ] AT: `/admin/ledger/transaction/import/` is behind IAP (302 to Google, or 401/403).\n"
+    },
+    {
+      "key": "M3-3",
+      "existing": 23,
+      "human": false,
+      "depends_on": [
+        "M3-2"
+      ],
+      "title": "Import the UBS and Swisscard card CSVs at the card's own amount",
+      "body": "**Goal.** Bring the two Swiss cards into the ledger. Eddie uses them in London, so a GBP purchase must count as exactly the GBP he paid: transactions keep the purchase's own amount and currency, and the FX stage uses it when it is in the reporting currency (spec §4.4). Formats are from Eddie's samples on #6 (UBS card CSV, Swisscard CSV); fixtures are synthetic.\n\n**Plan:** [docs/plans/m3-remaining-connectors.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m3-remaining-connectors.md), chunk 3, tasks 3.1–3.5. **Spec:** [docs/specs/m3-remaining-connectors.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m3-remaining-connectors.md) (§8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: `Transaction.original_amount` and `original_currency` exist with both-or-neither, differs-from-currency, same-sign and currency checks; `makemigrations --check` is clean.\n- [ ] CI: with reporting currency GBP, a CHF row with a GBP original gets that amount as `amount_reporting` and `fx_source=card`; with EUR it converts at ECB.\n- [ ] CI: the UBS card fixture gives five rows, two identical kiosk rows stay two, `1'234.50` parses exactly, both/neither Debit and Credit are rejected, `Total` lines are ignored.\n- [ ] CI: the Swisscard fixture gives three posted rows, skips the pending one, and rejects a sign that contradicts Debit/Credit; BOM and CRLF copies parse identically.\n- [ ] CI: `test_ubs_month_totals`: the UBS current-account repayment pairs with the card credit as `debt_repayment`, and October's spend is 116.55 GBP and income 2,250.32 GBP at the seeded rates.\n- [ ] AT: on staging both card fixtures import, and after `fx` every row whose original is in the reporting currency has `amount_reporting == original_amount` (`test_imports.py`).\n"
+    },
+    {
+      "key": "M3-4",
+      "existing": 27,
+      "human": false,
+      "depends_on": [
+        "M3-2"
+      ],
+      "title": "Import Alpian and Robinhood PDF statements",
+      "body": "**Goal.** Alpian only offers PDF statements, and Robinhood's statement is the only source of its value (#2, #6). Parse both with `pdfplumber`, check every total the statement prints, and refuse any file that doesn't add up, so a layout change can never write wrong numbers. Robinhood gives a balance only (net worth); its deposits are seen from the bank side. Swisscard is CSV and lives in M3-3.\n\n**Plan:** [docs/plans/m3-remaining-connectors.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m3-remaining-connectors.md), chunk 4, tasks 4.1–4.4. **Spec:** [docs/specs/m3-remaining-connectors.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m3-remaining-connectors.md) (§8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: the generated fixtures are reproducible from `make_fixtures.py`.\n- [ ] CI: the Alpian fixture gives a CHF account (two rows, closing 120.00) and a USD account (no rows, closing 10.00), and no EUR account; the wrapped type cell joins.\n- [ ] CI: the Robinhood fixture gives one broker account with a closing value of 1,234.56 USD on 2026-10-31.\n- [ ] CI: broken totals are refused `balance_mismatch`, a changed header `bad_file`, and a 21-page PDF `too_large`.\n- [ ] AT: in the deployed image both PDF fixtures import (2 accounts, 2 rows and 2 snapshots for Alpian; 1 snapshot for Robinhood) and their snapshots convert, which proves `pdfplumber`'s native wheels load on Cloud Run.\n"
+    },
+    {
+      "key": "M3-5",
+      "existing": 28,
+      "human": false,
+      "depends_on": [
+        "M3-2"
+      ],
+      "title": "Manual valuations for accounts with no API",
+      "body": "**Goal.** Smart Pension has no API, so Eddie enters its value each month. A valuation becomes that day's balance snapshot (converted like any other), through a new `valuations` sync stage, and a reminder is queued once a month until he enters one. Push delivery comes in M5. Investment balances from brokers already arrive through BankSync's balances (M3-1, M3-H1).\n\n**Plan:** [docs/plans/m3-remaining-connectors.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m3-remaining-connectors.md), chunk 5, tasks 5.1–5.3. **Spec:** [docs/specs/m3-remaining-connectors.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m3-remaining-connectors.md) (§8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/` on staging; V = verifier check with read-only credentials; CI = unit tests and lint on the merge commit)\n\n- [ ] CI: a valuation on an account that isn't on a manual connection, or in another currency, is refused by `clean()`.\n- [ ] CI: saving a valuation writes its snapshot at once; deleting it removes the snapshot; `snapshot_valuations()` is idempotent and never touches provider accounts.\n- [ ] CI: `queue_valuation_reminders` queues one `pension_reminder` per active manual account per month, none when that month has a valuation, none before `VALUATION_REMINDER_DAY`.\n- [ ] AT: a throwaway manual account's valuation becomes a converted snapshot after `valuations` and `fx`, and two reminder runs queue exactly one notification (`test_valuations.py`).\n- [ ] AT: `SYNC_STAGES` on staging is `ingest, normalise, balances, valuations, fx, transfers, flow_kind` and `DAILY_TASKS` includes `valuation_reminders`.\n"
+    },
+    {
+      "key": "M3-H1",
+      "human": true,
+      "depends_on": [
+        "M3-1"
+      ],
+      "title": "[Human] Link Trading 212, Schwab, Amex US and HSBC US in prod BankSync and check them",
+      "body": "**Why.** You moved these four to BankSync (#2, #4, #5). The app finds them on its own, but only you can link them and see whether the numbers are right. Staging can't check this: its BankSync key sees one test account.\n\n**Steps**\n\n1. In the **prod** BankSync workspace, link Trading 212, Schwab, Amex US and HSBC US if they aren't already. That makes 14 banks, inside Professional's 15.\n2. Confirm staging and prod use **separate** BankSync workspaces, and that prod is on Professional (20 requests a minute). If they share one, or prod is on Standard, say so here and the next run will lower `banksync_requests_per_minute`.\n3. After M3-1 reaches prod (`make promote`, then your prod deploy) and the next sync has run, open the admin, **Connections**. Each of the four should be listed and active. For any account shown as inactive with an unknown type, set its type (`broker` for Trading 212 and Schwab) and tick active. Set each new institution's country.\n4. Open **Balance snapshots** for the Trading 212 and Schwab accounts and compare with the apps. Reply here with one line each: *total value*, *cash only*, or *missing*.\n5. Reply whether Trading 212 **card** purchases appear under Transactions (yes or no).\n\n**What it unblocks.** Your answers to 4 and 5 decide two possible follow-ups: reading BankSync's holdings if a broker shows cash only, and a Trading 212 CSV importer if card spend is missing. Nothing else waits on this."
+    },
+    {
+      "key": "M3-H2",
+      "human": true,
+      "depends_on": [
+        "M3-2",
+        "M3-3",
+        "M3-4",
+        "M3-5"
+      ],
+      "title": "[Human] Import your first real statements and enter the pension on prod",
+      "body": "**Why.** Real statements only exist in prod, so only you can confirm the importers read them. The build runs only used your samples' layout, never their contents.\n\n**Steps** (after M3-2 to M3-5 reach prod)\n\n1. Admin → Transactions → **Import statement**. Upload the UBS MT940 export with *new institution name* `UBS`. Then upload the UBS card CSV and pick the `UBS` connection.\n2. Upload the Swisscard CSV with new institution name `Swisscard`, the Alpian PDF with `Alpian`, and the Robinhood PDF with `Robinhood`.\n3. For each, note what the result page says. A refusal names its reason, for example \"The balances in this file don't add up\".\n4. Admin → Institutions → add `Smart Pension` with connector type *Manual entry*, then a Connection for it, then an Account (type *Pension*, currency GBP). Under **Manual valuations**, enter this month's value.\n5. After the next sync, open **Reconciliation** for last month and check the UBS and card totals against your statements.\n6. Reply here with any refusal or any total that's off by more than £5. Later uploads need no choices: the app recognises each account.\n\n**What it unblocks.** It closes M3 on prod and gives M4's net worth real balances. You can empty `gs://setup-documents` afterwards."
+    }
+  ],
+  "retire": [
+    {
+      "issue": 25,
+      "reason": "Trading 212 comes through BankSync (Eddie on #5: \"banksync covers trading212\"). No API key or card CSV is needed; M3-H1 checks the data, and a CSV importer follows only if card spend is missing."
+    },
+    {
+      "issue": 26,
+      "reason": "Schwab comes through BankSync (Eddie on #4: \"banksync covers the US accounts\"). No developer app, OAuth callback or 6-day reminder; M3-H1 checks its value."
+    }
+  ],
+  "trackers": [
+    {
+      "issue": 88,
+      "triage": [
+        {
+          "item": "`docs/spec.md:251`: the ticked open question still says \"UBS and Swisscard CSV\". That's Eddie's literal answer on #2, but a short \"(UBS superseded by #6: MT940 + card CSV)\" would stop a later reader tripping on it. (from #86)",
+          "decision": "folded",
+          "reason": "Done in this plan PR: the open question now notes UBS was later confirmed as MT940 + card CSV.",
+          "where": "plan PR"
+        },
+        {
+          "item": "Carried over: plan task 1.4 step 5 should name every stage that works across accounts, including normalise and balances, to match spec §4.1. (from #86)",
+          "decision": "dropped",
+          "reason": "M2 is built and verified; the plan text it refers to is history, and architecture §5 states the rule."
+        },
+        {
+          "item": "Carried over: backfill's early-stop rule is undefined on the first run and hides a shortfall on quiet accounts (S§4.3, task 1.4). (from #86)",
+          "decision": "dropped",
+          "reason": "Superseded by the M2 amendment of 2026-11-28: the early stop applies only once a row has been seen."
+        },
+        {
+          "item": "Carried over: Ruling 5's rule that same-currency transfers match to the penny isn't logged in the `docs/spec.md` Amendments. (from #86)",
+          "decision": "folded",
+          "reason": "Logged in this PR's `docs/spec.md` Amendments (same-currency pairs match exactly).",
+          "where": "plan PR"
+        },
+        {
+          "item": "Carried over: M2-H2 says M3 statement imports will fill history gaps for the UK and EU banks, but M3 only plans imports for the Swiss banks and Robinhood. (from #86)",
+          "decision": "dropped",
+          "reason": "M3 imports only the Swiss banks and Robinhood. UK/EU history comes from BankSync; an importer is planned only once M2-H2 shows a gap and a sample exists (spec §11)."
+        },
+        {
+          "item": "Carried over: chunk 1 is large. Consider splitting off log redaction and the run lock if its PR grows past review size. (from #86)",
+          "decision": "dropped",
+          "reason": "M2 chunk 1 has merged; nothing left to split."
+        },
+        {
+          "item": "**Chunk 2 must fill `AccountInfo.raw_type`.** This field was added so the warning about an unknown account type can name it. Ingest also only fetches active accounts that the provider still lists. (from #92)",
+          "decision": "dropped",
+          "reason": "Done in M2: `AccountInfo.raw_type` is filled by the BankSync parser and named in the warning."
+        },
+        {
+          "item": "**Chunk 2: `record_connection_ok` vs discovery.** It always sets `active` and clears `last_error`, so it would wipe the `banksync:<errorCode>` that discovery sets from `connectionStatus`. Chunk 2 has to reconcile the two. (from #92)",
+          "decision": "dropped",
+          "reason": "Resolved in M2-2: banks that discovery finds unavailable become `RunPlan.failures`, so `record_connection_ok` is never called for them."
+        },
+        {
+          "item": "**Chunk 2: revisit `--lock-wait 600`** in the acceptance tests. A rate-limited live backfill on staging could hold the lock for more than 10 minutes. (from #92)",
+          "decision": "dropped",
+          "reason": "The scenario uses `LOCK_WAIT_SECONDS = 600` and no timeout has been seen; revisit only if one is."
+        },
+        {
+          "item": "**`sync --until` doesn't bound ingest.** Its help text now says so. A later chunk could make ingest honour it. (from #92)",
+          "decision": "dropped",
+          "reason": "Documented in the command's help; normalise and balances are supersets, so it's correct. Not worth the change yet."
+        },
+        {
+          "item": "**Small test and code tidy-ups:** (from #92)",
+          "decision": "dropped",
+          "reason": "Header line only; its sub-items are triaged below."
+        },
+        {
+          "item": "`SyntaxError` text isn't redacted. (from #92)",
+          "decision": "dropped",
+          "reason": "No code path logs a `SyntaxError` with input in it; low value."
+        },
+        {
+          "item": "`ConnectorError` can't be pickled. (from #92)",
+          "decision": "promoted",
+          "reason": "Task 1.2 makes `ConnectorError` picklable while adding the provider code.",
+          "where": "M3-1"
+        },
+        {
+          "item": "`registry.register` silently overwrites an existing entry. (from #92)",
+          "decision": "dropped",
+          "reason": "The registry has two entries and tests cover them; a guard adds little."
+        },
+        {
+          "item": "The float-scan coverage test only checks the packages exist. (from #92)",
+          "decision": "dropped",
+          "reason": "The new `statements` module is added to the scanner in task 2.1; a stronger coverage test isn't worth it."
+        },
+        {
+          "item": "Two tests are partly vacuous (`test_chained_context_is_redacted_too`, `test_incremental_window_does_not_move_history_start`). (from #92)",
+          "decision": "dropped",
+          "reason": "Cosmetic test tidy-up; no behaviour depends on it."
+        },
+        {
+          "item": "The psycopg connect code is repeated four times in `tests/ops`. (from #92)",
+          "decision": "dropped",
+          "reason": "Test duplication only."
+        },
+        {
+          "item": "The canary assertion would reprint the token, but only on a run that is already failing. (from #92)",
+          "decision": "dropped",
+          "reason": "Only on an already-failing run, against a throwaway canary."
+        },
+        {
+          "item": "**Data migration 0005** uses `update_or_create`. That's harmless, but `filter().update()` would say what's meant. (from #92)",
+          "decision": "dropped",
+          "reason": "Applied migration; harmless as is."
+        },
+        {
+          "item": "**PR description is out of date.** It still says \"the 12 banks are now typed as BankSync\" and lists a \"12 BankSync institutions\" acceptance test that no longer exists. The next run's summary should describe the move by connector type. (from #92)",
+          "decision": "dropped",
+          "reason": "Obsolete: the PR is merged."
+        },
+        {
+          "item": "**Long line in a commit message.** The body of commit `debaf46` (\"Ingest raw payloads…\") has a line of about 115 characters that wasn't rewrapped. The hook doesn't catch this, so it's cosmetic only. (from #92)",
+          "decision": "dropped",
+          "reason": "Merged history is never rewritten."
+        },
+        {
+          "item": "**Backfill can stop too early.** The `history_short` rule ends the backfill at the first empty 90-day window once any row has been seen. An account that was quiet for more than 90 days but has older history would therefore lose that history. The amended spec accepts this, but it's worth a counter or a warning when it fires. (from #92)",
+          "decision": "dropped",
+          "reason": "Accepted by the amended M2 spec; M2-H2's statement check is where a shortfall would show."
+        },
+        {
+          "item": "**`_has_stored_rows` loads too much.** It loads every stored transactions payload for the account to count rows. A JSON-length query, or stopping at the first hit, would be cheaper as raw data grows. (from #92)",
+          "decision": "dropped",
+          "reason": "Payload counts are small for one user; revisit when ingest is slow."
+        },
+        {
+          "item": "**Possibly flaky acceptance test.** `test_lock_skips_a_second_run` fails if a scheduled sync happens to hold the lock when it runs. A clearer skip or retry would help. (from #92)",
+          "decision": "dropped",
+          "reason": "Not seen failing; the scenario holds the lock deliberately."
+        },
+        {
+          "item": "**Reverse migration loses a distinction.** It sends former `simplefin` rows back as `enable_banking`. The plan accepts this, and it's recorded in a Ruling. (from #92)",
+          "decision": "dropped",
+          "reason": "Accepted by Ruling in M2; SimpleFIN is unused."
+        },
+        {
+          "item": "**Smaller items the author already listed** are still open: (from #92)",
+          "decision": "dropped",
+          "reason": "Header line only."
+        },
+        {
+          "item": "Two tests are partly vacuous. (from #92)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 15."
+        },
+        {
+          "item": "The psycopg connect code is repeated in the tests. (from #92)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 16."
+        },
+        {
+          "item": "`sync --until` doesn't bound ingest. (from #92)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 9."
+        },
+        {
+          "item": "If a suffixed institution name is also taken, `create` raises `IntegrityError`, and every BankSync connection then fails as `internal_error` on every run until the row is renamed in the admin. It's rare, but worth its own issue: fall back to a counter. (from #97)",
+          "decision": "promoted",
+          "reason": "Task 1.1: counter fallback for taken names, needed now four more banks are being linked.",
+          "where": "M3-1"
+        },
+        {
+          "item": "The registry module registers BankSync's run setup itself and lazily imports the discovery service. Registering it from `AppConfig.ready()` would keep the registry a plain lookup. (from #97)",
+          "decision": "dropped",
+          "reason": "Works as is; the registry is small and documented in its docstring."
+        },
+        {
+          "item": "If you revoke a connection by hand in the admin, it comes back as active while BankSync still lists the bank. The spec says to do that. To stop syncing a bank, unlink it in BankSync. (from #97)",
+          "decision": "dropped",
+          "reason": "Intended behaviour per spec: unlink in BankSync to stop syncing."
+        },
+        {
+          "item": "New code is live about a minute before migration 0007 runs. A scheduled sync in that minute fails once, and the next one recovers. Acceptance runs after `migrate`, so it isn't affected. (from #97)",
+          "decision": "dropped",
+          "reason": "Expected with expand-first migrations; self-heals on the next run."
+        },
+        {
+          "item": "Chunk 3's parser must accept integer amounts as JSON ints, and exponent strings such as `\"1E+2\"`. Both are exact. (from #97)",
+          "decision": "dropped",
+          "reason": "Done in M2: `_number` accepts ints and exponent strings."
+        },
+        {
+          "item": "Rate-limit budget: if staging and prod share one BankSync workspace, 8 + 18 = 26 requests a minute, which is more than the Professional plan's 20. Use separate workspaces, or lower prod's rate in `prod.tfvars`. (from #97)",
+          "decision": "promoted",
+          "reason": "Step 2 asks Eddie to confirm separate workspaces and the plan tier.",
+          "where": "M3-H1"
+        },
+        {
+          "item": "The accepted plan tiers include `standard`, which allows 10 requests a minute, while prod is set to 18. If prod's workspace is on Standard, lower `banksync_requests_per_minute` to 9 or less. (from #97)",
+          "decision": "promoted",
+          "reason": "Step 2 covers the Standard-tier case.",
+          "where": "M3-H1"
+        },
+        {
+          "item": "Small hardening left out: exceptions from httpx other than `HTTPError` aren't mapped (they become `internal_error` with nothing leaked), the error body is parsed twice on a 429, and the connector tests don't assert `fetched_at`. (from #97)",
+          "decision": "folded",
+          "reason": "Task 1.2 parses the 429 body once; other httpx exceptions already leak nothing.",
+          "where": "M3-1"
+        },
+        {
+          "item": "**Architecture rule.** `connections/domain/banksync.py` imports `AccountInfo` and `ConnectorError` from `connections.connectors.base`. The layer table in `docs/architecture.md` lets `domain/` import only the stdlib, `spending.money` and other `domain/` packages. The plan's own interface requires this import and `base.py` is pure, so I'm not blocking on it. Either move those two types into `connections/domain/` or record a decision in `docs/decisions.md`. (from #97)",
+          "decision": "folded",
+          "where": "M3-2",
+          "reason": "Recorded in `docs/decisions.md` (2026-11-29, #52): `domain/` may import `spending.errors` and `connections.connectors.base` by module name, and architecture §3 says so. `StatementError` needs the same allowance."
+        },
+        {
+          "item": "**BankSync's error `code`.** Spec §4.3 says error messages carry BankSync's `code` as well as `referenceId`. The client keeps only the reference. Add the code through `_safe_token` too. (from #97)",
+          "decision": "promoted",
+          "reason": "Task 1.2.",
+          "where": "M3-1"
+        },
+        {
+          "item": "**Acceptance test scope.** `test_live_sync_ingests` checks that raw records of each kind exist at any time, not that this run wrote them. Filter on `fetched_at >= begun` so a stale database can't pass the test. (from #97)",
+          "decision": "promoted",
+          "reason": "Task 1.4, step 1.",
+          "where": "M3-1"
+        },
+        {
+          "item": "**Taken suffix name.** If the suffixed institution name is also taken, `IntegrityError` fails every BankSync connection on every run (the PR already lists this). Fall back to a counter. (from #97)",
+          "decision": "promoted",
+          "reason": "Duplicate of item 29; task 1.1.",
+          "where": "M3-1"
+        },
+        {
+          "item": "**Empty bank list.** If `/v1/banks` returns an empty list because of a glitch on BankSync's side, every BankSync connection is revoked until the next run. They come back without loss, but a guard such as \"an empty list revokes nothing\" would avoid a noisy run. (from #97)",
+          "decision": "promoted",
+          "reason": "Task 1.1: an empty bank list revokes nothing.",
+          "where": "M3-1"
+        },
+        {
+          "item": "**Rate budget.** Staging at 8 plus prod at 18 is more than the Professional plan's 20 requests a minute if both share one workspace (the PR already lists this). Confirm the workspaces are separate. (from #97)",
+          "decision": "promoted",
+          "reason": "Duplicate of item 34.",
+          "where": "M3-H1"
+        },
+        {
+          "item": "**Registry.** It registers BankSync's run setup itself and imports discovery lazily. Registering from `AppConfig.ready()` would keep the registry a plain lookup. (from #97)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 30."
+        },
+        {
+          "item": "**Small gaps.** The error body is parsed twice on a 429, `fetched_at` isn't asserted in the connector tests, and `httpx` exceptions other than `HTTPError` end up as `internal_error`. (from #97)",
+          "decision": "folded",
+          "reason": "Duplicate of item 36; task 1.2.",
+          "where": "M3-1"
+        },
+        {
+          "item": "Narrow the BankSync key later, as Eddie suggested. Only `banks:read` (and perhaps `institutions:read`) is needed. Check the prod key before prod deploys too. (from #98)",
+          "decision": "dropped",
+          "reason": "Eddie's call (#20) to narrow later; a scope change is his, not an agent's (approval category 3). Mentioned in the plan summary."
+        },
+        {
+          "item": "The verifier saw the `acceptance` job report success while pytest had a failing test. The M2-1 criterion about `spending.jobrun` returning pytest's exit code should be checked again. (from #98)",
+          "decision": "promoted",
+          "reason": "Task 1.3 proves the exit code, or escalates the workflow diff.",
+          "where": "M3-1"
+        },
+        {
+          "item": "`tests/pipeline/test_promote.py` fails under a git config of `safe.bareRepository=explicit`, as this runner has. The test could pass `--git-dir` or set that config for its own subprocesses. (from #98)",
+          "decision": "promoted",
+          "reason": "Task 1.3.",
+          "where": "M3-1"
+        },
+        {
+          "item": "The human-task issue set in `docs/plans/m2-enable-banking-ledger.issues.json` still tells Eddie to limit the staging key (line 9) and the prod key (line 76) to `banks:read` + `institutions:read`. Line 9 also says the M2-2 acceptance test enforces that, which it no longer does. Build runs can't rewrite human-task issues, so Eddie or a plan run needs to fix the wording. (from #98)",
+          "decision": "dropped",
+          "reason": "Superseded by Eddie's ruling on #20; the M2 issue set is history and M2's human issues are closed."
+        },
+        {
+          "item": "The same file's M2-2 entry (line 27) still says \"only `:read` scopes\". Issue #20's body does too. The verifier treats Eddie's later comment as overriding that, but the stale text could confuse a future run. (from #98)",
+          "decision": "dropped",
+          "reason": "Same as item 48."
+        },
+        {
+          "item": "The research note says the remaining write scopes \"manage feeds, tables, dashboards, portals, automations and the workspace\". That leaves out `mailboxes:write`, which can send and reply to email, and `support:write`, `feedback:write` and `notifications:write`. None of them moves money, but the summary should be complete. (from #98)",
+          "decision": "dropped",
+          "reason": "Research-note completeness only; none of those scopes moves money."
+        },
+        {
+          "item": "`workspaces:write` (change workspace members) and `banks:write` (disconnect banks) can still disrupt service. This supports narrowing the key later, as Eddie suggested. (from #98)",
+          "decision": "dropped",
+          "reason": "Same as item 45: Eddie's call to narrow the key later."
+        },
+        {
+          "item": "The PR's own follow-ups still stand: the `acceptance` job reported success while pytest had a failing test, and `tests/pipeline/test_promote.py` fails on runners with `safe.bareRepository=explicit`. (from #98)",
+          "decision": "promoted",
+          "reason": "Duplicate of items 46 and 47.",
+          "where": "M3-1"
+        },
+        {
+          "item": "**Chunk 5 must handle pending rows, re-runs and pair ids.** (from #102)",
+          "decision": "dropped",
+          "reason": "Done in M2 chunk 5."
+        },
+        {
+          "item": "Deleting a pending row cascades its pairs and refund links, so transfers should never pair pending legs. (from #102)",
+          "decision": "dropped",
+          "reason": "Done in M2: the matcher only pairs booked legs."
+        },
+        {
+          "item": "A `--since` replay of older reads briefly restores old amounts, which clears `amount_gbp` and auto pairs that later stages redo. \"A re-run changes nothing\" will need id-stable pairing once pairs exist. (from #102)",
+          "decision": "dropped",
+          "reason": "Accepted in M2; later stages redo the pairs."
+        },
+        {
+          "item": "**Normalise always uses the BankSync parser.** A second connector needs a parser dispatch. (from #102)",
+          "decision": "promoted",
+          "reason": "Task 2.3 dispatches by record kind and connector type.",
+          "where": "M3-2"
+        },
+        {
+          "item": "**`ctx.until` is ignored** by normalise and balances. That is a superset, so it's still correct. (from #102)",
+          "decision": "dropped",
+          "reason": "A superset, so correct."
+        },
+        {
+          "item": "**A normalise rejection's `error` status is reset by the next ingest.** The notification still goes out. (from #102)",
+          "decision": "dropped",
+          "reason": "The notification still goes out; acceptable."
+        },
+        {
+          "item": "**The scenario holds the sync lock for its whole module**, so a scheduled sync in that window records `skipped`. It also depends on the live sync running first, which alphabetical module order gives today. (from #102)",
+          "decision": "dropped",
+          "reason": "Deliberate; the new acceptance modules take their own short locks."
+        },
+        {
+          "item": "**Parser leniency:** (from #102)",
+          "decision": "dropped",
+          "reason": "Header line only."
+        },
+        {
+          "item": "`Decimal(str())` accepts `\"1_0\"` and whitespace. (from #102)",
+          "decision": "dropped",
+          "reason": "BankSync sends JSON numbers, which never contain `_` or spaces; file amounts use the new strict `parse_amount`."
+        },
+        {
+          "item": "`date[:10]` accepts trailing text. (from #102)",
+          "decision": "dropped",
+          "reason": "BankSync dates are ISO; low value."
+        },
+        {
+          "item": "There are two size caps for one idea. (from #102)",
+          "decision": "dropped",
+          "reason": "Cosmetic; one cap per parser is fine."
+        },
+        {
+          "item": "**Merchant and country polish:** (from #102)",
+          "decision": "dropped",
+          "reason": "Header line only."
+        },
+        {
+          "item": "Ambiguous codes need a listed city before them. (from #102)",
+          "decision": "dropped",
+          "reason": "Obsolete: #101 removed city and descriptor parsing."
+        },
+        {
+          "item": "An unmarked alpha-3 word such as `GUY` still resolves as a country. (from #102)",
+          "decision": "dropped",
+          "reason": "Obsolete since #101."
+        },
+        {
+          "item": "`Amazon.Co.Uk` is mis-cased. (from #102)",
+          "decision": "dropped",
+          "reason": "Obsolete since #101: merchants are as sent."
+        },
+        {
+          "item": "A trailing `UK` isn't mapped to GB. (from #102)",
+          "decision": "dropped",
+          "reason": "Obsolete since #101; see item 76."
+        },
+        {
+          "item": "`PARIS FR 12` misses FR. (from #102)",
+          "decision": "dropped",
+          "reason": "Obsolete since #101."
+        },
+        {
+          "item": "A constant is named `TWO_WORDCITIES`. (from #102)",
+          "decision": "dropped",
+          "reason": "Obsolete since #101."
+        },
+        {
+          "item": "**Balances:** there is no autumn clock-change test, and `_london_day` round-trips through a string. (from #102)",
+          "decision": "dropped",
+          "reason": "Low value; the spring change is tested and the code uses zoneinfo."
+        },
+        {
+          "item": "**The BankSync sandbox's `balanceAsOf`:** if it reports an old fixed date, the live snapshot check fails by design, because the spec says to use `balanceAsOf`. Worth watching on the first staging run. (from #102)",
+          "decision": "dropped",
+          "reason": "BankSync has no sandbox; staging reads a real account. Not seen failing."
+        },
+        {
+          "item": "`docs/plans/m2-enable-banking-ledger.md:306`: the plan's `parse_balance` signature lists `default_currency` but not the new `tz` argument. (from #102)",
+          "decision": "dropped",
+          "reason": "M2 plan text is history."
+        },
+        {
+          "item": "`docs/plans/m2-enable-banking-ledger.md:331`: task 3.5's text, which came from staging, still says \"NETFLIX row and no UBER row\". The scenario now uses STREAMBOX and RIDELY. (from #102)",
+          "decision": "dropped",
+          "reason": "M2 plan text is history."
+        },
+        {
+          "item": "The plan's task 3.1 reasons list leaves out `bad_currency`. The fix report already notes this. (from #102)",
+          "decision": "dropped",
+          "reason": "M2 plan text is history."
+        },
+        {
+          "item": "`pycountry` doesn't know informal codes like \"UK\", so a provider that sends \"UK\" gets a blank country. That's accepted by Ruling, but worth watching when a connector with a location field arrives. (from #102)",
+          "decision": "dropped",
+          "reason": "None of the M3 formats has a location field; revisit when one does."
+        },
+        {
+          "item": "These follow-ups from the last review still stand: (from #102)",
+          "decision": "dropped",
+          "reason": "Header line only."
+        },
+        {
+          "item": "dispatch the parser by `connector_type` when a second connector comes; (from #102)",
+          "decision": "promoted",
+          "reason": "Duplicate of item 56; task 2.3.",
+          "where": "M3-2"
+        },
+        {
+          "item": "the two digit caps (`_MAX_ADJUSTED` and `_MAX_MINOR_DIGITS`); (from #102)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 63."
+        },
+        {
+          "item": "make the scenario-before-live-sync ordering explicit rather than relying on module sort order; (from #102)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 59."
+        },
+        {
+          "item": "tighten `_number` (whitespace, `\"1_0\"`) and `date[:10]` parsing. (from #102)",
+          "decision": "dropped",
+          "reason": "Duplicate of items 61 and 62."
+        },
+        {
+          "item": "#17's issue body still shows the withdrawn criteria. M2 spec §8 binds verification for now. (from #102)",
+          "decision": "dropped",
+          "reason": "#17 is closed and verified against the M2 spec."
+        },
+        {
+          "item": "**Never-convertible rows widen the fetch.** Rows in non-ECB currencies (or with gaps over 7 days) keep `ledger/services/fx.py`'s fetch range open from their date onward. Every TARGET holiday after them counts as a missing weekday, so each sync could re-download months of quotes. Fix: build the range only from currencies the ECB has published, or treat a weekday as cached once a later day has rates. (from #104)",
+          "decision": "dropped",
+          "reason": "Swiss imports are CHF, an ECB currency, so they don't widen the fetch. Worth an issue only if a non-ECB currency appears; the FX stage logs the counts."
+        },
+        {
+          "item": "**`rates_written` counts upserts, not new rows.** The name suggests new rows; a rename or a comment would help. (from #104)",
+          "decision": "dropped",
+          "reason": "Naming only."
+        },
+        {
+          "item": "**The plan's interface text is out of date.** Task 4.2 still places `EcbQuote` in `frankfurter.py`, and task 4.3 says `convert(ctx, …)`. The code follows the rulings above. (from #104)",
+          "decision": "dropped",
+          "reason": "M2 plan text is history."
+        },
+        {
+          "item": "**This runner's git config.** `safe.bareRepository=explicit` breaks `tests/pipeline/test_promote.py` locally. The test could set `GIT_CONFIG_GLOBAL` for its own subprocesses. (from #104)",
+          "decision": "promoted",
+          "reason": "Duplicate of item 47; task 1.3.",
+          "where": "M3-1"
+        },
+        {
+          "item": "`ledger/services/fx.py:353-358`: a windowed run (`since` set) converts every row in the window again. Spec §4.5 says \"a converted row never changes later\". Today that holds only because the ECB doesn't revise rates, and the upsert in `_fetch` (`update_conflicts=True, update_fields=[\"rate\"]`) would copy a revised rate into backfilled rows. The fix is either to skip rows that are already converted into the current reporting currency, or to stop the upsert from updating `rate`. (from #104)",
+          "decision": "dropped",
+          "reason": "The ECB doesn't revise rates; card-sourced rows (task 3.2) are skipped by the existing filter. Revisit if a revision is ever seen."
+        },
+        {
+          "item": "`ledger/services/fx.py:320-323`: this is the parked finding. A TARGET holiday, or a reporting currency the ECB doesn't publish, counts as a missing day forever, so each sync fetches again from that day onward. (from #104)",
+          "decision": "dropped",
+          "reason": "Parked by M2's arbiter; same reasoning as item 83."
+        },
+        {
+          "item": "`ledger/services/fx.py:279`: `rates_written` counts upserts, not new rows, as the PR itself notes. (from #104)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 84."
+        },
+        {
+          "item": "`tests/connections/test_frankfurter.py:13`: the `**kw` parameter of `client()` is never used. (from #104)",
+          "decision": "dropped",
+          "reason": "Cosmetic."
+        },
+        {
+          "item": "Spec §4.5 still uses the old names (`rate_to_gbp`, `amount_gbp`, `to_gbp`), and §1's pipeline diagram says the daily task keeps \"10 business days\" where §4.5 says 14 days. Both predate this PR, and the text could be brought in line. (from #104)",
+          "decision": "dropped",
+          "reason": "M2 design text; the code and architecture §4 use the current names."
+        },
+        {
+          "item": "The plan's interface text for tasks 4.2 and 4.3 (`EcbQuote` in `frankfurter.py`, `convert(ctx, …)`) is out of date. The PR body already records the rulings that explain the difference. (from #104)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 85."
+        },
+        {
+          "item": "`tests/acceptance/test_fx.py:825-830`: \"an ECB currency\" is approximated as any currency with a cached `FxRate`. That holds today but is worth a comment. (from #104)",
+          "decision": "dropped",
+          "reason": "Holds today; a comment can go in with the next change to that file."
+        },
+        {
+          "item": "**#21 (M2-6).** The issue body still says spend is 30,238. It should be **32,238**; the plan now says so. (from #105)",
+          "decision": "dropped",
+          "reason": "#21 is closed; the plan already states 32,238."
+        },
+        {
+          "item": "**Locking one leg deletes its auto pair**, because spec §4.6 makes locked legs ineligible, so the other leg falls back to spend. For M4: a lock should keep its pair. (from #105)",
+          "decision": "dropped",
+          "reason": "M4's inbox design owns lock semantics (spec M4); noted for the M4 planner, who reads this tracker."
+        },
+        {
+          "item": "**Dismissals come back.** The flow stage sets `needs_review` again on every run for `transfer_unmatched` rows. M4's inbox design should decide what dismissal means. (from #105)",
+          "decision": "dropped",
+          "reason": "Same: M4's inbox design decides what dismissal means."
+        },
+        {
+          "item": "**Windowed runs and long chains.** A chain of unpaired legs more than 10 days outside the window can still change an in-window pair. The scheduled sync is unbounded, so this only reaches manual `--since` runs. (from #105)",
+          "decision": "dropped",
+          "reason": "Only manual `--since` runs; the scheduled sync is unbounded."
+        },
+        {
+          "item": "**Investing-name matching.** `names_institution` doesn't treat `-`, `/` or `*` as spaces and doesn't apply NFKC. A miss falls back to spend, never to hidden spend. (from #105)",
+          "decision": "dropped",
+          "reason": "A miss falls back to spend, never hidden spend; broker institutions also count as investing through their account types."
+        },
+        {
+          "item": "Small test polish: negative checks in the harness for an extra pair and the row-12 shape, a test of an inactive broker account next to an active current account, and a tighter query-count bound. (from #105)",
+          "decision": "dropped",
+          "reason": "Test polish."
+        },
+        {
+          "item": "The commits are co-authored by Sonnet 5.5, since subagents on that model wrote them; only the plan commit is co-authored by Opus 5.5. (from #105)",
+          "decision": "dropped",
+          "reason": "Informational."
+        },
+        {
+          "item": "`ledger/domain/flow.py` could now import `FlowHint` from `ledger.domain.hints` instead of repeating the hint strings as bare constants. A test currently guards against the two drifting apart. (from #105)",
+          "decision": "dropped",
+          "reason": "A test already guards the strings."
+        },
+        {
+          "item": "The earlier review's other follow-ups still stand: (from #105)",
+          "decision": "dropped",
+          "reason": "Header line only."
+        },
+        {
+          "item": "Locking one leg deletes its auto pair. (from #105)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 95."
+        },
+        {
+          "item": "`transfer_unmatched` is flagged again on every run after Eddie dismisses it. (from #105)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 96."
+        },
+        {
+          "item": "`names_institution` doesn't apply NFKC normalisation. (from #105)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 98."
+        },
+        {
+          "item": "Spec §4.6 needs a one-line amendment for the ±10-day load window. (from #105)",
+          "decision": "dropped",
+          "reason": "M2 design text; the code is the record."
+        },
+        {
+          "item": "Issue #21 should say spend is 32,238. (from #105)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 94."
+        },
+        {
+          "item": "`test_query_count_is_bounded` has a loose upper bound of 15. (from #105)",
+          "decision": "dropped",
+          "reason": "Test polish."
+        },
+        {
+          "item": "Pipeline: the fix agent reports that the fixture in `tests/pipeline/test_promote.py` fails on runners with `safe.bareRepository=explicit`. That is worth its own issue. (from #105)",
+          "decision": "promoted",
+          "reason": "Duplicate of item 47; task 1.3.",
+          "where": "M3-1"
+        },
+        {
+          "item": "Add an `unclassified` count to `Totals` and show it on the page, so a stalled flow stage can't hide spend (R6). (from #106)",
+          "decision": "dropped",
+          "reason": "`Totals` already counts `unconverted`, `pending_excluded` and `needs_review`; M4 builds the totals screens and can add it there."
+        },
+        {
+          "item": "Fix `docs/architecture.md` §3: the `admin.py` row should list `selectors` as an allowed import, to match the `selectors.py` row. That needs a decision record. (from #106)",
+          "decision": "dropped",
+          "reason": "The import page in task 2.5 calls a service, not a selector; the existing admin's selector use is consistent with the `selectors.py` row. A decision record for a one-word table fix isn't worth a PR."
+        },
+        {
+          "item": "Tighten `test_totals_labelled_with_reporting_currency` to assert a specific totals cell such as `-10.00 EUR`, and add a test that markup in an account name is escaped. (from #106)",
+          "decision": "dropped",
+          "reason": "Test polish."
+        },
+        {
+          "item": "`ReconciliationForm` uses `*args: object` with a `type: ignore`. Tidy that up. (from #106)",
+          "decision": "dropped",
+          "reason": "Code polish."
+        },
+        {
+          "item": "`test_query_count_is_bounded` could vary the number of accounts as well as the number of rows. (from #106)",
+          "decision": "dropped",
+          "reason": "Test polish."
+        },
+        {
+          "item": "`docs/architecture.md` §3: the `admin.py` row allows only \"models, services\", but `ledger/admin.py:11` imports a selector. The `selectors.py` row says selectors serve \"the API and admin\", and the plan's task 6.3 tells the admin page to call `reconcile()`. So the table row is out of date rather than broken by this PR. Fix it with a decision record, as the PR's own follow-up says. (from #106)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 111."
+        },
+        {
+          "item": "`ledger/templatetags/money.py:457`: `minor_exponent` raises on a currency code with no ISO exponent. One bad `Account.currency` would turn the whole page into a 500, so consider showing the raw minor units instead. (from #106)",
+          "decision": "dropped",
+          "reason": "`Account.currency` passes the ISO check on write; the case can't occur."
+        },
+        {
+          "item": "`test_totals_labelled_with_reporting_currency` only checks that \"EUR\" appears somewhere on the page. It should assert a specific totals cell, such as `-5.00 EUR`. (from #106)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 112."
+        },
+        {
+          "item": "Add an `unclassified` count to `Totals` (Ruling R6), so a stalled flow stage can't quietly understate spend. (from #106)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 110."
+        },
+        {
+          "item": "Spec §4.8's prose still gives `/admin/ledger/reconciliation/`. Amend it to match the plan's path (Ruling R3). (from #106)",
+          "decision": "folded",
+          "reason": "Fixed in this PR: the M2 design now gives `/admin/ledger/transaction/reconciliation/`.",
+          "where": "plan PR"
+        },
+        {
+          "item": "`ReconciliationForm.__init__` uses `*args: object` with a `type: ignore`; tidy it up. (from #106)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 113."
+        },
+        {
+          "item": "`test_query_count_is_bounded` should vary the number of accounts as well as the number of rows. (from #106)",
+          "decision": "dropped",
+          "reason": "Duplicate of item 114."
+        }
+      ]
+    }
+  ]
+}
