@@ -25,6 +25,8 @@ R = os.environ["GITHUB_REPOSITORY"]
 # Retries when a write was lost to another writer (a triage run ticking items).
 RETRIES = 2
 RETRY_SLEEP = float(os.environ.get("RETRY_SLEEP", "2"))
+# Tries for one gh call that fails outright (a 502 or a timeout from the API).
+GH_TRIES = 4
 HEADING = re.compile(r"^\s*(#{1,6}\s*|\*\*|\d+\.\s*\*\*)?\s*follow-?ups\b", re.IGNORECASE)
 ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ x]\]\s+)?(.+\S)\s*$")
 NONE = re.compile(r"^(none|n/a|nothing)\b", re.IGNORECASE)
@@ -51,9 +53,26 @@ def _sanitize() -> Any:
 clean = _sanitize().clean
 
 
-def gh(*args: str) -> str:
+def gh(*args: str, retry: bool = True) -> str:
+    """gh's output, trying again when a call fails for a moment.
+
+    This runs once, straight after a merge, so a passing API error (a 502, a timeout)
+    would lose the PR's follow-ups for good. Every call here is safe to repeat except
+    creating the tracker, which passes retry=False so a retry can't open a second one.
+    When gh keeps failing, its own message is what gets reported.
+    """
     cmd = ["gh", *args]  # gh is resolved from PATH on the runner
-    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()  # noqa: S603
+    tries = GH_TRIES if retry else 1
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(RETRY_SLEEP * attempt)
+        try:
+            return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()  # noqa: S603
+        except subprocess.CalledProcessError as e:
+            # Not the whole command: an edit carries the tracker's body.
+            error = f"gh {' '.join(args[:2])} failed: {(e.stderr or '').strip()}"
+            print(f"collect-followups: {error}", file=sys.stderr)
+    sys.exit(f"collect-followups: {error}")
 
 
 def section_items(text: str) -> list[str]:
@@ -143,7 +162,19 @@ def main(pr: str) -> None:
         tracker = _tracker()
         if tracker is None:
             body = append_items(INTRO + "\n", items, int(pr))
-            gh("issue", "create", "-R", R, "--title", TITLE, "--label", "tracker", "--body", body)
+            gh(
+                "issue",
+                "create",
+                "-R",
+                R,
+                "--title",
+                TITLE,
+                "--label",
+                "tracker",
+                "--body",
+                body,
+                retry=False,
+            )
             break
         old = tracker["body"] or ""
         body = append_items(old, items, int(pr))
