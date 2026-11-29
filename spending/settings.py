@@ -72,6 +72,7 @@ INSTALLED_APPS = [
     "insights",
     "notify",
     "ops",
+    "identity",
 ]
 
 MIDDLEWARE = [

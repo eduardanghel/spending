@@ -644,8 +644,8 @@ the Apple sign-in settings, then clear the first inbox.
 **Interfaces:**
 - Produces: `RefreshToken(user FK auth.User CASCADE, family UUID, token_hash CharField 64 unique, created_at, expires_at, used_at null, revoked_at null)`.
 
-- [ ] **Step 1: Write failing tests**: `test_token_hash_unique` and `test_lint_imports_contracts` (runs `lint-imports` and expects exit 0). Run `uv run pytest tests/identity -q`. Expected: FAIL. Implement, then run again. Expected: PASS.
-- [ ] **Step 2: Commit** "Add an identity app for API sign-in".
+- [x] **Step 1: Write failing tests**: `test_token_hash_unique` and `test_lint_imports_contracts` (runs `lint-imports` and expects exit 0). Run `uv run pytest tests/identity -q`. Expected: FAIL. Implement, then run again. Expected: PASS.
+- [x] **Step 2: Commit** "Add an identity app for API sign-in".
 
 ### Task 10.2: Apple token verification
 
