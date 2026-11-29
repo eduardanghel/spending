@@ -1,0 +1,220 @@
+"""Resolve review items on transactions, and learn rules from the choices (spec S4.4).
+
+Each resolution is one transaction that locks the rows it changes. By default a row that
+is no longer waiting raises `ReviewStale`, so a resolution sent twice changes nothing the
+second time. Callers editing a row outside the inbox pass `require_pending=False`. Logs and
+errors carry ids only, never transaction contents.
+"""
+
+import logging
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from ledger.domain.learning import LearnedState, learn
+from ledger.domain.links import Leg, transfer_pair_errors
+from ledger.domain.rules import fold
+from ledger.models import Category, FlowKind, Rule, Transaction, TransferPair
+from ledger.services.categorise import _RULE_SOURCES, CATEGORISED_KINDS
+from spending.errors import SafeError
+
+logger = logging.getLogger(__name__)
+
+# set_kind is "not a transfer": a transfer is made by pairing, so it can't be chosen here.
+SETTABLE_KINDS = frozenset(k.value for k in FlowKind) - {FlowKind.TRANSFER.value}
+
+
+class ReviewStale(SafeError):
+    """The item was already resolved, or its row is gone. The message holds ids only."""
+
+
+def _locked(txn_id: int) -> Transaction:
+    row = Transaction.objects.select_for_update().filter(id=txn_id).first()
+    if row is None:
+        raise ReviewStale(f"transaction {txn_id} not found")
+    return row
+
+
+def set_category(
+    txn_id: int, category_id: int, *, apply_to_similar: bool = False, require_pending: bool = True
+) -> int:
+    """Give a row Eddie's category and learn from it. Returns how many rows changed.
+
+    With `apply_to_similar`, every other row the categorise stage would handle that has the
+    same folded merchant gets the category too, through the learned rule. Manual and refund
+    categories are never touched.
+    """
+    with transaction.atomic():
+        row = _locked(txn_id)
+        if require_pending and not row.category_review:
+            raise ReviewStale(f"transaction {txn_id} is not waiting for a category")
+        if not Category.objects.filter(id=category_id).exists():
+            raise ValidationError({"category": "This category does not exist."}, code="invalid")
+
+        row.category_id = category_id
+        row.category_source = Transaction.CategorySource.MANUAL
+        row.category_rule = None
+        row.category_suggestion = None
+        row.category_confidence = None
+        row.category_review = False
+        row.save(
+            update_fields=[
+                "category",
+                "category_source",
+                "category_rule",
+                "category_suggestion",
+                "category_confidence",
+                "category_review",
+                "updated_at",
+            ]
+        )
+
+        merchant = fold(row.merchant)
+        if not merchant:
+            return 1  # a blank merchant teaches nothing, and so has nothing to apply
+        rule = _learn(merchant, category_id, force=apply_to_similar)
+        changed = 1
+        if apply_to_similar:
+            changed += _apply_to_similar(row, merchant, rule)
+        logger.info("review: set_category txn=%s rule=%s changed=%s", txn_id, rule.id, changed)
+        return changed
+
+
+def _learn(merchant: str, category_id: int, *, force: bool) -> Rule:
+    """Create or update the learned rule for a folded merchant. Manual rules are left alone.
+
+    `force` is "apply to similar": Eddie has said every such row is this category, which
+    counts as the second choice in a row, so a pending switch happens at once. It also turns
+    a disabled rule back on, because the stage loads only active rules and would otherwise
+    clear every row just pointed at it. A single choice leaves a disabled rule off.
+    """
+    rule = (
+        Rule.objects.select_for_update()
+        .filter(source=Rule.Source.LEARNED, match_merchant_exact=merchant)
+        .first()
+    )
+    state = None
+    if rule is not None and rule.set_category_id is not None:
+        state = LearnedState(rule.set_category_id, rule.confirmations, rule.pending_category_id)
+    new = learn(state, category_id)
+    if force and new.category_id != category_id:
+        new = learn(new, category_id)
+
+    if rule is None:
+        return Rule.objects.create(
+            source=Rule.Source.LEARNED,
+            match_merchant_exact=merchant,
+            set_category_id=new.category_id,
+            priority=0,
+            confirmations=new.confirmations,
+            pending_category_id=new.pending_category_id,
+        )
+    rule.set_category_id = new.category_id
+    rule.confirmations = new.confirmations
+    rule.pending_category_id = new.pending_category_id
+    fields = ["set_category", "confirmations", "pending_category"]
+    if force and not rule.is_active:
+        rule.is_active = True
+        fields.append("is_active")
+    rule.save(update_fields=fields)
+    return rule
+
+
+def _apply_to_similar(row: Transaction, merchant: str, rule: Rule) -> int:
+    """Point the stage-owned rows with this folded merchant at the learned rule."""
+    candidates = (
+        Transaction.objects.select_for_update()
+        .filter(
+            status=Transaction.Status.BOOKED,
+            flow_kind__in=CATEGORISED_KINDS,
+            category_source__in=_RULE_SOURCES,
+        )
+        .exclude(id=row.id)
+        .exclude(merchant="")
+        .only("id", "merchant")
+    )
+    # Folding happens in Python: Postgres has no casefold that matches str.casefold.
+    ids = [r.id for r in candidates if fold(r.merchant) == merchant]
+    if not ids:
+        return 0
+    return Transaction.objects.filter(id__in=ids).update(
+        category_id=rule.set_category_id,
+        category_source=Transaction.CategorySource.RULE,
+        category_rule=rule,
+        category_suggestion=None,
+        category_confidence=None,
+        category_review=False,
+        updated_at=timezone.now(),
+    )
+
+
+def pair_with(txn_id: int, other_id: int, *, require_pending: bool = True) -> None:
+    """Pair two rows as a manual transfer. The flow-kind stage then gives them their kinds.
+
+    Both legs must be booked. Pairing is Eddie's newest decision, so it clears an earlier
+    "not a transfer" lock on either leg; otherwise one leg would stay counted as spend.
+    """
+    with transaction.atomic():
+        rows = {
+            r.id: r
+            for r in Transaction.objects.select_for_update()
+            .filter(id__in=[txn_id, other_id])
+            .order_by("id")
+        }
+        for wanted in (txn_id, other_id):
+            if wanted not in rows:
+                raise ReviewStale(f"transaction {wanted} not found")
+        row, other = rows[txn_id], rows[other_id]
+        if require_pending and not row.review_reason:
+            raise ReviewStale(f"transaction {txn_id} is not waiting for a transfer")
+        if row.id == other.id:
+            raise ValidationError("A transaction can't be paired with itself.", code="invalid")
+        if any(r.status != Transaction.Status.BOOKED for r in (row, other)):
+            raise ValidationError("Only booked transactions can be paired.", code="invalid")
+
+        out, into = (row, other) if row.amount < 0 else (other, row)
+        errors = transfer_pair_errors(
+            Leg(out.account_id, out.amount), Leg(into.account_id, into.amount)
+        )
+        if errors:
+            raise ValidationError(errors, code="invalid")
+        paired = TransferPair.objects.filter(Q(out_txn_id__in=rows) | Q(in_txn_id__in=rows))
+        if paired.exists():
+            raise ValidationError("A transaction is already in a transfer pair.", code="invalid")
+
+        TransferPair.objects.create(
+            out_txn=out, in_txn=into, method=TransferPair.Method.MANUAL, confidence=Decimal("1")
+        )
+        Transaction.objects.filter(id__in=rows).update(
+            review_reason="", needs_review=False, flow_kind_locked=False, updated_at=timezone.now()
+        )
+        logger.info("review: pair_with out=%s in=%s", out.id, into.id)
+
+
+def set_kind(txn_id: int, kind: str, *, require_pending: bool = True) -> None:
+    """Fix a row's flow kind by hand ("not a transfer") and lock it against the stages."""
+    with transaction.atomic():
+        row = _locked(txn_id)
+        if require_pending and not row.review_reason:
+            raise ReviewStale(f"transaction {txn_id} is not waiting for a transfer")
+        if kind not in SETTABLE_KINDS:
+            raise ValidationError(
+                {"kind": "Choose a flow kind other than transfer."}, code="invalid"
+            )
+        row.flow_kind = kind
+        row.flow_kind_locked = True
+        row.review_reason = ""
+        row.needs_review = False
+        row.save(
+            update_fields=[
+                "flow_kind",
+                "flow_kind_locked",
+                "review_reason",
+                "needs_review",
+                "updated_at",
+            ]
+        )
+        logger.info("review: set_kind txn=%s", txn_id)

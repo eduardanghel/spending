@@ -471,6 +471,11 @@ class Rule(models.Model):
     is_active = models.BooleanField(default=True)
     # How many manual choices a learned rule has been built from.
     confirmations = models.PositiveIntegerField(default=0, db_default=0)
+    # A learned rule's challenger: a different category chosen once. A second choice of it
+    # in a row switches the rule (ledger.domain.learning).
+    pending_category = models.ForeignKey(
+        Category, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -493,6 +498,11 @@ class Rule(models.Model):
                 | Q(match_amount_min__isnull=False)
                 | Q(match_amount_max__isnull=False),
                 name="rule_matches_something",
+            ),
+            models.UniqueConstraint(
+                fields=["match_merchant_exact"],
+                condition=Q(source="learned"),
+                name="rule_one_learned_per_merchant",
             ),
         ]
 

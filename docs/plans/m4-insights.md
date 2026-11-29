@@ -308,11 +308,11 @@ the Apple sign-in settings, then clear the first inbox.
   changed); `pair_with(txn_id: int, other_id: int) -> None`; `set_kind(txn_id: int, kind: str) -> None`;
   `ReviewStale(SafeError)`.
 
-- [ ] **Step 1: Write failing tests**: `test_learn_first_confirmation_creates`, `test_learn_same_category_strengthens`, `test_learn_switches_on_second_in_a_row`, `test_learn_interrupted_switch_resets` (A, B, A means A stays with pending cleared); DB `test_set_category_creates_learned_rule_exact_merchant`, `test_set_category_never_edits_manual_rule`, `test_apply_to_similar_skips_manual_rows`, `test_blank_merchant_teaches_nothing`, `test_pair_with_creates_manual_pair_and_clears_reasons`, `test_pair_with_refuses_invalid_pair` (same account gives `ValidationError`), `test_set_kind_locks`, `test_resolving_twice_raises_stale` (`set_category` on a row with `category_review=False` and source `manual` gives `ReviewStale`).
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/domain/test_learning.py tests/ledger/test_review_services.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** A learned rule is `Rule(source="learned", match_merchant_exact=fold(merchant), set_category=..., priority=0)`. Each service is one `transaction.atomic()` with `select_for_update` on the row.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Resolve review items and learn rules from Eddie's choices".
+- [x] **Step 1: Write failing tests**: `test_learn_first_confirmation_creates`, `test_learn_same_category_strengthens`, `test_learn_switches_on_second_in_a_row`, `test_learn_interrupted_switch_resets` (A, B, A means A stays with pending cleared); DB `test_set_category_creates_learned_rule_exact_merchant`, `test_set_category_never_edits_manual_rule`, `test_apply_to_similar_skips_manual_rows`, `test_blank_merchant_teaches_nothing`, `test_pair_with_creates_manual_pair_and_clears_reasons`, `test_pair_with_refuses_invalid_pair` (same account gives `ValidationError`), `test_set_kind_locks`, `test_resolving_twice_raises_stale` (`set_category` on a row with `category_review=False` and source `manual` gives `ReviewStale`).
+- [x] **Step 2: Run** `uv run pytest tests/ledger/domain/test_learning.py tests/ledger/test_review_services.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** A learned rule is `Rule(source="learned", match_merchant_exact=fold(merchant), set_category=..., priority=0)`. Each service is one `transaction.atomic()` with `select_for_update` on the row.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Resolve review items and learn rules from Eddie's choices".
 
 ### Task 3.2: Inbox selector and subscription resolutions
 
