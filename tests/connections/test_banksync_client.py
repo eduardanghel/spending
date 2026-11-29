@@ -1,6 +1,7 @@
 import json
 from collections.abc import Callable
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -15,6 +16,7 @@ from connections.connectors.banksync import (
 )
 from connections.connectors.base import ConnectorError, SkipAccount
 
+FIXTURES = Path(__file__).parents[1] / "fixtures" / "banksync"
 OK = {"success": True, "data": []}
 KEY = "test-key-not-real"
 
@@ -185,6 +187,26 @@ def test_status_mapping(status: int, body: Any, expected: tuple[str, Any]) -> No
 
 
 TRANSACTIONS = "/v1/banks/b1/accounts/a1/transactions"
+
+
+def test_nested_reauth_code_on_a_409_needs_a_reconnect() -> None:
+    # BankSync may put its code inside an `error` object, with no recovery hint at all.
+    body = json.loads((FIXTURES / "error_409_reauth_nested.json").read_text())
+    client, _, _ = make(lambda r: reply(409, body))
+    for path in ("/v1/banks", TRANSACTIONS, "/v1/banks/b1/accounts/a1/balances"):
+        with pytest.raises(ConnectorError) as err:
+            client.get(path)
+        assert (err.value.code, err.value.status) == ("reauth_required", 409)
+        assert err.value.provider_code == "reauth_required"
+        assert err.value.reference == "ref_reauth_2"
+
+
+def test_nested_code_that_is_not_reauth_stays_a_bad_response() -> None:
+    body = {"success": False, "error": {"code": "conflict", "referenceId": "ref_9"}}
+    client, _, _ = make(lambda r: reply(409, body))
+    with pytest.raises(ConnectorError) as err:
+        client.get(TRANSACTIONS)
+    assert (err.value.code, err.value.status) == ("bad_response", 409)
 
 
 def test_restart_pagination_only_means_something_on_transactions() -> None:
