@@ -146,6 +146,9 @@ class NormalisedTransaction:
     # The row's position among identical rows of its read, for `dedupe_hash` when it has
     # no external id. BankSync rows always have one.
     occurrence: int = 0
+    # The purchase in its own currency, when the file reports one other than the account's.
+    original_amount: int | None = None
+    original_currency: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -150,6 +150,12 @@ class Transaction(models.Model):
     value_on = models.DateField(null=True, blank=True)
     amount = models.BigIntegerField(help_text="Signed minor units")
     currency = models.CharField(max_length=3)
+    # What the purchase cost in its own currency, when that isn't the account's. Both or
+    # neither; only some statement files carry it.
+    original_amount = models.BigIntegerField(
+        null=True, blank=True, help_text="Signed minor units, in original_currency"
+    )
+    original_currency = models.CharField(max_length=3, blank=True, default="", db_default="")
     # The amount in `reporting_currency`, the setting's value when the FX stage ran. The
     # column keeps its first name until a later contract migration renames it.
     amount_reporting = models.BigIntegerField(
@@ -243,6 +249,25 @@ class Transaction(models.Model):
                 | (Q(amount__gt=0) & Q(amount_reporting__gt=0))
                 | (Q(amount__lt=0) & Q(amount_reporting__lt=0)),
                 name="txn_reporting_sign_matches",
+            ),
+            models.CheckConstraint(
+                condition=Q(original_currency="") | Q(original_currency__regex=r"^[A-Z]{3}$"),
+                name="txn_original_currency_iso4217",
+            ),
+            models.CheckConstraint(
+                condition=(Q(original_amount__isnull=True) & Q(original_currency=""))
+                | (Q(original_amount__isnull=False) & ~Q(original_currency="")),
+                name="txn_original_both_or_neither",
+            ),
+            models.CheckConstraint(
+                condition=~Q(original_currency=F("currency")), name="txn_original_differs"
+            ),
+            models.CheckConstraint(
+                condition=Q(original_amount__isnull=True)
+                | Q(original_amount=0)
+                | (Q(amount__gt=0) & Q(original_amount__gt=0))
+                | (Q(amount__lt=0) & Q(original_amount__lt=0)),
+                name="txn_original_same_sign",
             ),
             models.CheckConstraint(
                 condition=Q(country="") | Q(country__regex=r"^[A-Z]{2}$"),

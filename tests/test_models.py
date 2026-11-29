@@ -149,6 +149,40 @@ def test_bad_currency_code_rejected(make_txn: MakeTxn, currency: str) -> None:
     rejects(lambda: make_txn(currency=currency), DatabaseError)
 
 
+def test_original_amount_and_currency_are_kept_together(make_txn: MakeTxn) -> None:
+    txn = make_txn(currency="CHF", amount=-500, original_amount=-540, original_currency="EUR")
+    txn.refresh_from_db()
+    assert (txn.original_amount, txn.original_currency) == (-540, "EUR")
+    plain = make_txn(dedupe_hash="plain", external_id="plain")
+    assert (plain.original_amount, plain.original_currency) == (None, "")
+
+
+def test_original_amount_without_currency_rejected(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(original_amount=-540))
+
+
+def test_original_currency_without_amount_rejected(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(original_currency="EUR"))
+
+
+def test_original_currency_must_differ_from_the_accounts(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(currency="EUR", original_amount=-540, original_currency="EUR"))
+
+
+def test_original_amount_must_have_the_same_sign(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(amount=-500, original_amount=540, original_currency="EUR"))
+    rejects(lambda: make_txn(amount=500, original_amount=-540, original_currency="EUR"))
+
+
+def test_zero_amount_may_have_a_zero_original(make_txn: MakeTxn) -> None:
+    make_txn(amount=0, original_amount=0, original_currency="EUR")
+
+
+def test_bad_original_currency_rejected(make_txn: MakeTxn) -> None:
+    rejects(lambda: make_txn(original_amount=-540, original_currency="XXX1"), DatabaseError)
+    rejects(lambda: make_txn(original_amount=-540, original_currency="eur"), DatabaseError)
+
+
 @pytest.mark.parametrize("rate", [Decimal(0), Decimal("-1.2")])
 def test_non_positive_txn_fx_rate_rejected(make_txn: MakeTxn, rate: Decimal) -> None:
     rejects(lambda: make_txn(currency="EUR", fx_rate=rate))

@@ -396,15 +396,15 @@ pension entry on prod; after chunks 2–5 reach prod).
 - Create: `ledger/migrations/0007_transaction_original_amount.py`
 - Test: `tests/test_models.py`, `tests/ledger/test_normalise_files.py`
 
-- [ ] **Step 1: Write failing tests:** a row with only one of the two set violates
+- [x] **Step 1: Write failing tests:** a row with only one of the two set violates
   `txn_original_both_or_neither`; `original_currency == currency` violates
   `txn_original_differs`; opposite signs violate `txn_original_same_sign`; `"XXX1"` fails
   the currency check. Normalise test: changing only `original_amount` in a re-read clears
   `amount_reporting`.
-- [ ] **Step 2:** FAIL. **Step 3:** implement; migration adds nullable/blank columns
+- [x] **Step 2:** FAIL. **Step 3:** implement; migration adds nullable/blank columns
   (`db_default` for the CharField) and the checks.
-- [ ] **Step 4:** `uv run pytest tests/test_models.py tests/ledger -v`; `makemigrations --check` — PASS.
-- [ ] **Step 5: Commit** `Keep a card purchase's own amount and currency`.
+- [x] **Step 4:** `uv run pytest tests/test_models.py tests/ledger -v`; `makemigrations --check` — PASS.
+- [x] **Step 5: Commit** `Keep a card purchase's own amount and currency`.
 
 ### Task 3.2: The FX stage uses the card's own amount
 
