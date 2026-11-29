@@ -50,6 +50,9 @@ locals {
     DB_APP_ROLE     = google_sql_user.api.name
 
     BANKSYNC_REQUESTS_PER_MINUTE = tostring(var.banksync_requests_per_minute)
+
+    CATEGORISER_MODEL    = var.categoriser_model
+    CATEGORISER_LOCATION = var.categoriser_location
   })
 
   # One definition of the proxy sidecar, used by every service and job.

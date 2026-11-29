@@ -34,3 +34,12 @@ resource "google_project_iam_member" "sql" {
   role    = each.value.role
   member  = each.value.member
 }
+
+# The jobs call Gemini on Vertex AI to categorise rows. The API service never does.
+resource "google_project_iam_member" "jobs_vertex" {
+  project = var.project_id
+  role    = "roles/aiplatform.user"
+  member  = google_service_account.jobs.member
+
+  depends_on = [google_project_service.app]
+}

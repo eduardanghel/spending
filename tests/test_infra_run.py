@@ -100,3 +100,15 @@ def test_acceptance_job_gets_the_admin_role_from_the_admin_env() -> None:
     assert re.search(
         r'name\s*=\s*"ADMIN_SERVICE_ROLE"\s*\n\s*value\s*=\s*local\.admin_env\.SERVICE_ROLE\b', job
     )
+
+
+def test_jobs_get_categoriser_env() -> None:
+    # Every job container reads its env from job_env, so the model settings must be
+    # in that map and every job must use it. Otherwise one job runs without a model.
+    main = (APP_DIR / "main.tf").read_text()
+    (job_env,) = _blocks(main, r"job_env\s*=\s*merge\([^\n]*")
+    assert re.search(r"(?m)^\s*CATEGORISER_MODEL\s*=\s*var\.categoriser_model\b", job_env)
+    assert re.search(r"(?m)^\s*CATEGORISER_LOCATION\s*=\s*var\.categoriser_location\b", job_env)
+    resources = _resources()
+    for name in ("migrate", "sync", "daily", "acceptance"):
+        assert "for_each = local.job_env" in resources[f"google_cloud_run_v2_job.{name}"]
