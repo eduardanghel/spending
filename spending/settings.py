@@ -162,6 +162,13 @@ def parse_csv(name: str, raw: str) -> tuple[str, ...]:
 APPLE_AUDIENCES = parse_csv("APPLE_AUDIENCES", os.environ.get("APPLE_AUDIENCES", ""))
 APPLE_ALLOWED_SUBS = parse_csv("APPLE_ALLOWED_SUBS", os.environ.get("APPLE_ALLOWED_SUBS", ""))
 
+# The API authenticates by our own access token only; sessions never reach it.
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": ["identity.authentication.AccessTokenAuthentication"],
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "UNAUTHENTICATED_USER": None,
+}
+
 USE_I18N = True
 USE_TZ = True
 

@@ -677,11 +677,11 @@ the Apple sign-in settings, then clear the first inbox.
   `decode_access(token: str, *, now: datetime) -> int` (user id) raising `TokenRefused(SafeError)`; `ACCESS_TTL = 15 min`, `REFRESH_TTL = 30 days`.
   Routes: `POST /api/v1/auth/apple`, `/auth/refresh`, `/auth/logout` and `GET /api/v1/auth/me` (`{"user": id}`, the probe route the acceptance test uses).
 
-- [ ] **Step 1: Write failing tests**: `test_access_token_expires_after_15_minutes`, `test_access_key_is_derived_not_secret_key` (a token signed with the raw `SECRET_KEY` is refused), `test_refresh_rotates`, `test_reused_refresh_revokes_family`, `test_expired_refresh_refused`, `test_logout_revokes`, `test_apple_endpoint_401_generic_body` (the body is `{"detail": "sign-in refused"}` for every code), `test_me_requires_token`, `test_admin_role_has_no_api` (`build_urlpatterns("admin")` resolves no `api/v1/`), `test_logs_never_contain_token` (caplog).
-- [ ] **Step 2: Run** `uv run pytest tests/identity tests/test_urls.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** The key is `hmac.new(settings.SECRET_KEY.encode(), b"identity.access-token", hashlib.sha256).digest()`. Refresh tokens are `secrets.token_urlsafe(32)`, stored as a sha256 hex. `refresh` uses `select_for_update` on the token row.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Issue and rotate API tokens after Apple sign-in".
+- [x] **Step 1: Write failing tests**: `test_access_token_expires_after_15_minutes`, `test_access_key_is_derived_not_secret_key` (a token signed with the raw `SECRET_KEY` is refused), `test_refresh_rotates`, `test_reused_refresh_revokes_family`, `test_expired_refresh_refused`, `test_logout_revokes`, `test_apple_endpoint_401_generic_body` (the body is `{"detail": "sign-in refused"}` for every code), `test_me_requires_token`, `test_admin_role_has_no_api` (`build_urlpatterns("admin")` resolves no `api/v1/`), `test_logs_never_contain_token` (caplog).
+- [x] **Step 2: Run** `uv run pytest tests/identity tests/test_urls.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** The key is `hmac.new(settings.SECRET_KEY.encode(), b"identity.access-token", hashlib.sha256).digest()`. Refresh tokens are `secrets.token_urlsafe(32)`, stored as a sha256 hex. `refresh` uses `select_for_update` on the token row.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Issue and rotate API tokens after Apple sign-in".
 
 ### Task 10.4: Acceptance
 
