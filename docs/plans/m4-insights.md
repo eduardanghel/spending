@@ -644,8 +644,8 @@ the Apple sign-in settings, then clear the first inbox.
 **Interfaces:**
 - Produces: `RefreshToken(user FK auth.User CASCADE, family UUID, token_hash CharField 64 unique, created_at, expires_at, used_at null, revoked_at null)`.
 
-- [ ] **Step 1: Write failing tests**: `test_token_hash_unique` and `test_lint_imports_contracts` (runs `lint-imports` and expects exit 0). Run `uv run pytest tests/identity -q`. Expected: FAIL. Implement, then run again. Expected: PASS.
-- [ ] **Step 2: Commit** "Add an identity app for API sign-in".
+- [x] **Step 1: Write failing tests**: `test_token_hash_unique` and `test_lint_imports_contracts` (runs `lint-imports` and expects exit 0). Run `uv run pytest tests/identity -q`. Expected: FAIL. Implement, then run again. Expected: PASS.
+- [x] **Step 2: Commit** "Add an identity app for API sign-in".
 
 ### Task 10.2: Apple token verification
 
@@ -658,11 +658,11 @@ the Apple sign-in settings, then clear the first inbox.
 - Produces: `AppleClaims(sub: str)`; `verify_identity_token(token: str, nonce: str, *, audiences: Collection[str], allowed: Collection[str], jwks: KeyLookup, now: datetime) -> AppleClaims`;
   `SignInRefused(SafeError)` with codes `bad_token`, `bad_signature`, `bad_issuer`, `bad_audience`, `expired`, `bad_nonce`, `not_allowed`, `not_configured` (no audiences).
 
-- [ ] **Step 1: Write failing tests**: one per code, plus `test_good_token_returns_sub`, `test_nonce_compared_as_sha256_hex` and `test_hs256_token_refused` (algorithm confusion).
-- [ ] **Step 2: Run** `uv run pytest tests/identity/test_apple.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** with `jwt.decode(token, key, algorithms=["RS256"], audience=list(audiences), issuer="https://appleid.apple.com", options={"require": ["exp", "iat", "sub", "aud", "iss"]})`, and map PyJWT's exceptions to codes.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Verify Sign in with Apple identity tokens".
+- [x] **Step 1: Write failing tests**: one per code, plus `test_good_token_returns_sub`, `test_nonce_compared_as_sha256_hex` and `test_hs256_token_refused` (algorithm confusion).
+- [x] **Step 2: Run** `uv run pytest tests/identity/test_apple.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement** with `jwt.decode(token, key, algorithms=["RS256"], audience=list(audiences), issuer="https://appleid.apple.com", options={"require": ["exp", "iat", "sub", "aud", "iss"]})`, and map PyJWT's exceptions to codes.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Verify Sign in with Apple identity tokens".
 
 ### Task 10.3: Our tokens, rotation and the auth endpoints
 
@@ -677,20 +677,20 @@ the Apple sign-in settings, then clear the first inbox.
   `decode_access(token: str, *, now: datetime) -> int` (user id) raising `TokenRefused(SafeError)`; `ACCESS_TTL = 15 min`, `REFRESH_TTL = 30 days`.
   Routes: `POST /api/v1/auth/apple`, `/auth/refresh`, `/auth/logout` and `GET /api/v1/auth/me` (`{"user": id}`, the probe route the acceptance test uses).
 
-- [ ] **Step 1: Write failing tests**: `test_access_token_expires_after_15_minutes`, `test_access_key_is_derived_not_secret_key` (a token signed with the raw `SECRET_KEY` is refused), `test_refresh_rotates`, `test_reused_refresh_revokes_family`, `test_expired_refresh_refused`, `test_logout_revokes`, `test_apple_endpoint_401_generic_body` (the body is `{"detail": "sign-in refused"}` for every code), `test_me_requires_token`, `test_admin_role_has_no_api` (`build_urlpatterns("admin")` resolves no `api/v1/`), `test_logs_never_contain_token` (caplog).
-- [ ] **Step 2: Run** `uv run pytest tests/identity tests/test_urls.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** The key is `hmac.new(settings.SECRET_KEY.encode(), b"identity.access-token", hashlib.sha256).digest()`. Refresh tokens are `secrets.token_urlsafe(32)`, stored as a sha256 hex. `refresh` uses `select_for_update` on the token row.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Issue and rotate API tokens after Apple sign-in".
+- [x] **Step 1: Write failing tests**: `test_access_token_expires_after_15_minutes`, `test_access_key_is_derived_not_secret_key` (a token signed with the raw `SECRET_KEY` is refused), `test_refresh_rotates`, `test_reused_refresh_revokes_family`, `test_expired_refresh_refused`, `test_logout_revokes`, `test_apple_endpoint_401_generic_body` (the body is `{"detail": "sign-in refused"}` for every code), `test_me_requires_token`, `test_admin_role_has_no_api` (`build_urlpatterns("admin")` resolves no `api/v1/`), `test_logs_never_contain_token` (caplog).
+- [x] **Step 2: Run** `uv run pytest tests/identity tests/test_urls.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** The key is `hmac.new(settings.SECRET_KEY.encode(), b"identity.access-token", hashlib.sha256).digest()`. Refresh tokens are `secrets.token_urlsafe(32)`, stored as a sha256 hex. `refresh` uses `select_for_update` on the token row.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Issue and rotate API tokens after Apple sign-in".
 
 ### Task 10.4: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_api_auth.py`:
+- [x] **Step 1: Write** `tests/acceptance/test_api_auth.py`:
   - `test_forged_apple_token_refused`: POST a self-signed RS256 JWT to `{API_URL}/api/v1/auth/apple`. Expect 401.
   - `test_minted_token_reaches_me_and_reuse_revokes`: create user `f"acceptance-{uuid}"`, `issue_tokens(user)`, and GET `/api/v1/auth/me` with the bearer token. Expect 200. Then refresh twice with the same refresh token: the second gets 401 and the family is revoked. Delete the user.
   - `test_admin_service_has_no_api`: `{ADMIN_URL}/api/v1/auth/me` isn't 200 (IAP 302/401/403, or 404 behind it).
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check API sign-in on staging".
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check API sign-in on staging".
 
 ## Chunk 11: API base, summary and transactions
 

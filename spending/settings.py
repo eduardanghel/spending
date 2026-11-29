@@ -72,6 +72,7 @@ INSTALLED_APPS = [
     "insights",
     "notify",
     "ops",
+    "identity",
 ]
 
 MIDDLEWARE = [
@@ -147,6 +148,27 @@ def parse_reminder_day(raw: str) -> int:
 
 # From this day of the month, a manual account with no valuation yet gets a reminder.
 VALUATION_REMINDER_DAY = parse_reminder_day(os.environ.get("VALUATION_REMINDER_DAY", "1"))
+
+
+def parse_csv(name: str, raw: str) -> tuple[str, ...]:
+    """A comma list with whitespace trimmed and empties dropped. An entry can't hold spaces."""
+    items = tuple(part.strip() for part in raw.split(",") if part.strip())
+    if any(any(ch.isspace() for ch in item) for item in items):
+        raise ImproperlyConfigured(f"{name}: entries can't contain whitespace")
+    return items
+
+
+# Sign in with Apple: the app's bundle ids, and the Apple `sub`s allowed to sign in.
+APPLE_AUDIENCES = parse_csv("APPLE_AUDIENCES", os.environ.get("APPLE_AUDIENCES", ""))
+APPLE_ALLOWED_SUBS = parse_csv("APPLE_ALLOWED_SUBS", os.environ.get("APPLE_ALLOWED_SUBS", ""))
+
+# The API authenticates by our own access token only; sessions never reach it.
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": ["identity.authentication.AccessTokenAuthentication"],
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "UNAUTHENTICATED_USER": None,
+}
+
 USE_I18N = True
 USE_TZ = True
 

@@ -112,10 +112,11 @@ def test_an_app_missing_from_root_packages_fails() -> None:
 
 
 def test_a_new_app_missing_everywhere_fails() -> None:
-    assert contract_problems(load_config(), packages_now() | {"identity"}) == [
-        "identity is not in root_packages",
-        "identity is not forbidden by the connector contract",
-        "identity.** is not forbidden by the connector contract",
+    assert "newapp" not in packages_now()
+    assert contract_problems(load_config(), packages_now() | {"newapp"}) == [
+        "newapp is not in root_packages",
+        "newapp is not forbidden by the connector contract",
+        "newapp.** is not forbidden by the connector contract",
     ]
 
 

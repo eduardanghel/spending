@@ -313,13 +313,16 @@ fixtures or logs.
   and the original `amount` + `currency`, in minor units. Clients format it, the API never sends float money.
 - The OpenAPI schema comes from drf-spectacular and is the contract for the Swift client.
 - Auth is Apple-verified sign-in exchanged for our own short-lived JWT (milestone 4,
-  `identity` app). `/api/v1` is mounted only for `SERVICE_ROLE=api` (and `local`/`ci`),
-  never on `admin` or `job`. Every route needs a valid access token except
-  `POST /api/v1/auth/apple` and `POST /api/v1/auth/refresh`.
+  `identity` app). `/api/v1` is mounted only for `SERVICE_ROLE=api`, never on `admin` or
+  `job`; a developer sets `SERVICE_ROLE=api` locally to reach it. Every route needs a valid
+  access token except `POST /api/v1/auth/apple`, `/auth/refresh` and `/auth/logout`, which
+  take the Apple token or the refresh token as their credential instead.
 - Money in responses goes through one serializer field in `spending/api.py`, so no view
   formats money itself.
-- `/callbacks/*` are the only unauthenticated routes. Each proves its sender: an OAuth
-  callback by `state` and nonce, `/callbacks/banksync` by its webhook signature (section 5a).
+- Outside the access-token rule, the only routes that take no access token are `/callbacks/*`
+  and the three auth routes above, which carry their own credential. Each callback proves its
+  sender: an OAuth callback by `state` and nonce, `/callbacks/banksync` by its webhook
+  signature (section 5a).
 
 ## 9. Admin
 

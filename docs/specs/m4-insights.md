@@ -500,7 +500,8 @@ A new `identity` app, imported by nothing but `spending/urls.py` and `spending/s
 - `identity.authentication.AccessTokenAuthentication` is the default DRF authentication, and
   `IsAuthenticated` the default permission. Only the auth endpoints, which DRF sees as
   anonymous, opt out.
-- `/api/v1` is mounted for `SERVICE_ROLE=api` (and `local`/`ci`), never for `admin` or `job`.
+- `/api/v1` is mounted for `SERVICE_ROLE=api` only, never for `admin` or `job`. `local` and `ci`
+  default to the `admin` role, so a developer sets `SERVICE_ROLE=api` and tests build the api urlconf.
 - Logs: the outcome code only (`ok`, `bad_signature`, `bad_audience`, `not_allowed`...),
   never the token or `sub`.
 

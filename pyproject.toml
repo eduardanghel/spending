@@ -17,6 +17,7 @@ dependencies = [
     "pdfplumber>=0.11.11",
     "psycopg[binary]>=3.3.9",
     "pycountry>=26.2.16",
+    "pyjwt[crypto]>=2.15.1",
     "tzdata>=2026.6",
 ]
 
@@ -43,9 +44,10 @@ select = ["E", "F", "W", "I", "B", "UP", "DJ", "S", "SIM", "RUF"]
 # RUF012 fights Django idioms (Meta.ordering, Migration.operations, admin options).
 ignore = ["S101", "RUF012"]
 
-# These tests run git and bash on purpose, in temp repos.
+# These tests run git, bash and lint-imports on purpose.
 [tool.ruff.lint.per-file-ignores]
 "tests/pipeline/*" = ["S603", "S607"]
+"tests/identity/test_models.py" = ["S603"]
 
 [tool.mypy]
 python_version = "3.13"
@@ -78,7 +80,7 @@ addopts = "-q --strict-markers --ignore=tests/acceptance -n auto"
 testpaths = ["tests"]
 
 [tool.importlinter]
-root_packages = ["spending", "connections", "ledger", "insights", "notify", "ops"]
+root_packages = ["spending", "connections", "ledger", "insights", "notify", "ops", "identity"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -100,10 +102,22 @@ source_modules = ["connections"]
 forbidden_modules = ["notify"]
 
 [[tool.importlinter.contracts]]
+name = "identity imports no other app"
+type = "forbidden"
+source_modules = ["identity"]
+forbidden_modules = ["connections", "ledger", "insights", "notify", "ops"]
+
+[[tool.importlinter.contracts]]
+name = "No app imports identity"
+type = "forbidden"
+source_modules = ["connections", "ledger", "insights", "notify", "ops"]
+forbidden_modules = ["identity"]
+
+[[tool.importlinter.contracts]]
 name = "Pure domain code does not import Django or httpx"
 type = "forbidden"
 # Every new `*/domain` package must be added here.
-source_modules = ["connections.domain", "insights.domain", "ledger.domain", "spending.money"]
+source_modules = ["connections.domain", "identity.domain", "insights.domain", "ledger.domain", "spending.money"]
 forbidden_modules = ["django", "httpx"]
 
 [[tool.importlinter.contracts]]
@@ -133,5 +147,7 @@ forbidden_modules = [
     "notify.**",
     "ops",
     "ops.**",
+    "identity",
+    "identity.**",
 ]
 ignore_imports = ["connections.connectors.base -> spending.errors"]
