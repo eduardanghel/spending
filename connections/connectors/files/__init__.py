@@ -2,9 +2,15 @@
 
 from connections.connectors.files.base import FileImporter
 from connections.connectors.files.mt940 import MT940_IMPORTER
+from connections.connectors.files.swisscard_csv import SWISSCARD_CSV_IMPORTER
+from connections.connectors.files.ubs_card_csv import UBS_CARD_CSV_IMPORTER
 from connections.domain.statements import StatementError
 
-IMPORTERS: tuple[FileImporter, ...] = (MT940_IMPORTER,)
+IMPORTERS: tuple[FileImporter, ...] = (
+    MT940_IMPORTER,
+    UBS_CARD_CSV_IMPORTER,
+    SWISSCARD_CSV_IMPORTER,
+)
 
 
 def importer_for(filename: str, data: bytes) -> FileImporter:

@@ -1,6 +1,7 @@
 import hashlib
 from collections.abc import Callable
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from itertools import count
 from pathlib import Path
 from typing import Any
@@ -309,3 +310,84 @@ def test_record_locked_once(monkeypatch: pytest.MonkeyPatch) -> None:
     assert counts["records"] == 0
     assert Transaction.objects.filter(account=acc).count() == 0
     assert BalanceSnapshot.objects.count() == 0
+
+
+def _stub_statement(
+    monkeypatch: pytest.MonkeyPatch, original_amount: int | None, original_currency: str
+) -> None:
+    row = StatementRow(
+        booked_on=date(2026, 10, 5),
+        value_on=None,
+        amount=-500,
+        currency="CHF",
+        description="SYNTH SHOP",
+        merchant_raw="SYNTH SHOP",
+        external_id="CARD1",
+        original_amount=original_amount,
+        original_currency=original_currency,
+    )
+    statement = Statement(
+        format="mt940",
+        accounts=[
+            StatementAccount(
+                external_id=ACCOUNT_ID,
+                name="Account …2957",
+                currency="CHF",
+                type="card",
+                since=date(2026, 10, 5),
+                until=date(2026, 10, 5),
+                rows=[row],
+                rejected=[],
+                closing=None,
+                skipped={},
+            )
+        ],
+    )
+
+    class _Importer:
+        format = "mt940"
+
+        def detect(self, filename: str, head: bytes) -> bool:
+            return True
+
+        def parse(self, data: bytes) -> Statement:
+            return statement
+
+    monkeypatch.setattr(normalise_module, "importer_named", lambda name: _Importer())
+
+
+def test_statement_row_original_lands_on_the_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = _connection()
+    acc = _account(conn, type_="card")
+    _record(conn)
+    _stub_statement(monkeypatch, -540, "EUR")
+
+    _run()
+
+    txn = Transaction.objects.get(account=acc)
+    assert (txn.amount, txn.currency) == (-500, "CHF")
+    assert (txn.original_amount, txn.original_currency) == (-540, "EUR")
+
+
+def test_changed_original_amount_clears_the_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = _connection()
+    acc = _account(conn, type_="card")
+    _record(conn)
+    _stub_statement(monkeypatch, -540, "EUR")
+    _run()
+    Transaction.objects.filter(account=acc).update(
+        amount_reporting=-480, reporting_currency="GBP", fx_rate=Decimal("0.96"), fx_source="ecb"
+    )
+
+    _stub_statement(monkeypatch, -560, "EUR")  # same row, the card reported another original
+    counts = _run(since=date(2026, 10, 1))
+
+    txn = Transaction.objects.get(account=acc)
+    assert counts["changed"] == 1
+    assert (txn.original_amount, txn.original_currency) == (-560, "EUR")
+    assert (txn.amount_reporting, txn.reporting_currency, txn.fx_rate, txn.fx_source) == (
+        None,
+        "",
+        None,
+        "",
+    )

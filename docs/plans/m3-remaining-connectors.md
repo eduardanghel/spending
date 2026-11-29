@@ -396,15 +396,15 @@ pension entry on prod; after chunks 2–5 reach prod).
 - Create: `ledger/migrations/0007_transaction_original_amount.py`
 - Test: `tests/test_models.py`, `tests/ledger/test_normalise_files.py`
 
-- [ ] **Step 1: Write failing tests:** a row with only one of the two set violates
+- [x] **Step 1: Write failing tests:** a row with only one of the two set violates
   `txn_original_both_or_neither`; `original_currency == currency` violates
   `txn_original_differs`; opposite signs violate `txn_original_same_sign`; `"XXX1"` fails
   the currency check. Normalise test: changing only `original_amount` in a re-read clears
   `amount_reporting`.
-- [ ] **Step 2:** FAIL. **Step 3:** implement; migration adds nullable/blank columns
+- [x] **Step 2:** FAIL. **Step 3:** implement; migration adds nullable/blank columns
   (`db_default` for the CharField) and the checks.
-- [ ] **Step 4:** `uv run pytest tests/test_models.py tests/ledger -v`; `makemigrations --check` — PASS.
-- [ ] **Step 5: Commit** `Keep a card purchase's own amount and currency`.
+- [x] **Step 4:** `uv run pytest tests/test_models.py tests/ledger -v`; `makemigrations --check` — PASS.
+- [x] **Step 5: Commit** `Keep a card purchase's own amount and currency`.
 
 ### Task 3.2: The FX stage uses the card's own amount
 
@@ -416,7 +416,7 @@ pension entry on prod; after chunks 2–5 reach prod).
 - Produces: `card_amount(amount: Money, original: Money | None, reporting: str) -> tuple[int, Decimal] | None`
   returning `(amount_reporting, implied_rate)` when `original.currency == reporting`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `card_amount(Money(-2000,"CHF"), Money(-1800,"GBP"), "GBP") == (-1800, Decimal("0.9000000000"))`.
   - JPY original: `card_amount(Money(-1000,"CHF"), Money(-1700,"JPY"), "JPY") == (-1700, Decimal("170.0000000000"))`.
   - Returns None for `original=None` and for an original in a third currency.
@@ -424,11 +424,11 @@ pension entry on prod; after chunks 2–5 reach prod).
     `fx_source="card"`, no Frankfurter request for that row; with
     `@override_settings(REPORTING_CURRENCY="EUR")` the same row converts at the seeded
     ECB rate with `fx_source="ecb"`; a second run changes nothing.
-- [ ] **Step 2:** FAIL. **Step 3:** implement; the implied rate is
+- [x] **Step 2:** FAIL. **Step 3:** implement; the implied rate is
   `(Decimal(original) / Decimal(amount)) × 10^(exp(from) − exp(to))` quantized to 10
   places, `ROUND_HALF_EVEN`. Card rows are converted before the ECB pass.
-- [ ] **Step 4:** `uv run pytest tests/ledger -v` — PASS.
-- [ ] **Step 5: Commit** `Use the card's own amount when it is in the reporting currency`.
+- [x] **Step 4:** `uv run pytest tests/ledger -v` — PASS.
+- [x] **Step 5: Commit** `Use the card's own amount when it is in the reporting currency`.
 
 ### Task 3.3: UBS card CSV importer
 
@@ -449,7 +449,7 @@ sums lines):
 | 08.10.2026 | 09.10.2026 | Kiosk Bern | 4.50 | CHF | 4.50 | |
 | 11.10.2026 | 11.10.2026 | Payment received | 300.00 | CHF | | 300.00 |
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - Detection: `card.csv` and a BOM + CRLF copy without the `sep=` line both detect; a
     Swisscard header does not.
   - Five rows; amounts `[-2000, -5000, -450, -450, +30000]`; booked/value dates as above;
@@ -460,9 +460,9 @@ sums lines):
   - A row with both Debit and Credit is `Rejected("ambiguous_direction")`; neither is
     `bad_row`; the `Total` lines are not rows.
   - A header-only file raises `no_accounts`.
-- [ ] **Step 2:** FAIL. **Step 3:** implement with stdlib `csv` (`delimiter=";"`),
+- [x] **Step 2:** FAIL. **Step 3:** implement with stdlib `csv` (`delimiter=";"`),
   decoding `utf-8-sig` first and `latin-1` on failure. Account key from `Account number`.
-- [ ] **Step 4:** PASS. **Step 5: Commit** `Import UBS card CSV exports`.
+- [x] **Step 4:** PASS. **Step 5: Commit** `Import UBS card CSV exports`.
 
 ### Task 3.4: Swisscard CSV importer
 
@@ -477,15 +477,15 @@ CHF `3.00`, foreign GBP `2.60`; posted debit 05.10.2026 CHF `12.40`, no foreign;
 credit 07.10.2026 CHF `-10.00`; pending 09.10.2026 with blank `Currency` and `Amount`,
 foreign GBP `5.00`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - Three rows `[-300, -1240, +1000]`; merchant of the first is `"Cafe Uno"`, description
     `"Cafe Uno, LONDON"`; original `(-260, "GBP")` on the first only;
     `skipped["pending_skipped"] == 1`.
   - A `Debit` row with a negative amount, or a `Credit` row with a positive one, is
     `Rejected("amount_mismatch")`.
   - The same file saved with CRLF and a BOM parses identically.
-- [ ] **Step 2:** FAIL. **Step 3:** implement. Account key from `Card number`.
-- [ ] **Step 4:** PASS. **Step 5: Commit** `Import Swisscard CSV exports`.
+- [x] **Step 2:** FAIL. **Step 3:** implement. Account key from `Card number`.
+- [x] **Step 4:** PASS. **Step 5: Commit** `Import Swisscard CSV exports`.
 
 ### Task 3.5: The money test and acceptance checks for chunk 3
 
@@ -493,7 +493,7 @@ foreign GBP `5.00`.
 - Test: `tests/ledger/test_import_totals.py`
 - Modify: `tests/acceptance/test_imports.py`, `tests/acceptance/fixtures/statements/`
 
-- [ ] **Step 1: Write the money test** `test_ubs_month_totals`: import `mt940/statement.mt940`
+- [x] **Step 1: Write the money test** `test_ubs_month_totals`: import `mt940/statement.mt940`
   and `ubs_card_csv/card.csv` into one file connection (fixed `now`); seed
   `FxRate(currency="CHF", quote_currency="GBP", rate=Decimal("0.9"))` for every day
   2026-09-28…2026-10-31; run `fx`, `transfers`, `flow_kind` with no network. Assert the
@@ -501,12 +501,12 @@ foreign GBP `5.00`.
   are `debt_repayment`; `totals(...)` for 2026-10 in GBP has `spend == 11655`
   (4095 grocer + 1800 card own GBP + 4500 + 405 + 405 + 450 fee), `income == 225032`
   (2500.00 × 0.9 + 0.35 × 0.9 rounded half-even = 225000 + 32), `unconverted == 0`.
-- [ ] **Step 2:** run; if a figure disagrees, recompute by hand and fix the code, never the
+- [x] **Step 2:** run; if a figure disagrees, recompute by hand and fix the code, never the
   expected value, unless the README's arithmetic is wrong (say so in the commit).
-- [ ] **Step 3: Acceptance** `test_card_csvs_on_staging`: both card fixtures import into a
+- [x] **Step 3: Acceptance** `test_card_csvs_on_staging`: both card fixtures import into a
   throwaway connection; after `fx`, every row with `original_currency == settings.REPORTING_CURRENCY`
   has `amount_reporting == original_amount` and `fx_source == "card"`; re-import adds none.
-- [ ] **Step 4:** `make check` — PASS. **Commit** `Check card imports and their totals`.
+- [x] **Step 4:** `make check` — PASS. **Commit** `Check card imports and their totals`.
 
 ---
 

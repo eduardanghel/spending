@@ -52,6 +52,8 @@ _UPDATE_FIELDS = [
     "status",
     "flow_hint",
     "value_on",
+    "original_amount",
+    "original_currency",
 ]
 _ALWAYS_COUNTED = ("records", "upserted", "changed", "pending_replaced", "pending_swept")
 # How each connector type's transaction windows are parsed. File imports have none: their
@@ -240,6 +242,8 @@ def _statement_unit(account: StatementAccount, target: date, counts: Counter[str
                 flow_hint=row.flow_hint,
                 value_on=row.value_on,
                 occurrence=occurrence,
+                original_amount=row.original_amount,
+                original_currency=row.original_currency,
             )
         )
     window = ParsedWindow(account.external_id, account.since, account.until, rows, account.rejected)
@@ -324,11 +328,13 @@ def _transaction(account: Account, row: NormalisedTransaction) -> Transaction:
         country=country_code(row.location),
         status=Transaction.Status.PENDING if row.pending else Transaction.Status.BOOKED,
         flow_hint=row.flow_hint,
+        original_amount=row.original_amount,
+        original_currency=row.original_currency,
     )
 
 
 def _clear_changed(account: Account, txns: list[Transaction], counts: Counter[str]) -> None:
-    """Undo FX and auto pairing on rows whose amount, currency or date is about to change.
+    """Undo FX and auto pairing on rows whose amount, currency, original or date is about to change.
 
     It runs before the upsert: an amount changing under a set `amount_reporting` would
     break the reporting-currency check constraints. Locked rows too, because a stale
@@ -336,13 +342,16 @@ def _clear_changed(account: Account, txns: list[Transaction], counts: Counter[st
     """
     incoming = {t.dedupe_hash: t for t in txns}
     existing = Transaction.objects.filter(account=account, dedupe_hash__in=incoming).values_list(
-        "id", "dedupe_hash", "amount", "currency", "booked_on"
+        "id",
+        "dedupe_hash",
+        "amount",
+        "currency",
+        "booked_on",
+        "original_amount",
+        "original_currency",
     )
     changed = [
-        pk
-        for pk, key, amount, currency, booked_on in existing
-        if (amount, currency, booked_on)
-        != (incoming[key].amount, incoming[key].currency, incoming[key].booked_on)
+        pk for pk, key, *values in existing if tuple(values) != _converted_from(incoming[key])
     ]
     if not changed:
         return
@@ -354,6 +363,17 @@ def _clear_changed(account: Account, txns: list[Transaction], counts: Counter[st
         method=TransferPair.Method.AUTO,
     ).delete()
     counts["changed"] += len(changed)
+
+
+def _converted_from(txn: Transaction) -> tuple[Any, ...]:
+    """What a stored conversion depends on, in the order `_clear_changed` reads it."""
+    return (
+        txn.amount,
+        txn.currency,
+        txn.booked_on,
+        txn.original_amount,
+        txn.original_currency,
+    )
 
 
 def _delete(qs: QuerySet[Transaction]) -> int:

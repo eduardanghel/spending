@@ -4,7 +4,8 @@ from decimal import Decimal
 from pathlib import Path
 
 from connections.domain.ecb import EcbQuote
-from ledger.domain.fx import pick_rate, rates_to
+from ledger.domain.fx import card_amount, pick_rate, rates_to
+from spending.money import Money
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "frankfurter"
 D = date(2026, 11, 20)
@@ -71,3 +72,35 @@ def test_gap_over_7_days_is_none() -> None:
     latest = date(2026, 11, 30)
     assert pick_rate(rates, date(2026, 11, 17), latest_published=latest) == Decimal("0.8")
     assert pick_rate(rates, date(2026, 11, 18), latest_published=latest) is None
+
+
+def test_card_amount_in_the_reporting_currency_is_the_original_exactly() -> None:
+    assert card_amount(Money(-2000, "CHF"), Money(-1800, "GBP"), "GBP") == (
+        -1800,
+        Decimal("0.9000000000"),
+    )
+
+
+def test_card_amount_rate_accounts_for_currency_exponents() -> None:
+    assert card_amount(Money(-1000, "CHF"), Money(-1700, "JPY"), "JPY") == (
+        -1700,
+        Decimal("170.0000000000"),
+    )
+
+
+def test_card_amount_rate_rounds_half_even_to_ten_places() -> None:
+    # 1 / 3 = 0.3333333333... a repeating rate is cut at 10 places, the amount untouched.
+    assert card_amount(Money(-3000, "CHF"), Money(-1000, "GBP"), "GBP") == (
+        -1000,
+        Decimal("0.3333333333"),
+    )
+
+
+def test_card_amount_is_none_without_a_usable_original() -> None:
+    assert card_amount(Money(-2000, "CHF"), None, "GBP") is None
+    assert card_amount(Money(-2000, "CHF"), Money(-1800, "USD"), "GBP") is None
+    assert card_amount(Money(0, "CHF"), Money(-1800, "GBP"), "GBP") is None
+
+
+def test_card_amount_is_none_when_the_original_is_zero() -> None:
+    assert card_amount(Money(-2000, "CHF"), Money(0, "GBP"), "GBP") is None

@@ -5,6 +5,7 @@ import pytest
 from connections.domain.statements import (
     StatementError,
     StatementRow,
+    card_original,
     check_running_total,
     occurrences,
     parse_amount,
@@ -129,3 +130,21 @@ def test_statement_error_is_safe_and_shows_its_code() -> None:
     assert isinstance(err, SafeError)
     assert err.code == "balance_mismatch"
     assert str(err) == "balance_mismatch"
+
+
+@pytest.mark.parametrize(
+    ("amount", "magnitude", "currency", "row_currency", "expected"),
+    [
+        (-2000, 1800, "GBP", "CHF", (-1800, "GBP")),
+        (2000, 1800, "GBP", "CHF", (1800, "GBP")),
+        (0, 1800, "GBP", "CHF", (None, "")),
+        (-2000, 0, "GBP", "CHF", (None, "")),
+        (0, 0, "GBP", "CHF", (None, "")),
+        (-2000, 1800, "CHF", "CHF", (None, "")),
+        (-2000, 1800, "", "CHF", (None, "")),
+    ],
+)
+def test_card_original_follows_the_rows_sign_and_skips_zeros(
+    amount: int, magnitude: int, currency: str, row_currency: str, expected: tuple[int | None, str]
+) -> None:
+    assert card_original(amount, magnitude, currency, row_currency) == expected
