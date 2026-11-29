@@ -404,6 +404,13 @@ class RefundLink(models.Model):
         Transaction, on_delete=models.CASCADE, related_name="refund_of"
     )
     original_txn = models.ForeignKey(Transaction, on_delete=models.CASCADE, related_name="refunds")
+    # "auto" links belong to the refunds stage; "manual" ones (the admin) are never touched.
+    method = models.CharField(
+        max_length=10,
+        choices=TransferPair.Method.choices,
+        default=TransferPair.Method.MANUAL,
+        db_default=TransferPair.Method.MANUAL,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

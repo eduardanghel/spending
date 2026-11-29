@@ -273,6 +273,7 @@ def test_sync_stages_follow_the_spec_order() -> None:
         "transfers",
         "flow_kind",
         "categorise",
+        "refunds",
         "subscriptions",
         "trips",
         "alerts",

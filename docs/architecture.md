@@ -214,8 +214,9 @@ adds stages. After M4 the sync order is ingest, normalise, balances, valuations,
 transfers, flow_kind, categorise, refunds, subscriptions, trips, alerts.
 
 - **Column owners.** Each derived column has one writing stage: `flow_kind` (flow-kind
-  stage, which also applies rules' flow kinds), `category` (categorise, except
-  `category_source=refund`, which the refunds stage writes), `trip` (trips). A value whose
+  stage, which also applies rules' flow kinds; the refunds stage sets `refund` on a row it
+  links, the kind the flow-kind stage gives every linked row), `category` (categorise,
+  except `category_source=refund`, which the refunds stage writes), `trip` (trips). A value whose
   source is `manual`, or a row that's `flow_kind_locked` or `trip_locked`, is never
   overwritten by a stage. Review services (`ledger/services/review.py`) are how Eddie's
   choices are written.

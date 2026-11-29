@@ -16,7 +16,7 @@ from connections.models import Account, Institution
 from ledger.domain.flow import TRANSFER_UNMATCHED, FlowInput, classify
 from ledger.domain.rules import RuleTarget, first_flow_kind
 from ledger.domain.transfers import MAX_DAY_GAP
-from ledger.models import Transaction, TransferPair
+from ledger.models import RefundLink, Transaction, TransferPair
 from ledger.pipeline import StageContext, StageResult
 from ledger.services.categorise import load_rules
 
@@ -71,6 +71,9 @@ def classify_window(ctx: StageContext) -> StageResult:
             "out_txn_id", "in_txn_id", "in_txn__account__type"
         ):
             pair_type[out_id] = pair_type[in_id] = in_type
+        refunds = set(
+            RefundLink.objects.filter(refund_txn_id__in=ids).values_list("refund_txn_id", flat=True)
+        )
 
         names = _investing_names()
         rules = load_rules()
@@ -95,6 +98,7 @@ def classify_window(ctx: StageContext) -> StageResult:
                     pair_in_account_type=pair_type.get(row.id),
                     current_reason=row.review_reason,
                     rule_kind=ruled.flow_kind if ruled is not None else "",
+                    is_refund=row.id in refunds,
                 ),
                 investing,
             )

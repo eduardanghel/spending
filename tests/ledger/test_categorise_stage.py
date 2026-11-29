@@ -1,20 +1,21 @@
 """The categorise stage (spec S4.2, S4.3): rules, moved kinds, scoping, then the model step."""
 
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from itertools import count
 from typing import Any
 
 import pytest
+from django.db.models import F
 
 from connections.models import Account, Connection, Institution
 from ledger.categoriser import Categoriser
 from ledger.domain.categorise import CategoryAnswer, CategoryOption, CategoryQuery
-from ledger.models import Category, Rule, Transaction
+from ledger.models import Category, RefundLink, Rule, Transaction
 from ledger.pipeline import StageContext
 from ledger.services.categorise import CATEGORISED_KINDS, categorise_window, load_rules
-from ledger.stages import CategoriseStage
+from ledger.stages import CategoriseStage, RefundsStage
 from tests.fakes.categoriser import FakeCategoriser
 
 pytestmark = pytest.mark.django_db
@@ -120,16 +121,31 @@ def test_rule_clears_suggestion_and_confidence() -> None:
 
 def test_manual_category_survives_rules_and_refunds() -> None:
     cat, mine = _category(), _category("Gifts")
-    row = _txn(_account(), category=mine, category_source="manual")
+    account = _account()
+    row = _txn(account, category=mine, category_source="manual")
+    # A purchase the rule categorises, and a manually categorised credit that refunds it.
+    _txn(account, -900, booked_on=DAY - timedelta(days=3))
+    credit = _txn(account, 400, flow_kind="income", category=mine, category_source="manual")
+    Transaction.objects.filter(amount__in=(-900, 400)).update(
+        amount_reporting=F("amount"), reporting_currency="GBP", fx_source="none"
+    )
     _rule(cat)
     before = _fresh(row)
-    _run()
-    _run()
+    for _ in range(2):
+        _run()
+        RefundsStage().run(StageContext())
     after = _fresh(row)
     assert after.category == mine
     assert after.category_source == "manual"
     assert after.category_rule is None
     assert after.updated_at == before.updated_at
+    refunded = _fresh(credit)
+    assert RefundLink.objects.filter(refund_txn=credit).exists()
+    assert (refunded.flow_kind, refunded.category, refunded.category_source) == (
+        "refund",
+        mine,
+        "manual",
+    )
 
 
 def test_refund_source_row_untouched() -> None:

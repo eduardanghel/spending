@@ -1,9 +1,10 @@
 """Decide a transaction's flow kind. Pure Python: no Django imports.
 
 The kind comes from the sign, the account type, whether the row is half of a transfer
-pair, a rule of Eddie's, and the provider's structured hint. A descriptor's words never
-decide a kind: the one thing looked for in it is the name of one of Eddie's investing
-institutions, which the caller passes in as data (spec S4.7, correction #101).
+pair or linked to the purchase it refunds, a rule of Eddie's, and the provider's
+structured hint. A descriptor's words never decide a kind: the one thing looked for in it
+is the name of one of Eddie's investing institutions, which the caller passes in as data
+(spec S4.7, correction #101).
 """
 
 import re
@@ -28,6 +29,7 @@ class FlowInput:
     pair_in_account_type: str | None  # set when this row is in a pair
     current_reason: str  # so transfer_ambiguous is respected
     rule_kind: str = ""  # the flow kind one of Eddie's rules sets, "" when none does
+    is_refund: bool = False  # the row is linked to the purchase it reverses
 
 
 def _words(text: str) -> str:
@@ -67,6 +69,8 @@ def _kind(row: FlowInput, investing_names: frozenset[str]) -> tuple[str, str]:
         if paired in _INVESTING_ACCOUNTS:
             return SAVING_INVESTING, ""
         return TRANSFER, ""
+    if row.is_refund:
+        return REFUND, ""
     if row.rule_kind:
         return row.rule_kind, ""
     if row.hint == INTEREST:

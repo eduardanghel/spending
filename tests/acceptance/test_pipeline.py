@@ -18,6 +18,7 @@ STAGE_NAMES = [
     "transfers",
     "flow_kind",
     "categorise",
+    "refunds",
     "subscriptions",
     "trips",
     "alerts",

@@ -1,0 +1,211 @@
+"""Link credits to the purchase they reverse, and give them its category (spec S4.5).
+
+The stage owns `auto` refund links and the `refund` category source. A manual link, a
+manual category and a locked kind are never touched. A linked row becomes `refund` here,
+the same kind the flow-kind stage gives any linked row, so totals are right before the next
+run. Logs and results carry counts only, never transaction contents.
+"""
+
+import logging
+from collections import Counter
+from datetime import timedelta
+
+from django.db import transaction
+from django.db.models import Q, QuerySet
+from django.utils import timezone
+
+from ledger.domain.flow import DEBT_REPAYMENT, INCOME, REFUND, SPEND, TRANSFER_UNMATCHED
+from ledger.domain.refunds import WINDOW_DAYS, Purchase, RefundCandidate, link_refunds
+from ledger.models import RefundLink, Transaction, TransferPair
+from ledger.pipeline import StageContext, StageResult
+
+logger = logging.getLogger(__name__)
+
+NAME = "refunds"
+_AUTO = TransferPair.Method.AUTO
+_REFUND_SOURCE = Transaction.CategorySource.REFUND
+_FIELDS = [
+    "flow_kind",
+    "review_reason",
+    "needs_review",
+    "category",
+    "category_source",
+    "category_rule",
+    "category_suggestion",
+    "category_confidence",
+    "category_review",
+    "updated_at",
+]
+
+
+def _window(ctx: StageContext) -> QuerySet[Transaction]:
+    qs = Transaction.objects.all()
+    if ctx.since is not None:
+        qs = qs.filter(booked_on__gte=ctx.since)
+    if ctx.until is not None:
+        qs = qs.filter(booked_on__lte=ctx.until)
+    if ctx.connection_ids:
+        qs = qs.filter(account__connection_id__in=ctx.connection_ids)
+    return qs
+
+
+def _candidates(ctx: StageContext) -> QuerySet[Transaction]:
+    """Credits that may be refunds: S4.5's list, minus rows Eddie linked by hand."""
+    kinds = Q(flow_kind__in=(REFUND, INCOME)) | Q(
+        flow_kind=DEBT_REPAYMENT, review_reason=TRANSFER_UNMATCHED
+    )
+    return (
+        _window(ctx)
+        .filter(
+            kinds,
+            status=Transaction.Status.BOOKED,
+            amount__gt=0,
+            amount_reporting__isnull=False,
+            flow_kind_locked=False,
+            transfer_out__isnull=True,
+            transfer_in__isnull=True,
+        )
+        .exclude(merchant__regex=r"^\s*$")
+        .exclude(refund_of__method=TransferPair.Method.MANUAL)
+    )
+
+
+def _set_category(row: Transaction, purchase: Transaction) -> bool:
+    """Give a linked refund its purchase's category. Returns whether anything changed."""
+    if row.category_source == Transaction.CategorySource.MANUAL:
+        return False
+    if purchase.category_id is None:
+        # Nothing to copy: leave the row to the categoriser, dropping a stale copy.
+        return _clear_category(row)
+    want = (purchase.category_id, _REFUND_SOURCE, None, None, None, False)
+    have = (
+        row.category_id,
+        row.category_source,
+        row.category_rule_id,
+        row.category_suggestion_id,
+        row.category_confidence,
+        row.category_review,
+    )
+    if have == want:
+        return False
+    row.category_id = purchase.category_id
+    row.category_source = _REFUND_SOURCE
+    row.category_rule = None
+    row.category_suggestion = None
+    row.category_confidence = None
+    row.category_review = False
+    return True
+
+
+def _clear_category(row: Transaction) -> bool:
+    """Drop a category this stage wrote, so the categoriser decides the row again."""
+    if row.category_source != _REFUND_SOURCE:
+        return False
+    row.category = None
+    row.category_source = Transaction.CategorySource.NONE
+    return True
+
+
+def _set_refund_kind(row: Transaction) -> bool:
+    changed = row.flow_kind != REFUND
+    row.flow_kind = REFUND
+    if row.review_reason == TRANSFER_UNMATCHED:
+        row.review_reason = ""
+        row.needs_review = False
+        changed = True
+    return changed
+
+
+def link_window(ctx: StageContext) -> StageResult:
+    """Link the window's refunds, refresh the links it already has and drop stale ones."""
+    counts: Counter[str] = Counter(linked=0, kept=0, removed=0, cleared=0)
+    with transaction.atomic():
+        rows = {r.id: r for r in _candidates(ctx).select_for_update(of=("self",))}
+        # Every auto link whose refund is in the window is decided again by this run.
+        redecided = {
+            link.refund_txn_id: link
+            for link in RefundLink.objects.select_for_update()
+            .filter(method=_AUTO, refund_txn__in=_window(ctx))
+            .order_by("id")
+        }
+
+        purchases: dict[int, Transaction] = {}
+        if rows:
+            dates = [r.booked_on for r in rows.values()]
+            purchase_qs = Transaction.objects.filter(
+                account_id__in={r.account_id for r in rows.values()},
+                status=Transaction.Status.BOOKED,
+                flow_kind=SPEND,
+                amount__lt=0,
+                booked_on__gte=min(dates) - timedelta(days=WINDOW_DAYS),
+                booked_on__lte=max(dates),
+            )
+            purchases = {p.id: p for p in purchase_qs}
+        used: Counter[int] = Counter()
+        for original_id, refund_id, amount in RefundLink.objects.filter(
+            original_txn_id__in=purchases
+        ).values_list("original_txn_id", "refund_txn_id", "refund_txn__amount"):
+            if refund_id not in redecided:
+                used[original_id] += amount
+
+        links = link_refunds(
+            [
+                RefundCandidate(r.id, r.account_id, r.booked_on, r.amount, r.currency, r.merchant)
+                for r in rows.values()
+            ],
+            [
+                Purchase(
+                    p.id, p.account_id, p.booked_on, p.amount, p.currency, p.merchant, used[p.id]
+                )
+                for p in purchases.values()
+            ],
+        )
+
+        now = timezone.now()
+        changed: dict[int, Transaction] = {}
+        stale = [link for refund_id, link in redecided.items() if refund_id not in links]
+        gone = {link.refund_txn_id for link in stale} - rows.keys()
+        no_longer = Transaction.objects.filter(id__in=gone).select_for_update(of=("self",))
+        stale_rows = {**{r.id: r for r in no_longer}, **rows}
+        for link in stale:
+            link.delete()
+            counts["removed"] += 1
+            row = stale_rows[link.refund_txn_id]
+            if _clear_category(row):
+                changed[row.id] = row
+        for refund_id, original_id in sorted(links.items()):
+            row = rows[refund_id]
+            old = redecided.get(refund_id)
+            if old is None:
+                RefundLink.objects.create(
+                    refund_txn_id=refund_id, original_txn_id=original_id, method=_AUTO
+                )
+                counts["linked"] += 1
+            elif old.original_txn_id != original_id:
+                old.original_txn_id = original_id
+                old.save(update_fields=["original_txn"])
+                counts["linked"] += 1
+            else:
+                counts["kept"] += 1
+            kind_changed = _set_refund_kind(row)
+            if _set_category(row, purchases[original_id]) or kind_changed:
+                changed[row.id] = row
+
+        # A refund whose purchase was deleted lost its link with it: drop the copied category.
+        orphans = (
+            _window(ctx)
+            .filter(category_source=_REFUND_SOURCE, refund_of__isnull=True)
+            .exclude(id__in=changed)
+            .select_for_update(of=("self",))
+        )
+        for row in orphans:
+            _clear_category(row)
+            changed[row.id] = row
+            counts["cleared"] += 1
+
+        for row in changed.values():
+            row.updated_at = now
+        if changed:
+            Transaction.objects.bulk_update(list(changed.values()), _FIELDS)
+    logger.info("refunds: %s", dict(counts))
+    return StageResult(NAME, ok=True, counts=dict(counts))

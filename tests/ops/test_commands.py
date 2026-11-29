@@ -197,6 +197,7 @@ def test_real_stage_lists_include_valuations_and_reminders() -> None:
         "transfers",
         "flow_kind",
         "categorise",
+        "refunds",
         "subscriptions",
         "trips",
         "alerts",

@@ -317,8 +317,9 @@ def test_stage_runs_for_today_and_is_in_both_lists() -> None:
     result = SubscriptionsStage().run(StageContext())
     assert result.name == "subscriptions"
     assert result.ok is True
+    # Sync order from the M4 spec: categorise, then refunds, then subscriptions.
     assert [s.name for s in stages.SYNC_STAGES].index("subscriptions") == (
-        [s.name for s in stages.SYNC_STAGES].index("categorise") + 1
+        [s.name for s in stages.SYNC_STAGES].index("refunds") + 1
     )
     daily = [t.name for t in stages.DAILY_TASKS]
     assert daily[daily.index("valuation_reminders") + 1] == "subscriptions"

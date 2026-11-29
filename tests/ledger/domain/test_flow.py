@@ -195,3 +195,12 @@ def test_returned_strings_are_valid_model_values() -> None:
 )
 def test_names_institution(descriptor: str, name: str, want: bool) -> None:
     assert names_institution(descriptor, name) is want
+
+
+def test_refund_link_makes_a_refund_after_the_pair_check() -> None:
+    card_credit = row(500, "card", is_refund=True)
+    assert classify(card_credit, NAMES) == ("refund", "")
+    ruled = row(500, rule_kind="income", hint="transfer", is_refund=True)
+    assert classify(ruled, NAMES) == ("refund", "")
+    paired = row(500, "card", pair_in_account_type="card", is_refund=True)
+    assert classify(paired, NAMES) == ("debt_repayment", "")
