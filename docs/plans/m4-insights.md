@@ -215,17 +215,17 @@ the Apple sign-in settings, then clear the first inbox.
   `parse_response(body: Mapping[str, object], refs: Collection[str], option_ids: Collection[int]) -> list[CategoryAnswer]`;
   `CategoriserError(SafeError)` with `code: str`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_request_contains_only_allowed_fields`: a `QueryRow` built from a dict that also has iban/description/account values (passed only so we can search for them). `json.dumps(build_request(...))` contains none of those strings. Each item's keys are exactly `{"ref","merchant","amount","currency","country","mcc"}`.
   - `test_request_schema_enumerates_offered_ids`: the `responseJsonSchema` `category_id.enum` equals the option ids. `generationConfig` has `temperature 0`, `responseMimeType "application/json"` and `thinkingConfig {"thinkingLevel": "MINIMAL"}`.
   - `test_group_queries_merges_identical_rows`.
   - `test_parse_response_takes_text_part_after_thought`: candidates parts `[{"thought": true, "text": "x"}, {"text": "{...}"}]`.
   - `test_parse_response_adversarial`: duplicate ref (first kept), unknown ref, unknown id, confidence `"0.9"` (→ `Decimal("0.9")`), `1.7` (→ 1), `-0.2` (→ 0), with non-JSON text, no candidates or `finishReason` `SAFETY` all raising `CategoriserError("bad_response")`.
   - `test_no_float_reaches_answers`: `type(answer.confidence) is Decimal`.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/domain/test_categorise.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Parse the text with `json.loads(text, parse_float=Decimal, parse_int=int)`. Confidence becomes a `Decimal` via `Decimal(str(value))` only from int, Decimal or str, quantised to `0.001`.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Build and check categoriser requests without account data".
+- [x] **Step 2: Run** `uv run pytest tests/ledger/domain/test_categorise.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Parse the text with `json.loads(text, parse_float=Decimal, parse_int=int)`. Confidence becomes a `Decimal` via `Decimal(str(value))` only from int, Decimal or str, quantised to `0.001`.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Build and check categoriser requests without account data".
 
 ### Task 2.2: Vertex adapter and fake
 
@@ -243,11 +243,11 @@ the Apple sign-in settings, then clear the first inbox.
   `CATEGORISER_MIN_CONFIDENCE` (`Decimal("0.8")`, must be in (0, 1]), `CATEGORISER_BATCH` (40, 1–100),
   `CATEGORISER_MAX_CALLS` (25, ≥ 1).
 
-- [ ] **Step 1: Write failing tests** (`httpx.MockTransport`): `test_posts_to_eu_rep_host_and_path` (URL is `https://aiplatform.eu.rep.googleapis.com/v1/projects/p/locations/eu/publishers/google/models/m:generateContent`, with a bearer header), `test_vertex_host_global_and_region`, `test_http_500_raises_code_http_500`, `test_timeout_raises_timeout`, `test_disabled_when_model_blank` (`make_categoriser()` is None), and the settings tests for bad values.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/test_categoriser_adapter.py tests/test_settings_context.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** The token comes from `google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])`, refreshed through `google.auth.transport.requests.Request` only when expired. The client uses `httpx.Client(timeout=30.0)`. The project is `settings.GOOGLE_CLOUD_PROJECT` (already in env).
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Call Gemini on Vertex AI through a small adapter".
+- [x] **Step 1: Write failing tests** (`httpx.MockTransport`): `test_posts_to_eu_rep_host_and_path` (URL is `https://aiplatform.eu.rep.googleapis.com/v1/projects/p/locations/eu/publishers/google/models/m:generateContent`, with a bearer header), `test_vertex_host_global_and_region`, `test_http_500_raises_code_http_500`, `test_timeout_raises_timeout`, `test_disabled_when_model_blank` (`make_categoriser()` is None), and the settings tests for bad values.
+- [x] **Step 2: Run** `uv run pytest tests/ledger/test_categoriser_adapter.py tests/test_settings_context.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** The token comes from `google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])`, refreshed through `google.auth.transport.requests.Request` only when expired. The client uses `httpx.Client(timeout=30.0)`. The project is `settings.GOOGLE_CLOUD_PROJECT` (already in env).
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Call Gemini on Vertex AI through a small adapter".
 
 ### Task 2.3: Model step in the categorise stage
 
@@ -263,7 +263,7 @@ the Apple sign-in settings, then clear the first inbox.
   `"<parent> / <child>"`. New counts: `model_applied`, `model_review`, `model_failed`,
   `bad_answer`, `deferred`, `no_merchant_review`, `disabled_review`.
 
-- [ ] **Step 1: Write failing tests** with `FakeCategoriser`:
+- [x] **Step 1: Write failing tests** with `FakeCategoriser`:
   - `test_confidence_at_threshold_applied` (0.800 gives source `model`).
   - `test_below_threshold_goes_to_review_with_suggestion` (0.799 gives a null category, the suggestion, `category_review=True`).
   - `test_failure_counts_attempts_then_reviews`: `fail="http_500"`, run 3 times. Attempts go 1, 2, 3, and after the third `category_review=True`. The stage is `ok` each time.
@@ -272,10 +272,10 @@ the Apple sign-in settings, then clear the first inbox.
   - `test_max_calls_defers_rest` (batch 1, max calls 2, 3 distinct merchants gives `deferred == 1`).
   - `test_identical_rows_share_one_query`.
   - `test_model_never_overrides_rule_or_manual`.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/test_categorise_stage.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Catch only `CategoriserError` around each call. Log `logger.warning("categoriser call failed: %s", exc.code)`.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Ask the model for what the rules leave and queue doubtful answers".
+- [x] **Step 2: Run** `uv run pytest tests/ledger/test_categorise_stage.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Catch only `CategoriserError` around each call. Log `logger.warning("categoriser call failed: %s", exc.code)`.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Ask the model for what the rules leave and queue doubtful answers".
 
 ### Task 2.4: Terraform, IAM and acceptance
 
@@ -284,11 +284,11 @@ the Apple sign-in settings, then clear the first inbox.
 - Test: `tests/test_infra_run.py` (asserts the env keys exist on the job containers)
 - Create: `tests/acceptance/test_insights_categoriser.py`
 
-- [ ] **Step 1: Write the failing infra test** `test_jobs_get_categoriser_env`. Run `uv run pytest tests/test_infra_run.py -q`. Expected: FAIL.
-- [ ] **Step 2: Edit Terraform**, then `terraform fmt -recursive infra`, and plan against staging (CLAUDE.md command). Expected: one IAM member added, and the env changes on `sync`, `daily`, `migrate` and `acceptance`.
-- [ ] **Step 3: Write the acceptance test** `test_real_model_categorises_synthetic_rows`. Create 2 booked GBP spend rows with merchants `f"Acceptance Bakery {uuid}"` (MCC `5462`) and `f"Acceptance Rail {uuid}"` (MCC `4111`), country `GB`. Run `FxStage, FlowKindStage, CategoriseStage()` scoped. Assert the result is `ok`, `counts["model_failed"] == 0`, and each row has `category_source == "model"` or (`category_review` and a non-null suggestion). Skip with a reason if `settings.CATEGORISER_MODEL == ""` off staging, and fail on staging.
-- [ ] **Step 4: Run** `make check`. Expected: PASS.
-- [ ] **Step 5: Commit** "Point the jobs at Gemini and check a real call on staging".
+- [x] **Step 1: Write the failing infra test** `test_jobs_get_categoriser_env`. Run `uv run pytest tests/test_infra_run.py -q`. Expected: FAIL.
+- [x] **Step 2: Edit Terraform**, then `terraform fmt -recursive infra`, and plan against staging (CLAUDE.md command). Expected: one IAM member added, and the env changes on `sync`, `daily`, `migrate` and `acceptance`.
+- [x] **Step 3: Write the acceptance test** `test_real_model_categorises_synthetic_rows`. Create 2 booked GBP spend rows with merchants `f"Acceptance Bakery {uuid}"` (MCC `5462`) and `f"Acceptance Rail {uuid}"` (MCC `4111`), country `GB`. Run `FxStage, FlowKindStage, CategoriseStage()` scoped. Assert the result is `ok`, `counts["model_failed"] == 0`, and each row has `category_source == "model"` or (`category_review` and a non-null suggestion). Skip with a reason if `settings.CATEGORISER_MODEL == ""` off staging, and fail on staging.
+- [x] **Step 4: Run** `make check`. Expected: PASS.
+- [x] **Step 5: Commit** "Point the jobs at Gemini and check a real call on staging".
 
 ## Chunk 3: Review inbox
 

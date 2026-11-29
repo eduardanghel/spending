@@ -1,7 +1,9 @@
 """Settings come from the environment. See .env.example for local defaults."""
 
 import os
+import re
 from collections.abc import Mapping
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -192,6 +194,50 @@ BANKSYNC_SECRET_REF = os.environ.get(
     "BANKSYNC_SECRET_REF", f"projects/{GCP_PROJECT or 'local'}/secrets/banksync-api-key"
 )
 BANKSYNC_REQUESTS_PER_MINUTE = int(os.environ.get("BANKSYNC_REQUESTS_PER_MINUTE", "8"))
+
+
+def parse_min_confidence(raw: str) -> Decimal:
+    """The model's answer is applied at or above this confidence. Must be in (0, 1]."""
+    try:
+        value = Decimal(raw.strip())
+    except InvalidOperation as exc:
+        raise ImproperlyConfigured(f"CATEGORISER_MIN_CONFIDENCE: {raw!r} is not a number") from exc
+    if not value.is_finite() or not Decimal(0) < value <= Decimal(1):
+        raise ImproperlyConfigured("CATEGORISER_MIN_CONFIDENCE must be above 0 and at most 1")
+    return value
+
+
+def parse_bounded_int(name: str, raw: str, low: int, high: int | None = None) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ImproperlyConfigured(f"{name}: {raw!r} is not a whole number") from exc
+    if value < low or (high is not None and value > high):
+        bounds = f"between {low} and {high}" if high is not None else f"at least {low}"
+        raise ImproperlyConfigured(f"{name} must be {bounds}")
+    return value
+
+
+def parse_location(raw: str) -> str:
+    """A Vertex AI location. It goes into the host name, so only a plain name is allowed."""
+    if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", raw):
+        raise ImproperlyConfigured(f"CATEGORISER_LOCATION: {raw!r} is not a location name")
+    return raw
+
+
+# The model categoriser (Gemini on Vertex AI). A blank model turns it off, and every row
+# no rule matches waits in the review inbox instead.
+CATEGORISER_MODEL = os.environ.get("CATEGORISER_MODEL", "").strip()
+CATEGORISER_LOCATION = parse_location(os.environ.get("CATEGORISER_LOCATION", "eu"))
+CATEGORISER_MIN_CONFIDENCE = parse_min_confidence(
+    os.environ.get("CATEGORISER_MIN_CONFIDENCE", "0.8")
+)
+CATEGORISER_BATCH = parse_bounded_int(
+    "CATEGORISER_BATCH", os.environ.get("CATEGORISER_BATCH", "40"), 1, 100
+)
+CATEGORISER_MAX_CALLS = parse_bounded_int(
+    "CATEGORISER_MAX_CALLS", os.environ.get("CATEGORISER_MAX_CALLS", "25"), 1
+)
 
 # Statement files bigger than this are refused before anything reads them.
 IMPORT_MAX_BYTES = 5 * 1024 * 1024

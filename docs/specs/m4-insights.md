@@ -254,8 +254,10 @@ def group_queries(rows) -> tuple[list[CategoryQuery], dict[str, list[int]]]
 - **Applying answers.** If confidence ≥ `CATEGORISER_MIN_CONFIDENCE` (default `0.8`, a
   `Decimal` setting), set the category with `category_source=model`. Otherwise
   `category_suggestion` and `category_confidence` are set, `category_review=True`, and the
-  category stays null. An answer whose ref or id wasn't offered is dropped and counted as
-  `bad_answer`. That row is retried next run.
+  category stays null. An answer whose ref or id wasn't offered, or whose category was
+  deleted during the call, is dropped and counted as `bad_answer`, and so is a sent row
+  the reply leaves out. That row gains 1 `category_attempts` and is retried next run, so
+  the 3-attempt cap below also covers a model that keeps skipping a row.
 - **Failure.** HTTP errors, timeouts, malformed JSON, or an empty or blocked candidate
   raise `CategoriserError(SafeError)` with a code (`http_<status>`, `timeout`,
   `bad_response`). The stage catches it, adds 1 to `category_attempts` on the batch's rows,
@@ -576,8 +578,9 @@ New pure `domain/` packages (`insights.domain`, `identity.domain`) are added to 
   the model at the next run.
 - A rule regex that's catastrophically slow: Eddie writes rules in the admin, and it's his own
   data. The stage isn't protected beyond `re`. That's noted as a follow-up, not a blocker.
-- A merchant blank on both merchant and description: rules by account or amount can still
-  match. The model isn't asked (there's nothing to categorise), and the row goes straight to review.
+- A blank merchant: rules by description, account or amount can still match. The model is asked
+  only when `merchant` isn't blank, because the request never carries the description (it can hold
+  names and references). So a row with only a description goes straight to review.
 - The model answers an id it wasn't offered, or the same ref twice: dropped, counted as `bad_answer`.
 - A refund on a different card from the purchase: not linked (same account only). It's still a credit
   that reduces spend if its kind is `refund`.

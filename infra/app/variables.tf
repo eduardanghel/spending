@@ -65,3 +65,15 @@ variable "apple_allowed_subs" {
   default     = ""
   description = "Comma-separated Apple user ids (sub) allowed to sign in. Empty refuses every sign-in."
 }
+
+variable "categoriser_model" {
+  type        = string
+  default     = "gemini-3.1-flash-lite"
+  description = "Vertex AI Gemini model that categorises rows the rules did not catch."
+}
+
+variable "categoriser_location" {
+  type        = string
+  default     = "eu"
+  description = "Vertex AI location the categoriser calls, kept in the EU for data residency."
+}
