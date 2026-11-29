@@ -645,10 +645,10 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
 - Create: `tests/acceptance/test_valuations.py`
 - Modify: `tests/acceptance/test_pipeline.py` (expected stage list)
 
-- [ ] **Step 1:** `test_manual_valuation_on_staging`: a throwaway manual institution,
+- [x] **Step 1:** `test_manual_valuation_on_staging`: a throwaway manual institution,
   connection and pension account in `settings.REPORTING_CURRENCY`; a valuation for
   yesterday; run `valuations` and `fx` for that connection; assert one snapshot with
   `amount_reporting == amount`; run `valuation_reminders` for a day in the next month
   twice and assert exactly one new notification for the account. Clean up.
-- [ ] **Step 2:** the stage-list test expects the new order and `valuation_reminders`.
-- [ ] **Step 3:** `make check` — PASS. **Commit** `Check manual valuations on staging`.
+- [x] **Step 2:** the stage-list test expects the new order and `valuation_reminders`.
+- [x] **Step 3:** `make check` — PASS. **Commit** `Check manual valuations on staging`.

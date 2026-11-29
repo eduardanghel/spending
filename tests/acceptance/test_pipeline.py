@@ -9,13 +9,29 @@ from django.utils import timezone
 
 from tests.acceptance.conftest import logging_to_real_stdout
 
-STAGE_NAMES = ["ingest", "normalise", "balances", "fx", "transfers", "flow_kind"]
+STAGE_NAMES = [
+    "ingest",
+    "normalise",
+    "balances",
+    "valuations",
+    "fx",
+    "transfers",
+    "flow_kind",
+]
 
 
 def test_sync_stage_order(django_settings: None) -> None:
     from ops import stages
 
     assert [s.name for s in stages.SYNC_STAGES] == STAGE_NAMES
+
+
+def test_daily_task_list(django_settings: None) -> None:
+    from ops import stages
+
+    names = [t.name for t in stages.DAILY_TASKS]
+    assert "valuation_reminders" in names
+    assert names.index("valuation_reminders") > names.index("fx_rates")
 
 
 def test_sync_runs_ok(db_connection: BaseDatabaseWrapper) -> None:
