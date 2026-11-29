@@ -1,0 +1,17 @@
+# registry:2 as a read-only pull-through cache of Docker Hub. A proxy registry refuses
+# pushes, so a sandbox can't plant an image for another one.
+version: 0.1
+log:
+  level: info
+  accesslog:
+    disabled: true
+storage:
+  filesystem:
+    rootdirectory: /var/lib/registry
+  delete:
+    enabled: true
+http:
+  addr: 10.255.255.1:5000 # overridden by REGISTRY_HTTP_ADDR in registry-cache.sh
+proxy:
+  remoteurl: https://registry-1.docker.io
+  ttl: 168h

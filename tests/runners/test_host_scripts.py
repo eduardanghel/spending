@@ -9,6 +9,7 @@ FORWARD rules first.
 """
 
 import ipaddress
+import os
 import shlex
 import shutil
 import subprocess
@@ -270,6 +271,75 @@ def test_firewall_refuses_dockers_nftables_backend(tmp_path: Path) -> None:
     done = check(tmp_path, backend="nftables")
     assert done.returncode == 1
     assert "nftables" in done.stderr
+
+
+def install(
+    etc: Path, *args: str, owner: int | None = None, **env: str
+) -> subprocess.CompletedProcess[str]:
+    full_env = {"PATH": "/usr/bin:/bin", "SPENDING_RUNNER_ETC": str(etc), **env}
+    if owner is not None:
+        full_env["SPENDING_RUNNER_KEY_OWNER"] = str(owner)
+    return subprocess.run(
+        ["bash", str(HOST / "install.sh"), *args], env=full_env, capture_output=True, text=True
+    )
+
+
+def key_dir(tmp_path: Path, dir_mode: int = 0o700, key_mode: int | None = 0o600) -> Path:
+    etc = tmp_path / "etc"
+    etc.mkdir(parents=True)
+    etc.chmod(dir_mode)
+    if key_mode is not None:
+        key = etc / "app.pem"
+        key.write_text("synthetic, not a key")
+        key.chmod(key_mode)
+    return etc
+
+
+@pytest.mark.parametrize(
+    ("dir_mode", "key_mode", "reason"),
+    [
+        (0o700, None, "app.pem is missing"),
+        (0o700, 0o644, "app.pem must have mode 600"),
+        (0o700, 0o640, "app.pem must have mode 600"),
+        (0o755, 0o600, "must have mode 700"),
+    ],
+)
+def test_install_refuses_a_key_others_can_read(
+    tmp_path: Path, dir_mode: int, key_mode: int | None, reason: str
+) -> None:
+    # The owner override makes this test's own files count as root's, so only the mode is
+    # wrong. The check runs before anything else, so this is safe to run anywhere.
+    done = install(key_dir(tmp_path, dir_mode, key_mode), owner=os.getuid())
+
+    assert done.returncode == 1
+    assert reason in done.stderr
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="the test's files would really be root's")
+def test_install_refuses_a_key_not_owned_by_root(tmp_path: Path) -> None:
+    done = install(key_dir(tmp_path))
+
+    assert done.returncode == 1
+    assert "must be owned by root" in done.stderr
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="it would go on to install")
+def test_install_accepts_a_key_only_root_can_read(tmp_path: Path) -> None:
+    # A good key gets past the check and stops at the next one, so the cases above fail
+    # for the reason they name.
+    done = install(key_dir(tmp_path), owner=os.getuid())
+
+    assert done.returncode == 1
+    assert "run as root" in done.stderr
+
+
+def test_install_pins_the_kata_checksum(tmp_path: Path) -> None:
+    # Kata is the default, so its tarball is always checked against a pinned sha256.
+    text = (HOST / "install.sh").read_text()
+    assert "KATA_SHA256:-ccbc0cbc591089d0c57012b78da64b23ef43e0bac0f869dc7bfebe8588c33986" in text
+    done = install(key_dir(tmp_path), owner=os.getuid(), KATA_SHA256="not-a-digest")
+    assert done.returncode == 1
+    assert "KATA_SHA256" in done.stderr
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)

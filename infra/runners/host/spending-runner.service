@@ -1,0 +1,33 @@
+# At boot nothing from before survives: no firewall rules, sandboxes only as exited
+# containers, loop files on disk, and lost runners still registered. The order is:
+#   1. docker.service, which itself waits for its xfs data root (RequiresMountsFor);
+#   2. ExecStartPre applies the firewall, then the supervisor checks it;
+#   3. the supervisor clears dead sandboxes and loop files, then offline runners;
+#   4. only then does it mint runners and start sandboxes.
+[Unit]
+Description=Spending GitHub runner supervisor (one throwaway sandbox per job)
+After=docker.service network-online.target spending-registry-cache.service
+Wants=network-online.target spending-registry-cache.service
+Requires=docker.service
+# Restart with docker, so the firewall is put back before any sandbox starts again.
+PartOf=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/spending-runner/supervisor.env
+ExecStartPre=/opt/spending-runner/firewall.sh
+ExecStart=/usr/bin/python3 -I /opt/spending-runner/supervisor.py run
+Restart=always
+RestartSec=10
+# SIGTERM drains: no new sandboxes, and docker stop -t 25 on the running ones.
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=60
+# Whatever way the supervisor ends, its start included (a firewall that won't apply),
+# no sandbox outlives it.
+ExecStopPost=/opt/spending-runner/stop-sandboxes.sh
+# Keep the supervisor alive if sandboxes ever push the host into an OOM.
+OOMScoreAdjust=-900
+
+[Install]
+WantedBy=multi-user.target
