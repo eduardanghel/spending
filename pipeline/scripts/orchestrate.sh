@@ -60,8 +60,8 @@
 #   8. builds, then plans (just in time, once the previous milestone is finished), in the
 #      order bug, eddie, milestone, number. Last, follow-up triage on the Follow-ups tracker:
 #      when it has unticked items the last triage didn't leave for later (or that triage
-#      was a day ago), no unparked follow-up issue is ready or being built, and no triage,
-#      plan run or plan PR is in flight.
+#      was a day ago), no unparked follow-up issue is being built or ready to start (its
+#      dependencies closed), and no triage, plan run or plan PR is in flight.
 # Runs start down the list until MAX_RUNS (10) are in flight, counting every agent.yml run
 # whatever its mode. Items 5-8 leave the last URGENT_RESERVE (2) of them free, so items 1-4
 # can always start. An item is skipped when it has a run in flight or one this pass started,
@@ -1082,9 +1082,20 @@ prev_milestone_open() {  # open non-human issues in the milestone before $1
     | select([.labels[].name] | (index("human-task") or index("release") or index("tracker")) | not)] | length'
 }
 
+# Prints the first of an issue's "Depends on" issues that's still open, or nothing.
+# The snapshot has every open issue and PR, so a dependency that isn't in it has closed.
+open_dependency() {  # stdin = the issue
+  local d
+  for d in $(jq -r '.body // ""' | grep -iE '^\s*depends on' | grep -oE '#[0-9]+' | tr -d '#' || true); do
+    if [ "$(snap --argjson d "$d" '[.issues[], .prs[] | select(.number == $d)] | length')" != 0 ]; then
+      echo "$d"; return
+    fi
+  done
+}
+
 # Start-list items 1-3 and 8: build or plan a ready issue.
 start_issue() {  # $1 = issue, $2 = urgent|ordinary
-  local n="$1" issue mode ms deps d blocked a
+  local n="$1" issue mode ms blocked a
   outcome=skipped
   if has_run "$n"; then log "#$n has an agent run in flight"; return; fi
   issue=$(jq --argjson n "$n" '.[] | select(.number == $n)' <<<"$issues")
@@ -1094,12 +1105,7 @@ start_issue() {  # $1 = issue, $2 = urgent|ordinary
     ms=$(jq -r '.milestone.title // ""' <<<"$issue")
     if [ "$(prev_milestone_open "$ms")" != 0 ]; then return; fi  # plan just in time
   fi
-  deps=$(jq -r '.body // ""' <<<"$issue" | grep -iE '^\s*depends on' | grep -oE '#[0-9]+' | tr -d '#' || true)
-  blocked=""
-  # The snapshot has every open issue and PR, so a dependency that isn't in it has closed.
-  for d in $deps; do
-    [ "$(snap --argjson d "$d" '[.issues[], .prs[] | select(.number == $d)] | length')" = 0 ] || { blocked="$d"; break; }
-  done
+  blocked=$(open_dependency <<<"$issue")
   if [ -n "$blocked" ]; then log "#$n waits on #$blocked"; return; fi
 
   a=$(count_labels attempt- <<<"$issue")
@@ -1291,7 +1297,7 @@ start_verify() {  # $1 = issue, $2 = whether its verifier said "not yet"
 # they're built, and while a plan is in flight, so a planner and triage don't both act on
 # the same notes. Like other ordinary work, it waits for a priority issue or a deploy fix.
 start_triage() {  # $1 = the tracker issue
-  local tracker m follow_ups parked
+  local tracker m follow_ups parked waiting f
   outcome=skipped
   if has_run "$1" || [ "$(snap '[.runs[] | select(.mode == "triage")] | length')" != 0 ]; then
     log "#$1: a triage run is in flight"; return
@@ -1317,10 +1323,23 @@ start_triage() {  # $1 = the tracker issue
   fi
   # Parked follow-ups (waiting on Eddie or a pipeline bug) don't hold triage up.
   follow_ups=$(issues_with follow-up | jq -c '[.[] | select([.labels[].name] | (index("ready") or index("in-progress")))
-    | {number, parked: ([.labels[].name] | (index("needs-human") or index("hold") or index("blocked-by-pipeline")))}]')
+    | {number, building: ([.labels[].name] | index("in-progress") != null),
+       parked: ([.labels[].name] | (index("needs-human") or index("hold") or index("blocked-by-pipeline")))}]')
   parked=$(jq -r '[.[] | select(.parked) | "#\(.number)"] | join(", ")' <<<"$follow_ups")
   if [ -n "$parked" ]; then log "#$1: parked follow-up issues ($parked) don't hold up triage"; fi
-  if [ "$(jq '[.[] | select(.parked | not)] | length' <<<"$follow_ups")" != 0 ]; then
+  # Nor do ready ones that can't start yet because a dependency is still open (start_issue's
+  # check). One already being built still counts.
+  waiting=""
+  while read -r f; do
+    if [ -n "$(snap --argjson f "$f" '.issues[] | select(.number == $f)' | open_dependency)" ]; then
+      waiting="$waiting $f"
+    fi
+  done < <(jq -r '.[] | select((.parked or .building) | not) | .number' <<<"$follow_ups")
+  if [ -n "$waiting" ]; then
+    log "#$1: follow-up issues waiting on open dependencies ($(sed -E 's/ /, #/g; s/^, //' <<<"$waiting")) don't hold up triage"
+  fi
+  if [ "$(jq --arg w "$waiting" '($w | split(" ") | map(select(. != "") | tonumber)) as $w
+      | [.[] | select(.parked | not) | select(.number as $n | $w | index($n) | not)] | length' <<<"$follow_ups")" != 0 ]; then
     log "#$1: follow-up issues are still waiting to be built; triage waits for them"; return
   fi
   for m in ${started[@]+"${started[@]}"}; do
