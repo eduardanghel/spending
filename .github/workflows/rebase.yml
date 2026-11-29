@@ -51,6 +51,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write   # push the rebased claude/issue-<n> branch
+      pull-requests: read   # gh pr view: check the PR's head, branch, labels and fork
       statuses: write   # carry the review, or mark rebase-clean
       actions: write    # dispatch CI on the branch
     outputs:
