@@ -28,7 +28,7 @@
 {% elif result.normalised %}
 <p>FX and transfers run at the next sync.</p>
 {% else %}
-<p>A sync is running right now and will apply this file. FX and transfers run at the next sync.</p>
+<p>A sync is running, so this file waits for a sync to apply it. That's the running sync if it hasn't reached that step yet, otherwise the next one, up to about 6 hours away. FX and transfers run at the same sync.</p>
 {% endif %}
 {% endif %}
 {% endwith %}
@@ -36,6 +36,7 @@
 <form method="post" enctype="multipart/form-data">
   {% csrf_token %}
   {{ form.as_p }}
+  <p class="help">Upload CSV files as the bank exported them. A CSV opened and saved again in Excel can come out with different separators (Excel set to a Swiss locale uses <code>;</code>), and is then refused as a format we can't read.</p>
   <input type="submit" value="Import">
 </form>
 {% endblock %}

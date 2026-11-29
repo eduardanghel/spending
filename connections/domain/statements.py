@@ -61,11 +61,17 @@ class Statement:
 
 class StatementError(SafeError):
     """A file was refused. The code is one of: unknown_format, ambiguous_format, too_large,
-    bad_file, balance_mismatch, no_accounts, unknown_account, account_conflict."""
+    bad_file, balance_mismatch, no_accounts, unknown_account, account_conflict.
 
-    def __init__(self, code: str) -> None:
+    An `account_conflict` also carries the reason the file can't go where it was sent:
+    other_connection, two_homes, no_connection, not_file, revoked, name_taken or
+    name_too_long. Other codes have no reason.
+    """
+
+    def __init__(self, code: str, reason: str = "") -> None:
         self.code = code
-        super().__init__(code)
+        self.reason = reason
+        super().__init__(f"{code} ({reason})" if reason else code)
 
 
 def statement_account_id(family: str, identifier: str) -> str:
