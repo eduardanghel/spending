@@ -129,7 +129,7 @@ def connection_status(connection_status: Mapping[str, Any] | None) -> tuple[str,
 
 @dataclass(frozen=True, slots=True)
 class NormalisedTransaction:
-    external_id: str
+    external_id: str | None  # BankSync always sends one; a statement file may not
     booked_on: date
     amount: int  # minor units, negative is money out
     currency: str
@@ -142,6 +142,10 @@ class NormalisedTransaction:
     location: str | None = None
     # "" or a FlowHint value, from the row's documented `type` only.
     flow_hint: str = ""
+    value_on: date | None = None
+    # The row's position among identical rows of its read, for `dedupe_hash` when it has
+    # no external id. BankSync rows always have one.
+    occurrence: int = 0
 
 
 @dataclass(frozen=True, slots=True)

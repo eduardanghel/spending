@@ -269,7 +269,7 @@ pension entry on prod; after chunks 2–5 reach prod).
   and `file_bytes(payload: Mapping[str, Any]) -> bytes` in `connections/domain/raw.py`;
   normalise counts `too_old`, `file_records`, `balances`.
 
-- [ ] **Step 1: Write failing tests** (a file `RawRecord` built with `file_payload` from
+- [x] **Step 1: Write failing tests** (a file `RawRecord` built with `file_payload` from
   `statement.mt940`, `fetched_at=2026-11-15T12:00Z`, account already created):
   - `test_file_record_makes_rows_and_snapshot`: five transactions with `value_on` set and
     `status=booked`; one `BalanceSnapshot(as_of=2026-10-31, amount=314985)`.
@@ -281,15 +281,15 @@ pension entry on prod; after chunks 2–5 reach prod).
     connection whose institution has `connector_type="file"` raises `NormaliseError`.
   - `test_record_locked_once`: a record with `normalised_at` set is skipped when
     `since is None` even if listed (simulates the inline-import race).
-- [ ] **Step 2:** `uv run pytest tests/ledger/test_normalise_files.py -v` — FAIL.
-- [ ] **Step 3: Implement.** `_record_ids` takes kinds `transactions` and `file`; each
+- [x] **Step 2:** `uv run pytest tests/ledger/test_normalise_files.py -v` — FAIL.
+- [x] **Step 3: Implement.** `_record_ids` takes kinds `transactions` and `file`; each
   record is fetched with `select_for_update()`. A file record: `importer_named(...)`,
   `parse(file_bytes(...))`, then per statement account map rows to
   `NormalisedTransaction` (with `occurrence` from `occurrences`), drop `too_old` rows, call
   `_apply` with a `ParsedWindow`, and `write_snapshot` the closing balance. `_transaction`
   passes `occurrence` and `value_on`; add `value_on` to `_UPDATE_FIELDS`.
-- [ ] **Step 4:** `uv run pytest tests/ledger -v` — PASS (M2 tests unchanged).
-- [ ] **Step 5: Commit** `Normalise stored statement files like BankSync windows`.
+- [x] **Step 4:** `uv run pytest tests/ledger -v` — PASS (M2 tests unchanged).
+- [x] **Step 5: Commit** `Normalise stored statement files like BankSync windows`.
 
 ### Task 2.4: The import service and command
 

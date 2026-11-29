@@ -1,25 +1,40 @@
-"""Turn stored BankSync transaction windows into `Transaction` rows (spec S4.4 steps 1-6).
+"""Turn stored transaction windows and statement files into `Transaction` rows (spec
+S4.4 steps 1-6, S4.2 "Normalise").
 
-Each window record is handled in fetch order inside its own transaction, so re-running a
-range of records always ends in the state of the newest read.
+Each record is handled in fetch order inside its own transaction, with its raw row locked,
+so re-running a range of records always ends in the state of the newest read and an
+inline import and a sync never apply the same record at once.
 """
 
 import logging
 from collections import Counter
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import date
+from typing import Any
 
 from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.utils import timezone
 
+from connections.connectors.files import importer_named
 from connections.domain.banksync import NormalisedTransaction, ParsedWindow, parse_window
-from connections.models import Account, RawRecord
+from connections.domain.raw import file_bytes
+from connections.domain.statements import (
+    StatementAccount,
+    StatementBalance,
+    StatementError,
+    occurrences,
+)
+from connections.domain.windows import backfill_target
+from connections.models import Account, ConnectorType, RawRecord
 from ledger.domain.country import country_code
 from ledger.domain.dedupe import dedupe_hash
 from ledger.domain.merchant import merchant_name
 from ledger.models import Transaction, TransferPair
 from ledger.pipeline import NormaliseError, StageContext, StageResult
 from ledger.services.failures import record_connection_failure
+from ledger.services.snapshots import write_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +50,22 @@ _UPDATE_FIELDS = [
     "country",
     "status",
     "flow_hint",
+    "value_on",
 ]
 _ALWAYS_COUNTED = ("records", "upserted", "changed", "pending_replaced", "pending_swept")
+# How each connector type's transaction windows are parsed. File imports have none: their
+# records are `kind="file"`.
+_WINDOW_PARSERS: Mapping[str, Callable[[Mapping[str, Any]], ParsedWindow]] = {
+    ConnectorType.BANKSYNC: parse_window,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class _Unit:
+    """One account's share of a record: its window, and a closing balance if it has one."""
+
+    window: ParsedWindow
+    closing: StatementBalance | None = None
 
 
 def normalise(ctx: StageContext, *, today: date) -> StageResult:
@@ -44,7 +73,13 @@ def normalise(ctx: StageContext, *, today: date) -> StageResult:
     failed: set[tuple[int, str]] = set()
     for record_id in _record_ids(ctx):
         with transaction.atomic():
-            record = RawRecord.objects.get(id=record_id)
+            record = (
+                RawRecord.objects.select_for_update(of=("self",))
+                .select_related("connection__institution")
+                .get(id=record_id)
+            )
+            if ctx.since is None and record.normalised_at is not None:
+                continue  # an inline import applied it after it was listed
             reasons = _normalise_record(record, counts)
         counts["records"] += 1
         # Outside the record's transaction, and as soon as it's seen, so a later bad
@@ -57,7 +92,7 @@ def normalise(ctx: StageContext, *, today: date) -> StageResult:
 
 
 def _record_ids(ctx: StageContext) -> list[int]:
-    qs = RawRecord.objects.filter(kind=RawRecord.Kind.TRANSACTIONS)
+    qs = RawRecord.objects.filter(kind__in=(RawRecord.Kind.TRANSACTIONS, RawRecord.Kind.FILE))
     if ctx.since is None:
         qs = qs.filter(normalised_at__isnull=True)
     else:
@@ -69,42 +104,111 @@ def _record_ids(ctx: StageContext) -> list[int]:
 
 
 def _normalise_record(record: RawRecord, counts: Counter[str]) -> list[str]:
-    """Apply one window. Returns its distinct rejection reasons, in the order first seen."""
-    try:
-        window = parse_window(record.payload)
-    except ValueError:
-        raise NormaliseError(f"raw record {record.id} has a malformed envelope") from None
+    """Apply one record. Returns its distinct rejection reasons, in the order first seen."""
+    if record.kind == RawRecord.Kind.FILE:
+        units = _file_units(record, counts)
+        counts["file_records"] += 1
+    else:
+        units = [_Unit(_window(record))]
 
     reasons: list[str] = []
-    for rejected in window.rejected:
-        logger.warning(
-            "raw record %s row %s rejected: %s", record.id, rejected.index, rejected.reason
-        )
-        counts[f"rejected_{rejected.reason}"] += 1
-        if rejected.reason not in reasons:
-            reasons.append(rejected.reason)
+    for unit in units:
+        window = unit.window
+        for rejected in window.rejected:
+            logger.warning(
+                "raw record %s row %s rejected: %s", record.id, rejected.index, rejected.reason
+            )
+            counts[f"rejected_{rejected.reason}"] += 1
+            if rejected.reason not in reasons:
+                reasons.append(rejected.reason)
 
-    account = Account.objects.filter(
-        connection_id=record.connection_id, external_id=window.account_external_id
-    ).first()
-    if account is None:
-        logger.warning(
-            "raw record %s has no account on connection %s", record.id, record.connection_id
-        )
-        counts["no_account"] += 1
-    else:
+        account = Account.objects.filter(
+            connection_id=record.connection_id, external_id=window.account_external_id
+        ).first()
+        if account is None:
+            logger.warning(
+                "raw record %s has no account on connection %s", record.id, record.connection_id
+            )
+            counts["no_account"] += 1
+            continue
         _apply(record, window, account, counts)
+        if unit.closing is not None:
+            closing = unit.closing
+            write_snapshot(account, closing.as_of, closing.amount, closing.currency)
+            counts["balances"] += 1
 
     record.normalised_at = timezone.now()
     record.save(update_fields=["normalised_at"])
     return reasons
 
 
+def _window(record: RawRecord) -> ParsedWindow:
+    """A stored transactions window, parsed by its connector type's parser."""
+    connector_type = record.connection.institution.connector_type
+    parser = _WINDOW_PARSERS.get(connector_type)
+    if parser is None:
+        raise NormaliseError(
+            f"raw record {record.id} is a window from connector type {connector_type!r}"
+        )
+    try:
+        return parser(record.payload)
+    except ValueError:
+        raise NormaliseError(f"raw record {record.id} has a malformed envelope") from None
+
+
+def _file_units(record: RawRecord, counts: Counter[str]) -> list[_Unit]:
+    """A stored statement file, parsed again by the importer that accepted it.
+
+    It parsed when it was imported, so a failure now is a bug, not a bad upload.
+    """
+    format = record.payload.get("format")
+    try:
+        importer = importer_named(str(format))
+        statement = importer.parse(file_bytes(record.payload))
+    except KeyError:
+        raise NormaliseError(f"raw record {record.id} has an unknown file format") from None
+    except (ValueError, StatementError):
+        raise NormaliseError(f"raw record {record.id} has a file that no longer parses") from None
+    # The same 12 months a BankSync backfill reaches, from the day the file was imported.
+    target = backfill_target(timezone.localdate(record.fetched_at))
+    return [_statement_unit(account, target, counts) for account in statement.accounts]
+
+
+def _statement_unit(account: StatementAccount, target: date, counts: Counter[str]) -> _Unit:
+    rows = []
+    # Occurrences count over the whole file, so an overlapping export gives the same keys.
+    for row, occurrence in zip(account.rows, occurrences(account.rows), strict=True):
+        if row.booked_on < target:
+            counts["too_old"] += 1
+            continue
+        rows.append(
+            NormalisedTransaction(
+                external_id=row.external_id,
+                booked_on=row.booked_on,
+                amount=row.amount,
+                currency=row.currency,
+                description=row.description,
+                merchant_raw=row.merchant_raw,
+                pending=False,  # files carry posted rows only
+                pending_of=None,
+                flow_hint=row.flow_hint,
+                value_on=row.value_on,
+                occurrence=occurrence,
+            )
+        )
+    window = ParsedWindow(account.external_id, account.since, account.until, rows, account.rejected)
+    return _Unit(window, account.closing)
+
+
 def _apply(record: RawRecord, window: ParsedWindow, account: Account, counts: Counter[str]) -> None:
     # A row repeated in one read (a page boundary shifting mid-fetch) keeps its last copy;
     # Postgres can't upsert the same key twice in one statement.
-    by_id = {row.external_id: row for row in window.rows}
-    if duplicates := len(window.rows) - len(by_id):
+    # Rows without an id (some statement files) can't repeat: `occurrence` keeps their
+    # dedupe keys apart.
+    with_id = [row for row in window.rows if row.external_id]
+    without_id = [row for row in window.rows if not row.external_id]
+    by_id = {row.external_id: row for row in with_id}
+    if duplicates := len(with_id) - len(by_id):
         counts["duplicate_ids"] += duplicates
     # A booked row pointing at another id replaces that pending row (spec S4.4 step 3).
     # One pointing at its own id is the same row flipping status, which the upsert handles.
@@ -118,7 +222,7 @@ def _apply(record: RawRecord, window: ParsedWindow, account: Account, counts: Co
     twins = {ext for ext in linked if ext in by_id and by_id[ext].pending}
     for ext in twins:
         del by_id[ext]
-    rows = list(by_id.values())
+    rows = [*by_id.values(), *without_id]
     txns = [_transaction(account, row) for row in rows]
 
     _clear_changed(account, txns, counts)
@@ -157,8 +261,10 @@ def _transaction(account: Account, row: NormalisedTransaction) -> Transaction:
             amount=row.amount,
             currency=row.currency,
             description=row.description,
+            occurrence=row.occurrence,
         ),
         booked_on=row.booked_on,
+        value_on=row.value_on,
         amount=row.amount,
         currency=row.currency,
         description=row.description,
