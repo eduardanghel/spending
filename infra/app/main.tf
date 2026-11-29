@@ -61,6 +61,9 @@ locals {
       "--health-check",
       "--http-address=0.0.0.0",
       "--quitquitquit",
+      # The proxy exports client metrics by default, and no runtime identity holds
+      # monitoring.metricWriter, so every run logged a denied timeSeries.create.
+      "--enable-builtin-metrics=false",
       google_sql_database_instance.pg.connection_name,
     ]
     # Below 1 vCPU, Cloud Run adds rules (concurrency 1, first-generation runtime,

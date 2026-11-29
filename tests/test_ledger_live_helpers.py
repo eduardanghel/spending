@@ -9,7 +9,7 @@ import pytest
 
 from connections.models import Account, Connection, Institution, RawRecord
 from ledger.models import Transaction
-from tests.acceptance.conftest import accounts_missing_booked_rows
+from tests.acceptance.conftest import accounts_missing_booked_rows, accounts_without_windows
 
 pytestmark = pytest.mark.django_db
 
@@ -89,3 +89,31 @@ def test_only_accounts_whose_windows_hold_booked_rows_must_have_transactions() -
 
     accounts = Account.objects.filter(connection=conn).order_by("id")
     assert accounts_missing_booked_rows(accounts) == [lost.id]
+
+
+def test_every_account_needs_a_stored_window_even_an_empty_one() -> None:
+    institution = Institution.objects.create(
+        name="Synthetic Bank", country="GB", connector_type="banksync"
+    )
+    conn = Connection.objects.create(institution=institution, status="active")
+    other = Connection.objects.create(institution=institution, status="active")
+    _account(conn, "acc_read")
+    _window(conn, "acc_read", _row("t1"))
+    _account(conn, "acc_empty")  # read, and the provider sent nothing: that still counts
+    _window(conn, "acc_empty")
+    skipped = _account(conn, "acc_skipped")  # ingest never stored a window for it
+    elsewhere = _account(conn, "acc_elsewhere")  # a window with its id, on another connection
+    _window(other, "acc_elsewhere", _row("t2"))
+    balances_only = _account(conn, "acc_balances")  # a non-transactions read doesn't cover it
+    RawRecord.objects.create(
+        connection=conn,
+        kind=RawRecord.Kind.BALANCES,
+        payload={"source": "banksync"},
+        fetched_at=datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
+        account_external_id="acc_balances",
+        content_hash="b1",
+        hash=hashlib.sha256(b"b1").hexdigest(),
+    )
+
+    accounts = Account.objects.filter(connection=conn).order_by("id")
+    assert accounts_without_windows(accounts) == [skipped.id, elsewhere.id, balances_only.id]
