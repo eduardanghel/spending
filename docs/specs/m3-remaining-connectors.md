@@ -134,6 +134,8 @@ detect(filename, head) ─► one importer, or refuse: unknown_format / ambiguou
   ▼
 importer.parse(bytes) ─► Statement (pure dataclasses), or refuse: bad_file, balance_mismatch, no_accounts
   ▼
+lock the sha256 until commit, so parallel uploads of one file run one after the other
+  ▼
 same sha256 already stored on any connection: already_imported with that record, nothing stored
   ▼
 resolve the connection: each account's key ─► Account on a file-import connection
@@ -143,13 +145,14 @@ resolve the connection: each account's key ─► Account on a file-import conne
   │  revoked, name_taken, name_too_long
   ▼
 store RawRecord(kind=file): the file, base64, with format, name, sha256, size, from, to
-  │  (the sha256 is checked again under the connection's lock, for parallel uploads)
   ▼
 upsert accounts (name, currency, type from the importer)
   ▼
 if the sync lock is free: normalise this record now ─► ImportResult
 else: leave it for a sync (normalised_at stays NULL): the running one if it hasn't
-      reached normalise yet, otherwise the next, up to 6 hours away
+      reached normalise yet, otherwise the next, up to 6 hours away. A manual
+      `sync --stage fx` or `sync --since …` holds the same lock, so an upload during
+      one is normalised by the next sync
   ▼
 next scheduled sync: fx ─► transfers ─► flow_kind, as for every row
 ```
@@ -360,7 +363,7 @@ def importer_named(format: str) -> FileImporter: ...  # KeyError if unknown
 class ImportResult:
     format: str
     connection_id: int
-    record_id: int | None  # None when already_imported
+    record_id: int  # when already_imported, the earlier upload's record
     already_imported: bool
     normalised: bool  # False when the sync lock was busy
     counts: Mapping[str, int]  # rows, new, duplicates, too_old, pending_skipped,
