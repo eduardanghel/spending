@@ -81,3 +81,17 @@ def test_shellcheck() -> None:
         ["shellcheck", "-S", "warning", *map(str, SHELL)], capture_output=True, text=True
     )
     assert result.returncode == 0, result.stdout
+
+
+def test_agent_result_schema_survives_shell_quoting() -> None:
+    # claude_args is split like a shell command line, and the schema sits in single
+    # quotes. An apostrophe in any description ends the quote early, so Claude gets
+    # half a schema and every agent run fails before it starts.
+    import json
+    import shlex
+
+    workflow = (ROOT / ".github" / "workflows" / "agent.yml").read_text()
+    line = next(ln for ln in workflow.splitlines() if "--json-schema" in ln)
+    args = shlex.split(line.strip())
+    schema = args[args.index("--json-schema") + 1]
+    assert isinstance(json.loads(schema), dict)
