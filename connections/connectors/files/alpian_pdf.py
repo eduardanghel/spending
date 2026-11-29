@@ -47,6 +47,9 @@ _WRAPPED = frozenset({_TYPE, _NARRATIVE})  # the only cells that continue on the
 _IBAN = re.compile(r"\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\b", re.ASCII)
 _PERIOD = re.compile(r"\bfrom ([0-9]{4}-[0-9]{2}-[0-9]{2}) to ([0-9]{4}-[0-9]{2}-[0-9]{2})\b")
 _SECTION = re.compile(r"Account Transactions - ([A-Z]{3})", re.ASCII)
+# Three capitals and nothing after them but amounts: an Overview row read as text, even
+# one with blank cells. `_overview_shaped` also checks the capitals are a currency.
+_OVERVIEW_ROW = re.compile(r"[A-Z]{3}(?: [-+]?[0-9][0-9,.']*)+", re.ASCII)
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 _LINE_TOLERANCE = 20  # tenths of a point: words on one printed line differ in `top` by less
 _COLUMN_TOLERANCE = 10  # tenths of a point: a value may start this far left of its header
@@ -187,16 +190,32 @@ def _header(first: list[Line]) -> tuple[str, date, date]:
     return iban.group(0), since, until
 
 
+def _overview_shaped(line: Line) -> bool:
+    """A currency code followed only by amounts, as an Overview row reads."""
+    if not _OVERVIEW_ROW.fullmatch(_text(line)):
+        return False
+    try:
+        currency_code(line[0].text)
+    except ValueError:
+        return False  # "TEL 022 555 01 23", say
+    return True
+
+
 def _overview(first: list[Line]) -> dict[str, _Totals]:
-    """The Overview rows: every line after its header that starts with a currency code."""
+    """The Overview rows: the lines after its header that start with a currency code, up
+    to the first one that doesn't. A line shaped like a row further down page 1 is `_Bad`,
+    since its balance would otherwise be dropped without a word."""
     found = [(i, _columns(line, OVERVIEW_HEADERS)) for i, line in enumerate(first)]
     headers = [(i, starts) for i, starts in found if starts is not None]
     if len(headers) != 1:
         raise _Bad
     [(position, starts)] = headers
     totals: dict[str, _Totals] = {}
-    for line in first[position + 1 :]:
+    rest = first[position + 1 :]
+    for count, line in enumerate(rest):
         if not re.fullmatch(r"[A-Z]{3}", line[0].text, re.ASCII):
+            if any(_overview_shaped(later) for later in rest[count:]):
+                raise _Bad  # a currency after a subtotal line would lose its balance
             break
         cells = _cells(line, starts)
         try:

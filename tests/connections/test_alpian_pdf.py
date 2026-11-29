@@ -293,3 +293,28 @@ def test_a_wrapped_cell_further_down_still_joins_its_row(tmp_path: Path) -> None
     module._build(path, footer=module.FOOTER, wrap_gap=8)
     second = ALPIAN_PDF_IMPORTER.parse(path.read_bytes()).accounts[0].rows[1]
     assert second.description == "Outgoing Local Payment: B. Example"
+
+
+def test_a_currency_after_the_overview_stops_is_bad_file() -> None:
+    # The Overview ends at the "Total" line, and the GBP balance after it would be lost.
+    assert refusal(fixture("currency_after_subtotal.pdf")) == "bad_file"
+
+
+def test_page_one_text_after_the_overview_is_still_allowed(tmp_path: Path) -> None:
+    # Only a line shaped like an Overview row is refused, not any capitalised word.
+    module = _generator()
+    path = tmp_path / "s.pdf"
+    module._build(
+        path,
+        overview_tail=(("Total", "", "", "", ""), ("BIC", "ALPICHGG"), ("TEL", "022 555 01 23")),
+    )
+    assert ALPIAN_PDF_IMPORTER.parse(path.read_bytes()) == ALPIAN_PDF_IMPORTER.parse(fixture())
+
+
+def test_a_currency_with_blank_cells_after_the_overview_stops_is_bad_file(
+    tmp_path: Path,
+) -> None:
+    module = _generator()
+    path = tmp_path / "s.pdf"
+    module._build(path, overview_tail=(("Total", "", "", "", ""), ("GBP", "5.00", "", "", "5.00")))
+    assert refusal(path.read_bytes()) == "bad_file"
