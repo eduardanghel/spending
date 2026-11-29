@@ -3,6 +3,7 @@
 from django.utils import timezone
 
 from connections.models import Account
+from insights.services.subscriptions import refresh_subscriptions
 from insights.services.valuations import queue_valuation_reminders, snapshot_valuations
 from ledger.pipeline import StageContext, StageResult
 
@@ -31,3 +32,12 @@ class ValuationRemindersTask:
     def run(self, ctx: StageContext) -> StageResult:
         queued = queue_valuation_reminders(today=timezone.localdate())
         return StageResult(self.name, True, {"reminders_queued": queued})
+
+
+class SubscriptionsStage:
+    """Detect recurring charges and keep the subscription list current (spec S4.6)."""
+
+    name = "subscriptions"
+
+    def run(self, ctx: StageContext) -> StageResult:
+        return refresh_subscriptions(ctx, today=timezone.localdate())

@@ -1,3 +1,5 @@
+import pytest
+
 from ledger.domain.rules import (
     RuleSpec,
     RuleTarget,
@@ -94,3 +96,17 @@ def test_first_category_skips_rules_without_category() -> None:
 
 def test_fold_casefolds_and_collapses_whitespace() -> None:
     assert fold("  A \t B\nc ") == "a b c"
+
+
+@pytest.mark.parametrize(
+    ("raw", "folded"),
+    [
+        ("Netflix", "netflix"),
+        ("  NET   FLIX \t", "net flix"),
+        ("Straße", "strasse"),
+        ("", ""),
+        ("   ", ""),
+    ],
+)
+def test_fold(raw: str, folded: str) -> None:
+    assert fold(raw) == folded

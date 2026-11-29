@@ -417,11 +417,11 @@ the Apple sign-in settings, then clear the first inbox.
   `detect(merchant: str, currency: str, charges: Sequence[Charge], *, today: date) -> list[Series]`;
   `is_ended(series: Series, today: date) -> bool` (no charge for `2 × interval + 3` days).
 
-- [ ] **Step 1: Write failing tests**: `test_monthly_three_charges_detected`, `test_two_monthly_not_enough`, `test_annual_two_charges_detected`, `test_gap_plus_minus_3_ok_4_not` (for each interval), `test_amount_10_percent_ok_10_1_breaks`, `test_price_rise_over_5_percent_flagged_exactly_5_not`, `test_same_day_charges_count_once`, `test_feb_28_after_jan_31_fits_monthly`, `test_longest_chain_wins_then_shorter_interval`, `test_ended_after_two_missed`. Amounts use exact `Decimal` comparisons (`amount * 100 <= median * 110`), never float.
-- [ ] **Step 2: Run** `uv run pytest tests/insights/domain/test_subscriptions.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Greedy chains per interval from each start charge, and keep the best chain per S§4.6.
-- [ ] **Step 4: Run** the tests and `uv run lint-imports`. Expected: PASS.
-- [ ] **Step 5: Commit** "Detect recurring payments from charge history".
+- [x] **Step 1: Write failing tests**: `test_monthly_three_charges_detected`, `test_two_monthly_not_enough`, `test_annual_two_charges_detected`, `test_gap_plus_minus_3_ok_4_not` (for each interval), `test_amount_10_percent_ok_10_1_breaks`, `test_price_rise_over_5_percent_flagged_exactly_5_not`, `test_same_day_charges_count_once`, `test_feb_28_after_jan_31_fits_monthly`, `test_longest_chain_wins_then_shorter_interval`, `test_ended_after_two_missed`. Amounts use exact `Decimal` comparisons (`amount * 100 <= median * 110`), never float.
+- [x] **Step 2: Run** `uv run pytest tests/insights/domain/test_subscriptions.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Greedy chains per interval from each start charge, and keep the best chain per S§4.6.
+- [x] **Step 4: Run** the tests and `uv run lint-imports`. Expected: PASS.
+- [x] **Step 5: Commit** "Detect recurring payments from charge history".
 
 ### Task 5.2: Subscriptions stage and daily task
 
@@ -436,17 +436,17 @@ the Apple sign-in settings, then clear the first inbox.
   `series`, `created`, `updated`, `price_rises`, `ended`, `revived`). It reads all booked `spend` rows with amount < 0 from the last
   400 days, for the merchants touched in the window (or all if unbounded). The window is used only to choose merchants.
 
-- [ ] **Step 1: Write failing tests**: `test_creates_new_series`, `test_rerun_idempotent`, `test_price_rise_sets_pending_on_active`, `test_dismissed_never_flagged_or_revived`, `test_ended_then_revived_as_new`, `test_transfer_rows_ignored`.
-- [ ] **Step 2: Run** `uv run pytest tests/insights/test_subscriptions_stage.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Merchant is `fold(row.merchant)` (import `ledger.domain.rules.fold`; insights may import ledger).
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Keep detected subscriptions current in the sync and daily job".
+- [x] **Step 1: Write failing tests**: `test_creates_new_series`, `test_rerun_idempotent`, `test_price_rise_sets_pending_on_active`, `test_dismissed_never_flagged_or_revived`, `test_ended_then_revived_as_new`, `test_transfer_rows_ignored`.
+- [x] **Step 2: Run** `uv run pytest tests/insights/test_subscriptions_stage.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Merchant is `fold(row.merchant)` (import `ledger.domain.rules.fold`; insights may import ledger).
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Keep detected subscriptions current in the sync and daily job".
 
 ### Task 5.3: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_insights_subscriptions.py::test_subscription_detected_on_staging`. Use 4 synthetic charges of −9.99 at 30-day steps ending yesterday, with a unique merchant. Run `SubscriptionsStage` scoped and assert one `new` series with `interval_days=30` and `typical_amount=999` (stored as a positive size). Add a fifth charge of −10.79 (+8%), re-run with status set `active`, and assert `price_rise_pending`.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check subscription detection on staging".
+- [x] **Step 1: Write** `tests/acceptance/test_insights_subscriptions.py::test_subscription_detected_on_staging`. Use 4 synthetic charges of −9.99 at 30-day steps ending yesterday, with a unique merchant. Run `SubscriptionsStage` scoped and assert one `new` series with `interval_days=30` and `typical_amount=999` (stored as a positive size). Add a fifth charge of −10.79 (+8%), re-run with status set `active`, and assert `price_rise_pending`.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check subscription detection on staging".
 
 ## Chunk 6: Trips
 
