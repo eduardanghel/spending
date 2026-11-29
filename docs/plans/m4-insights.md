@@ -436,11 +436,11 @@ the Apple sign-in settings, then clear the first inbox.
   `series`, `created`, `updated`, `price_rises`, `ended`, `revived`). It reads all booked `spend` rows with amount < 0 from the last
   400 days, for the merchants touched in the window (or all if unbounded). The window is used only to choose merchants.
 
-- [ ] **Step 1: Write failing tests**: `test_creates_new_series`, `test_rerun_idempotent`, `test_price_rise_sets_pending_on_active`, `test_dismissed_never_flagged_or_revived`, `test_ended_then_revived_as_new`, `test_transfer_rows_ignored`.
-- [ ] **Step 2: Run** `uv run pytest tests/insights/test_subscriptions_stage.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Merchant is `fold(row.merchant)` (import `ledger.domain.rules.fold`; insights may import ledger).
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Keep detected subscriptions current in the sync and daily job".
+- [x] **Step 1: Write failing tests**: `test_creates_new_series`, `test_rerun_idempotent`, `test_price_rise_sets_pending_on_active`, `test_dismissed_never_flagged_or_revived`, `test_ended_then_revived_as_new`, `test_transfer_rows_ignored`.
+- [x] **Step 2: Run** `uv run pytest tests/insights/test_subscriptions_stage.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Merchant is `fold(row.merchant)` (import `ledger.domain.rules.fold`; insights may import ledger).
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Keep detected subscriptions current in the sync and daily job".
 
 ### Task 5.3: Acceptance
 

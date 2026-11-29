@@ -24,6 +24,9 @@ class Notification(models.Model):
         WEEKLY_DIGEST = "weekly_digest", "Weekly digest"
         MONTH_END = "month_end", "Month-end recap"
         PENSION_REMINDER = "pension_reminder", "Pension reminder"
+        SUBSCRIPTION_NEW = "subscription_new", "New subscription"
+        SUBSCRIPTION_PRICE = "subscription_price", "Subscription price rise"
+        PROMO_ENDING = "promo_ending", "Promo rate ending"
 
     type = models.CharField(max_length=30, choices=Type.choices)
     payload = models.JSONField(default=dict, blank=True)

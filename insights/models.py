@@ -43,10 +43,23 @@ class Subscription(models.Model):
 
     merchant = models.CharField(max_length=255)
     interval_days = models.PositiveIntegerField()
-    typical_amount = models.BigIntegerField(help_text="Signed minor units")
+    typical_amount = models.BigIntegerField(help_text="Minor units, positive: the charge's size")
     currency = models.CharField(max_length=3)
     last_seen = models.DateField()
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.NEW)
+    account = models.ForeignKey(
+        "connections.Account",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="subscriptions",
+    )
+    first_seen = models.DateField(null=True, blank=True)
+    previous_amount = models.BigIntegerField(
+        null=True, blank=True, help_text="Minor units, positive: the size before a price rise"
+    )
+    price_rise_on = models.DateField(null=True, blank=True)
+    price_rise_pending = models.BooleanField(default=False, db_default=False)
 
     class Meta:
         ordering = ["merchant"]
