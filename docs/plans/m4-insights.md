@@ -462,11 +462,11 @@ the Apple sign-in settings, then clear the first inbox.
   `trip_name(country: str, start: date) -> str` (`"Japan, Sep 2026"`, via `pycountry.countries.get(alpha_2=...)`, and
   `common_name` when present, else `name`); `country_counts(rows) -> tuple[str, ...]` (by count desc, then code).
 
-- [ ] **Step 1: Write failing tests**: `test_two_foreign_days_open_trip`, `test_one_foreign_day_not_a_trip`, `test_two_home_days_close`, `test_silent_days_neither_break_nor_close`, `test_mixed_day_is_foreign`, `test_open_trip_has_no_end`, `test_move_changes_home_from_since` (home GB until 2026-06-01, then FR: FR days after that are home), `test_name_most_frequent_country_and_start_month`, `test_no_home_means_no_trips`.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/domain/test_trips.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Walk the days in order, as S§4.7 says. The month abbreviation comes from a 12-tuple constant (`"Jan"`..`"Dec"`).
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Find trips from foreign spend against a dated home country".
+- [x] **Step 1: Write failing tests**: `test_two_foreign_days_open_trip`, `test_one_foreign_day_not_a_trip`, `test_two_home_days_close`, `test_silent_days_neither_break_nor_close`, `test_mixed_day_is_foreign`, `test_open_trip_has_no_end`, `test_move_changes_home_from_since` (home GB until 2026-06-01, then FR: FR days after that are home), `test_name_most_frequent_country_and_start_month`, `test_no_home_means_no_trips`.
+- [x] **Step 2: Run** `uv run pytest tests/ledger/domain/test_trips.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Walk the days in order, as S§4.7 says. The month abbreviation comes from a 12-tuple constant (`"Jan"`..`"Dec"`).
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Find trips from foreign spend against a dated home country".
 
 ### Task 6.2: Residence, trip columns and the trips stage
 
@@ -481,17 +481,17 @@ the Apple sign-in settings, then clear the first inbox.
   `trips_removed`, `rows_tagged`, `rows_untagged`, `no_residence`). Detection always reads all spend rows. `connection_ids` limits which
   rows it reads, so the acceptance test sees only its own.
 
-- [ ] **Step 1: Write failing tests**: `test_creates_named_trip_and_tags_rows`, `test_home_country_rows_not_tagged`, `test_rerun_idempotent`, `test_edited_name_survives`, `test_locked_row_keeps_trip`, `test_undetected_auto_trip_removed_unless_edited`, `test_no_residence_does_nothing`.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/test_trips_stage.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** the overlap matching per S§4.7.
-- [ ] **Step 4: Run** the tests and `makemigrations --check`. Expected: PASS.
-- [ ] **Step 5: Commit** "Tag trips in the sync and keep Eddie's edits".
+- [x] **Step 1: Write failing tests**: `test_creates_named_trip_and_tags_rows`, `test_home_country_rows_not_tagged`, `test_rerun_idempotent`, `test_edited_name_survives`, `test_locked_row_keeps_trip`, `test_undetected_auto_trip_removed_unless_edited`, `test_no_residence_does_nothing`.
+- [x] **Step 2: Run** `uv run pytest tests/ledger/test_trips_stage.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement** the overlap matching per S§4.7.
+- [x] **Step 4: Run** the tests and `makemigrations --check`. Expected: PASS.
+- [x] **Step 5: Commit** "Tag trips in the sync and keep Eddie's edits".
 
 ### Task 6.3: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_insights_trips.py::test_trip_tagged_on_staging`. If no `Residence` exists, create `Residence(country="GB", since=2000-01-01)` and remember it. Rows: country `JP` on 3 consecutive days 20–18 days ago, then `GB` on the next 2 days. Run `TripsStage` scoped and assert one trip named `trip_name("JP", start)`, holding the 3 JP rows and no GB row. A re-run changes nothing. Delete the trip, the rows and the residence only if this test created it.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check trip tagging on staging".
+- [x] **Step 1: Write** `tests/acceptance/test_insights_trips.py::test_trip_tagged_on_staging`. If no `Residence` exists, create `Residence(country="GB", since=2000-01-01)` and remember it. Rows: country `JP` on 3 consecutive days 20–18 days ago, then `GB` on the next 2 days. Run `TripsStage` scoped and assert one trip named `trip_name("JP", start)`, holding the 3 JP rows and no GB row. A re-run changes nothing. Delete the trip, the rows and the residence only if this test created it.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check trip tagging on staging".
 
 ## Chunk 7: Budgets and alerts
 

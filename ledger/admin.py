@@ -3,6 +3,7 @@ from datetime import date, timedelta
 from django import forms
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied
+from django.forms import ModelForm
 from django.http import HttpRequest, HttpResponse
 from django.template.response import TemplateResponse
 from django.urls import URLPattern, path
@@ -11,7 +12,16 @@ from django.utils import timezone
 from connections.domain.statements import StatementError
 from connections.models import RawRecord
 from ledger.forms import ImportForm, import_error_message, other_counts
-from ledger.models import Category, FxRate, RefundLink, Rule, Transaction, TransferPair, Trip
+from ledger.models import (
+    Category,
+    FxRate,
+    RefundLink,
+    Residence,
+    Rule,
+    Transaction,
+    TransferPair,
+    Trip,
+)
 from ledger.selectors import reconcile
 
 
@@ -46,9 +56,23 @@ class CategoryAdmin(admin.ModelAdmin[Category]):
 
 @admin.register(Trip)
 class TripAdmin(admin.ModelAdmin[Trip]):
-    list_display = ("name", "start", "end", "countries")
+    list_display = ("name", "start", "end", "countries", "source", "name_edited")
+    list_filter = ("source", "name_edited")
     date_hierarchy = "start"
     search_fields = ("name",)
+    readonly_fields = ("auto_name", "name_edited")
+
+    def save_model(
+        self, request: HttpRequest, obj: Trip, form: ModelForm[Trip], change: bool
+    ) -> None:
+        if change and "name" in form.changed_data:
+            obj.name_edited = True  # the trips stage keeps a name Eddie chose
+        super().save_model(request, obj, form, change)
+
+
+@admin.register(Residence)
+class ResidenceAdmin(admin.ModelAdmin[Residence]):
+    list_display = ("country", "since")
 
 
 @admin.register(FxRate)
@@ -78,6 +102,7 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
         "needs_review",
         "review_reason",
         "flow_kind_locked",
+        "trip_locked",
         "status",
         "flow_kind",
         "currency",

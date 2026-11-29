@@ -19,6 +19,7 @@ STAGE_NAMES = [
     "flow_kind",
     "categorise",
     "subscriptions",
+    "trips",
 ]
 
 
