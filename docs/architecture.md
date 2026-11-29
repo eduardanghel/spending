@@ -37,12 +37,14 @@ connections/   providers, links, accounts, balances, raw payloads, connectors, s
 ledger/        transactions, categories, rules, FX, transfers, refunds, trips, the pipeline
 insights/      budgets, subscriptions, valuations, debt terms, net worth, summaries
 notify/        devices and push delivery
+identity/      API sign-in (Sign in with Apple), access and refresh tokens
 ops/           job runs, the `sync` and `daily` commands, and the ordered stage lists
 ```
 
 **Dependency direction is one way:** `spending` ← `connections` ← `ledger` ← `insights` ←
 `ops`. `notify` may be imported by `ledger`, `insights` and `ops`, and imports no other
-app. Nothing imports "upwards" (`connections` never imports `ledger`). Model FKs follow the
+app. `identity` imports only `spending`, and nothing imports it except `spending/urls.py`
+and `spending/settings.py` (which names its DRF authentication class). Nothing imports "upwards" (`connections` never imports `ledger`). Model FKs follow the
 same direction. `ops` sits at the top because the pipeline mixes stages from `ledger` and
 `insights`, so only an app above both can list them in order. This is enforced by
 `import-linter` contracts in `pyproject.toml`, run by `make check`.
@@ -187,7 +189,17 @@ refunds → subscriptions → trips → budgets and alerts) run through the gene
   next sync. `job_lock` lives in `spending/locks.py` so any app can take it.
 
 M1 ships the runner, the command wiring and an empty stage list. Each later milestone
-adds stages.
+adds stages. After M4 the sync order is ingest, normalise, balances, valuations, fx,
+transfers, flow_kind, categorise, refunds, subscriptions, trips, alerts.
+
+- **Column owners.** Each derived column has one writing stage: `flow_kind` (flow-kind
+  stage, which also applies rules' flow kinds), `category` (categorise, except
+  `category_source=refund`, which the refunds stage writes), `trip` (trips). A value whose
+  source is `manual`, or a row that's `flow_kind_locked` or `trip_locked`, is never
+  overwritten by a stage. Review services (`ledger/services/review.py`) are how Eddie's
+  choices are written.
+- **External model calls** (the categoriser) are the one cross-account stage that doesn't stop
+  the run on failure: a provider outage isn't a bug. The rows wait for the next run.
 
 ## 6. Connectors
 
@@ -279,8 +291,12 @@ fixtures or logs.
 - Every response that shows money shows both `amount_reporting` and `reporting_currency`
   and the original `amount` + `currency`, in minor units. Clients format it, the API never sends float money.
 - The OpenAPI schema comes from drf-spectacular and is the contract for the Swift client.
-- Auth is Apple-verified JWT (milestone 5). Until then `/api/v1` doesn't exist on any
-  deployed environment.
+- Auth is Apple-verified sign-in exchanged for our own short-lived JWT (milestone 4,
+  `identity` app). `/api/v1` is mounted only for `SERVICE_ROLE=api` (and `local`/`ci`),
+  never on `admin` or `job`. Every route needs a valid access token except
+  `POST /api/v1/auth/apple` and `POST /api/v1/auth/refresh`.
+- Money in responses goes through one serializer field in `spending/api.py`, so no view
+  formats money itself.
 - `/callbacks/*` are the only unauthenticated routes. Each validates `state` and nonce.
 
 ## 9. Admin
@@ -327,8 +343,8 @@ gets a 403, even if IAP let it through. There is no password login.
 - Don't reinvent what a maintained package already does (section 4a). Use the standard
   library where it's enough. A new runtime dependency needs a Ruling in the PR summary
   (why, alternatives, maintenance status) and goes in `uv.lock`. Google client libraries
-  are imported only by adapters (`connections/secrets.py`, `spending/iap.py` and similar),
-  never by `domain/`.
+  are imported only by adapters (`connections/secrets.py`, `spending/iap.py`,
+  `ledger/categoriser.py` and similar), never by `domain/`.
 - HTTP clients are `httpx` with explicit timeouts. No `requests`. Glue in `spending/` may use stdlib `urllib` for a single fixed URL
   (see `decisions.md`).
 
