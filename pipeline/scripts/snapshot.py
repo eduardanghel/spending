@@ -30,7 +30,7 @@ from typing import Any
 
 TITLE = re.compile(r"^Agent (\S+) #(\d+)$")
 CI_EVENTS = ("push", "workflow_dispatch")
-CONTEXTS = ("agent-review", "agent-arbiter")
+CONTEXTS = ("agent-review", "agent-arbiter", "rebase-clean")
 # Every status an agent.yml run has before it completes, in lifecycle order, so a run that
 # moves on between two calls is caught by the later one. And the page size per status.
 LIVE_STATUSES = ("requested", "pending", "waiting", "queued", "in_progress")

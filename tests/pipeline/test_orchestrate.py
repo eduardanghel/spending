@@ -175,6 +175,21 @@ with open(os.environ["FAKE_LOG"], "a") as f:
     f.write("git " + " ".join(args) + "\n")
 with open(os.environ["FAKE_STATE"]) as f:
     git = json.load(f).get("git", {})
+config = []
+while args and args[0] == "-c":
+    config.append(args[1])
+    args = args[2:]
+
+def show(path):
+    # As git prints a path: quoted, with octal escapes, unless core.quotePath=false or -z.
+    if "-z" in args or "core.quotePath=false" in config:
+        return path
+    raw = path.encode()
+    plain = [32 <= b < 127 and b not in b'"\\' for b in raw]
+    if all(plain):
+        return path
+    return '"' + "".join(chr(b) if ok else f"\\{b:03o}" for b, ok in zip(raw, plain)) + '"'
+
 if args[0] == "fetch":
     sys.exit(0)
 if args[0] == "cat-file":
@@ -189,7 +204,8 @@ if args[0] == "diff":
         files = git.get("pr_files", {}).get(revs[0].split("...")[1], ["ledger/rules.py"])
     else:  # a merge commit's first parent against it
         files = git.get("merge_files", {}).get(revs[1], ["ledger/views.py"])
-    print("\n".join(files))
+    sep = "\0" if "-z" in args else "\n"
+    sys.stdout.write("".join(show(f) + sep for f in files))
     sys.exit(0)
 sys.exit(f"fake git: unexpected call {' '.join(args)}")
 """
@@ -1004,7 +1020,7 @@ def _undeployed(state: dict[str, Any], *prs: int) -> None:
 
 
 def _rebase(pr: int) -> str:
-    return f"gh workflow run rebase.yml -R o/r --ref staging -f pr={pr}"
+    return f"gh workflow run rebase.yml -R o/r --ref staging -f pr={pr} -f head=sha{pr}"
 
 
 DEPLOY = "gh workflow run deploy-staging.yml -R o/r --ref staging"
@@ -1085,6 +1101,26 @@ def test_undeployed_migration_holds_the_queue(tmp_path: Path) -> None:
     assert "a merged migration waits to deploy on its own" in result.stdout
 
 
+def test_migration_with_an_odd_name_is_still_a_migration(tmp_path: Path) -> None:
+    # git quotes a non-ASCII path, which would hide where it starts.
+    name = "migrations/0002_caf\u00e9.py"
+    state = _approved((40, 4))
+    _undeployed(state, 20)
+    state["git"]["merge_files"] = {"m20": [name]}
+    result, _ = _run(tmp_path / "queued", state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
+    assert "a merged migration waits to deploy on its own" in result.stdout
+
+    state = _approved((40, 4))
+    _undeployed(state, 20)
+    state["git"]["pr_files"] = {"sha40": ["ledger/models.py", name]}
+    result, _ = _run(tmp_path / "pr", state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
+    assert "PR #40 adds a migration" in result.stdout
+
+
 def test_cancelled_deploy_does_not_hide_a_broken_staging(tmp_path: Path) -> None:
     state = _approved((40, 4), issues=[_issue(6, "ready", "bug", "deploy-failure")])
     _broken(state)
@@ -1129,6 +1165,59 @@ def test_behind_pr_gets_rebase_not_merge(tmp_path: Path) -> None:
     assert _merged(result) == []
     assert _rebase(40) in _acts(result)
     assert _rebase(41) not in _acts(result)
+
+
+def test_no_rebase_dispatch_while_one_is_in_flight(tmp_path: Path) -> None:
+    # A rebase that's queued or running for the PR will hand back when it ends. Asking
+    # again would only queue a second one behind it. Another PR's run doesn't count.
+    state = _approved((40, 4))
+    state["runs"]["rebase.yml"] = [
+        {"status": "completed", "displayTitle": "Rebase #40"},
+        {"status": "in_progress", "displayTitle": "Rebase #41"},
+    ]
+    result, _ = _run(tmp_path / "a", state, FAKE_BEHIND="sha40")
+    assert result.returncode == 0, result.stderr
+    assert _rebase(40) in _acts(result)
+
+    for status in ("queued", "in_progress", "waiting"):
+        state["runs"]["rebase.yml"] = [{"status": status, "displayTitle": "Rebase #40"}]
+        result, _ = _run(tmp_path / status, state, FAKE_BEHIND="sha40")
+        assert result.returncode == 0, result.stderr
+        assert _merged(result) == []
+        assert _rebase(40) not in _acts(result)
+        assert "its rebase is already running" in result.stdout
+
+
+def test_failed_clean_rebase_dispatches_agent_rebase(tmp_path: Path) -> None:
+    # The trusted job couldn't rebase this head (a conflict, workflow files or an error),
+    # so the agent's rebase run takes it, under the same rebase-N cap.
+    for clean in ("failure", "error"):
+        state = _approved((40, 4))
+        state["statuses"]["sha40"].insert(0, {"context": "rebase-clean", "state": clean})
+        result, _ = _run(tmp_path / clean, state, FAKE_BEHIND="sha40")
+        assert result.returncode == 0, result.stderr
+        acts = _acts(result)
+        assert _merged(result) == []
+        assert _rebase(40) not in acts
+        assert _started(result) == ["rebase #40"]
+        assert "gh pr edit 40 -R o/r --add-label rebase-1" in acts
+
+    # After two agent rebases in a row, Eddie.
+    state = _approved((40, 4))
+    state["prs"][0]["labels"] += _labels("rebase-1", "rebase-2")
+    state["statuses"]["sha40"].insert(0, {"context": "rebase-clean", "state": "failure"})
+    result, _ = _run(tmp_path / "capped", state, FAKE_BEHIND="sha40")
+    assert result.returncode == 10, result.stderr  # asking Eddie changed the state
+    assert _started(result) == []
+    assert "gh pr edit 40 -R o/r --add-label needs-human" in _acts(result)
+
+    # A clean rebase that went fine leaves no failure, so the trusted job is asked again.
+    state = _approved((40, 4))
+    state["statuses"]["sha40"].insert(0, {"context": "rebase-clean", "state": "success"})
+    result, _ = _run(tmp_path / "ok", state, FAKE_BEHIND="sha40")
+    assert result.returncode == 0, result.stderr
+    assert _rebase(40) in _acts(result)
+    assert _started(result) == []
 
 
 def test_unread_feedback_stops_the_merge(tmp_path: Path) -> None:

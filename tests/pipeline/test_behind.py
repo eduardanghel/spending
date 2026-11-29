@@ -131,3 +131,25 @@ def test_unknown_head_fails(tmp_path: Path) -> None:
     out = subprocess.run([str(BEHIND), "0" * 40], cwd=orch, env=ENV, capture_output=True, text=True)
     assert out.returncode != 0
     assert out.stdout.strip() == ""
+
+
+def test_quoted_workflow_paths_are_still_workflow_only(tmp_path: Path) -> None:
+    # git quotes unusual paths ("\303\251", "a\"b"), which would hide the directory prefix.
+    work, orch, head = _repos(tmp_path)
+    _commit(work, ".github/workflows/café.yml", "on: push\n")
+    _commit(work, '.github/workflows/a"b.yml', "on: push\n")
+    _git(work, "push", "-q", "origin", "staging")
+    assert _behind(orch, head) == "current"
+
+
+def test_branch_gitattributes_are_ignored(tmp_path: Path) -> None:
+    # Attributes in the checked-out tree don't change which files staging changed.
+    work, orch, head = _repos(tmp_path)
+    (orch / ".gitattributes").write_text("* -diff merge=union filter=x\n")
+    _commit(work, "ledger/models.py", "v2\n")
+    _git(work, "push", "-q", "origin", "staging")
+    assert _behind(orch, head) == "behind"
+    attrs = Path(_git(orch, "rev-parse", "--git-common-dir"))
+    if not attrs.is_absolute():
+        attrs = orch / attrs
+    assert "!filter" in (attrs / "info" / "attributes").read_text()

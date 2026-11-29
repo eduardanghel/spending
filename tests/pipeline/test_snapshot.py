@@ -95,6 +95,7 @@ def _responses() -> dict[str, Any]:
     contexts = [
         {"context": "agent-review", "state": "SUCCESS"},
         {"context": "agent-arbiter", "state": "FAILURE"},
+        {"context": "rebase-clean", "state": "ERROR"},
         {"context": "other", "state": "PENDING"},
     ]
     return {
@@ -270,7 +271,11 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
         "labels": [{"name": "agent-pr"}, {"name": "fix-1"}],
         "mergeable": "MERGEABLE",
         "mergeStateStatus": "CLEAN",
-        "statuses": {"agent-review": "success", "agent-arbiter": "failure"},
+        "statuses": {
+            "agent-review": "success",
+            "agent-arbiter": "failure",
+            "rebase-clean": "error",
+        },
         # The newest push or dispatch run for the head, as `gh run list --commit` gave it.
         "ci": {
             "status": "in_progress",
@@ -283,7 +288,7 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
         "updatedAt": "2026-11-29T09:21:00Z",
     }
     # No statuses on the head, and no CI run in the listing for it.
-    assert pr20["statuses"] == {"agent-review": None, "agent-arbiter": None}
+    assert pr20["statuses"] == {"agent-review": None, "agent-arbiter": None, "rebase-clean": None}
     assert pr20["ci"] is None
     assert snap["merged_prs"] == [{"number": 9, "headRefName": "claude/issue-3"}]
 

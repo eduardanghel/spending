@@ -18,7 +18,8 @@
 #      MAX_UNDEPLOYED merged PRs waiting for a deploy (none at all for a migration), and on
 #      top of the current staging. Only the deploy fix merges while staging is broken, and
 #      nothing does while it waits for verification. An approved PR that's behind staging is
-#      sent to be rebased, and nothing else merges that pass.
+#      sent to rebase.yml, a trusted job that rebases it when that's clean, and nothing else
+#      merges that pass. If the clean rebase couldn't, the agent's rebase run does it.
 #   3. Merged plan PR not yet applied                           -> create/rewrite issues
 #      (and Eddie's merged correction: its corrections file, if it has one)
 #   4. Last staging deploy failed                               -> file a bug
@@ -522,11 +523,42 @@ merge_pr() {  # $1 = PR, $2 = the files it changes
 # Whether a list of files, on stdin, changes anything a deploy ships.
 ships() { awk 'NF && !/^docs\// && !/\.md$/ { f = 1 } END { exit !f }'; }
 
-# The rebase workflow brings an approved PR that's behind up to the current staging. Its CI
-# runs again on the new head, and that run wakes us.
-request_rebase() {  # $1 = PR
-  log "PR #$1 is behind staging; asking for a rebase before it merges"
-  act gh workflow run rebase.yml -R "$R" --ref staging -f pr="$1"
+# The agent's rebase run, twice in a row at most, then Eddie. $info is the PR's snapshot.
+dispatch_rebase() {  # $1 = PR
+  local n
+  n=$(count_labels rebase- <<<"$info")
+  if [ "$n" -lt 2 ]; then
+    ensure_label "rebase-$((n + 1))" BFD4F2
+    act gh pr edit "$1" -R "$R" --add-label "rebase-$((n + 1))"
+    dispatch rebase "$1"
+  else
+    ask_pr "$1" "This PR still conflicts with staging after two rebase runs in a row. Their summaries are above. It needs a manual rebase, or closing so the issue can be redone."
+  fi
+}
+
+# rebase.yml's trusted job brings an approved PR that's behind up to the current staging,
+# when the rebase is clean. It hands back to us when it ends. If it couldn't (a conflict,
+# workflow files, or an error), it marks that head rebase-clean: failure or error, and the
+# agent's rebase run takes over under the rebase-N cap. A rebase already queued or running
+# for the PR isn't asked for again: the next pass would only push a second one behind it.
+request_rebase() {  # $1 = PR, $2 = urgent|ordinary; uses $info and $sha
+  local pr="$1" clean busy
+  clean=$(head_status rebase-clean)
+  if [ "$clean" = failure ] || [ "$clean" = error ]; then
+    if ! room "$2"; then log "PR #$pr is behind staging and needs a rebase run; it waits for a free run"; return; fi
+    log "PR #$pr is behind staging, and the clean rebase couldn't bring it up ($clean); dispatching a rebase run"
+    dispatch_rebase "$pr"
+    return
+  fi
+  if ! busy=$(gh run list -R "$R" --workflow rebase.yml --limit 50 --json status,displayTitle \
+                --jq "[.[] | select(.displayTitle == \"Rebase #$pr\" and .status != \"completed\")] | length"); then
+    log "PR #$pr: couldn't tell whether a rebase is already running; not asking for one this pass"; return
+  fi
+  if [ "${busy:-0}" != 0 ]; then log "PR #$pr is behind staging; its rebase is already running"; return; fi
+  # The job rebases this head only: the one CI and the review passed. If the branch moved
+  # since, it does nothing, and the next pass looks at the new head.
+  log "PR #$pr is behind staging; asking for a rebase before it merges"
+  act gh workflow run rebase.yml -R "$R" --ref staging -f pr="$pr" -f head="$sha"
 }
 
 # Merged agent PRs that no successful deploy has taken yet, from staging's first-parent
@@ -539,6 +571,9 @@ MAX_UNDEPLOYED=10
 STAGING=refs/remotes/origin/staging
 undeployed=$MAX_UNDEPLOYED
 queued_migration=false
+# The files a diff changes, one per line. Unquoted and NUL-separated, so a non-ASCII or
+# quoted name keeps its directory in front; pipefail makes a failing diff fail the call.
+changed_files() { git -c core.quotePath=false diff -z --no-renames --name-only "$@" | tr '\0' '\n'; }
 has_migration() { awk '/(^|\/)migrations\// { f = 1 } END { exit !f }'; }
 count_undeployed() {
   local last merges others h subj n files
@@ -564,7 +599,7 @@ count_undeployed() {
       if jq -e --argjson n "$n" 'index($n) != null' <<<"$others" >/dev/null; then continue; fi
     else continue
     fi
-    files=$(git diff --no-renames --name-only "$h^1" "$h")
+    files=$(changed_files "$h^1" "$h")
     if ships <<<"$files"; then
       undeployed=$((undeployed + 1))
       if has_migration <<<"$files"; then queued_migration=true; fi
@@ -603,7 +638,7 @@ merge_next() {
       deploy_fix=true
     fi
     if [ -n "$gate" ] && [ "$deploy_fix" = false ]; then continue; fi
-    if ! git fetch --quiet origin "+refs/heads/staging:$STAGING" "$sha" || ! files=$(git diff --no-renames --name-only "$STAGING...$sha"); then
+    if ! git fetch --quiet origin "+refs/heads/staging:$STAGING" "$sha" || ! files=$(changed_files "$STAGING...$sha"); then
       log "PR #$pr: couldn't read what it changes; no merge this pass"; return 0
     fi
     # Expand, then contract in a later deploy: a migration goes out in a deploy of its own.
@@ -614,7 +649,10 @@ merge_next() {
       log "PR #$pr: couldn't tell whether it's on top of staging; no merge this pass"; return 0
     fi
     # Merging it now would skip the checks against what staging has become.
-    if [ "$where" = behind ]; then request_rebase "$pr"; return 0; fi
+    if [ "$where" = behind ]; then
+      if [ "$deploy_fix" = true ]; then request_rebase "$pr" urgent; else request_rebase "$pr" ordinary; fi
+      return 0
+    fi
     merge_pr "$pr" "$files"
   done
 }
@@ -872,15 +910,8 @@ start_pr() {  # $1 = PR, $2 = urgent|ordinary
   esac
   case "${pr_step[$pr]}" in
     rebase)
-      n=$(count_labels rebase- <<<"$info")
-      if [ "$n" -lt 2 ]; then
-        log "PR #$pr conflicts with staging; dispatching a rebase"
-        ensure_label "rebase-$((n + 1))" BFD4F2
-        act gh pr edit "$pr" -R "$R" --add-label "rebase-$((n + 1))"
-        dispatch rebase "$pr"
-      else
-        ask_pr "$pr" "This PR still conflicts with staging after two rebase runs in a row. Their summaries are above. It needs a manual rebase, or closing so the issue can be redone."
-      fi ;;
+      log "PR #$pr conflicts with staging; dispatching a rebase"
+      dispatch_rebase "$pr" ;;
     eddie-new)
       # Eddie commented on the PR: do what he asked now, whatever CI or the review say. This
       # isn't a numbered fix round, so it doesn't count towards the cap. The label is removed
