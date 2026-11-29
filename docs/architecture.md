@@ -57,7 +57,7 @@ Each app uses the same layout. Create a file only when something goes in it.
 | File / package | Holds | May import |
 | --- | --- | --- |
 | `models.py` | Schema and database-level invariants (constraints, `clean()` for single-row rules). No business workflows. | Django, `spending.money`, `spending.constraints`, its own app's `domain/` (for enums and constants the schema shares) |
-| `domain/` | **Pure** domain logic: plain functions and frozen dataclasses. Transfer matching, FX conversion, rule evaluation, trip detection and so on live here. | stdlib, `spending.money`, other `domain/` packages lower in the dependency order. **Never** Django, the ORM, settings or network clients. |
+| `domain/` | **Pure** domain logic: plain functions and frozen dataclasses. Transfer matching, FX conversion, rule evaluation, trip detection and so on live here. | stdlib, `spending.money`, other `domain/` packages lower in the dependency order, and pure reference-data packages (section 4a). **Never** Django, the ORM, settings or network clients. |
 | `services.py` (or `services/`) | Use cases. Load rows, call `domain/`, write rows, inside `transaction.atomic()`. The only place that writes models outside migrations, the admin, and the IAP middleware's get-or-create of an admin `User` (section 9). | models, `domain/`, adapters |
 | `selectors.py` | Read queries returned as dataclasses or querysets for the API and admin. Totals are computed here or in `domain/`, never in serializers or views. | models, `domain/` |
 | `api/` | DRF views, serializers and URL patterns for `/api/v1`. Thin: validate input, call a service or selector, serialise the result. | services, selectors |
@@ -65,7 +65,7 @@ Each app uses the same layout. Create a file only when something goes in it.
 | `management/commands/` | Thin wrappers that parse arguments and call a service. | services |
 | `connectors/` (`connections` only) | One module per connector: an aggregator, a provider's API or a file format. Each maps that API or format to raw payloads, for any number of institutions. | `connections.domain`, `connections.models`, HTTP clients, `connections.secrets` |
 
-Why this split: the numbers in the app (spend totals, transfer matches, GBP conversions)
+Why this split: the numbers in the app (spend totals, transfer matches, currency conversions)
 are decided by pure functions that can be tested exhaustively and adversarially without a
 database. The ORM layer is then just plumbing, tested with a smaller number of DB tests.
 
@@ -75,30 +75,65 @@ Money is always an `int` of minor units plus an ISO 4217 code. Never `float`.
 
 - **In the database:** a `BigIntegerField` of minor units (signed, negative means money
   out) next to a `CharField(max_length=3)` currency with the `currency_check()` constraint
-  from `spending/constraints.py`. GBP columns are named `*_gbp` and hold pence.
-- **`spending/money.py` is pure.** It imports only the standard library, because every
-  `domain/` package imports it and domain code never imports Django (section 3). Helpers
-  that build Django objects, such as `currency_check()`, live in `spending/constraints.py`.
+  from `spending/constraints.py`. A converted amount is `amount_reporting`, in minor units
+  of the row's own `reporting_currency` (section 4a). The two are set together, and
+  `reporting_amount_checks()` enforces it. The columns are still called `amount_gbp`
+  (`db_column`) until a contract migration renames them.
+- **`spending/money.py` is pure.** It imports the standard library and the `iso4217`
+  package and nothing else, because every `domain/` package imports it and domain code
+  never imports Django (section 3). Helpers that build Django objects, such as
+  `currency_check()`, live in `spending/constraints.py`.
 - **In Python:** `spending.money.Money`, a frozen dataclass `Money(minor: int, currency: str)`.
   Its constructor rejects non-`int` amounts (including `bool` and `float`) and codes that
-  aren't three upper-case letters. Adding or comparing two `Money` values with different
+  aren't ISO 4217 currencies with a minor unit. Adding or comparing two `Money` values with different
   currencies raises `CurrencyMismatch`.
-- **Minor-unit exponents** come from `spending.money.minor_exponent(currency)`, backed by a
-  small hard-coded ISO 4217 table: 0 for JPY, KRW, ISK, CLP, VND and the like, 3 for BHD,
-  KWD, JOD, OMR, TND, LYD, IQD, and 2 for everything else. A `Transaction.amount` in JPY is
-  whole yen.
-- **FX rates** are `Decimal`, stored as `DecimalField(20, 10)`. `rate_to_gbp` means "GBP for
-  one *major* unit of the currency".
-- **Conversion** happens in exactly one function: `spending.money.to_gbp(money, rate) -> int`.
-  It computes `minor × rate × 10^(2 − exponent)` in `Decimal` and rounds once, with
-  `ROUND_HALF_EVEN`, to whole pence. Nothing else multiplies money by a rate. Totals add up
-  already-rounded `amount_gbp` values, so a total always equals the sum of its rows.
-- `amount_gbp` NULL means "not converted yet". The FX stage fills it on every row, GBP
-  included (where it equals `amount`). A selector that totals `amount_gbp` also returns how
-  many rows in its window are still unconverted. It never treats NULL as zero, and it never
-  falls back to `amount`.
+- **Minor-unit exponents** come from `spending.money.minor_exponent(currency)`, which reads
+  the ISO 4217 list shipped by the `iso4217` package: 0 for JPY, 3 for KWD, 4 for CLF, 2 for
+  GBP. There is no table of our own, and a code that isn't in the list is refused, never
+  guessed. A `Transaction.amount` in JPY is whole yen.
+- **FX rates** are `Decimal`, stored as `DecimalField(20, 10)`. `FxRate(date, currency,
+  quote_currency, rate)` means "one *major* unit of `currency` buys `rate` of
+  `quote_currency`". The FX stage fetches rates quoted in the reporting currency.
+- **Conversion** happens in exactly one function: `spending.money.convert(money, rate, to)
+  -> Money`. It computes `minor × rate × 10^(exponent(to) − exponent(from))` in a `Decimal`
+  context wide enough to be exact, and rounds once, with `ROUND_HALF_EVEN`, to whole minor
+  units of `to`. Nothing else multiplies money by a rate. Totals add up already-rounded
+  `amount_reporting` values, so a total always equals the sum of its rows.
+- `amount_reporting` NULL means "not converted yet". The FX stage fills it on every row,
+  including rows already in the reporting currency (where it equals `amount`). A row whose
+  `reporting_currency` isn't the current setting counts as not converted, so changing the
+  setting makes the FX stage convert everything again. A selector that totals
+  `amount_reporting` also returns how many rows in its window are still unconverted. It
+  never treats NULL as zero, and it never falls back to `amount`.
 - `float` is banned in `spending/money.py`, every `domain/` package and every money column. A
   unit test scans those modules' AST for `float` and float literals.
+
+## 4a. Reference data and Eddie's context are never hardcoded
+
+Eddie may move country, travel, or open an account in a currency the app has never seen
+(#101). The spec describes his situation today, not limits on the code.
+
+- **Facts about the world come from maintained packages**, never from tables, lists or
+  regexes of our own: currencies and their minor units (`iso4217`), countries and their
+  codes and names (`pycountry`), time zones (`zoneinfo` with `tzdata`). Before writing
+  logic that normalises or recognises real-world data, look for a package that does it, and
+  record the choice as a Ruling. These packages are pure data, so `domain/` may import them.
+- **Eddie's context is configuration.** The reporting currency (`REPORTING_CURRENCY`) and
+  his time zone (`TIME_ZONE`) are settings, fed from the Terraform variables
+  `reporting_currency` and `time_zone`, with today's values (GBP, `Europe/London`) as
+  defaults. Code reads `settings.REPORTING_CURRENCY`; it never writes `"GBP"` or
+  `"Europe/London"`. Where he lives over time (for trips) is data with dates, not a
+  constant. Any new fact like this (a home country, a large-transaction threshold) is a
+  setting or a row, never a literal.
+- **Trust structured provider data.** A provider's own fields (a merchant name, a location,
+  a category) are used as sent, normalised by a package where needed. When a field is
+  missing, the value is left blank and shown as nothing. Code doesn't guess it from lists of
+  cities, merchants, brands or descriptor prefixes.
+- **No code names a merchant, city or brand**, just as none names a provider (section 6).
+  Per-merchant behaviour (a rename, a category) comes from Eddie's rules or the categoriser,
+  which are data.
+- Tests and fixtures may use any synthetic values they like, as long as the code under
+  test doesn't depend on them.
 
 ## 5. The sync pipeline
 
@@ -216,8 +251,8 @@ fixtures or logs.
   includes them.
 - Views are thin (see section 3). The server computes every total. Serializers format
   values that selectors and services have already computed.
-- Every response that shows money shows both `amount_gbp` (pence) and the original
-  `amount` + `currency` in minor units. Clients format it, the API never sends float money.
+- Every response that shows money shows both `amount_reporting` and `reporting_currency`
+  and the original `amount` + `currency`, in minor units. Clients format it, the API never sends float money.
 - The OpenAPI schema comes from drf-spectacular and is the contract for the Swift client.
 - Auth is Apple-verified JWT (milestone 5). Until then `/api/v1` doesn't exist on any
   deployed environment.
@@ -263,8 +298,9 @@ gets a 403, even if IAP let it through. There is no password login.
   `TextChoices`.
 - Dates of transactions (`booked_on`, `value_on`) are `date`, the provider's booking date,
   not converted. Datetimes are timezone-aware and stored in UTC. "Today" and month
-  boundaries are computed in `Europe/London`.
-- Prefer the standard library. A new runtime dependency needs a Ruling in the PR summary
+  boundaries are computed in `settings.TIME_ZONE` (`timezone.localdate()`).
+- Don't reinvent what a maintained package already does (section 4a). Use the standard
+  library where it's enough. A new runtime dependency needs a Ruling in the PR summary
   (why, alternatives, maintenance status) and goes in `uv.lock`. Google client libraries
   are imported only by adapters (`connections/secrets.py`, `spending/iap.py` and similar),
   never by `domain/`.

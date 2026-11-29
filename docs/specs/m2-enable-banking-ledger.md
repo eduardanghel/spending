@@ -8,6 +8,42 @@ The GitHub milestone is still called "M2 Enable Banking + ledger". Eddie moved t
 UK/EU banks to BankSync on #1, so this milestone builds a BankSync connector. The file
 names keep the milestone's slug so the pipeline can find them.
 
+## Correction #101: nothing is hardcoded (binding, overrides anything below)
+
+Eddie, on #101: this design took the spec too literally and was hardcoding merchants,
+cities, currencies and Eddie's own context. He may move, travel or add an account in a
+currency the app hasn't seen. `docs/architecture.md` section 4a is the rule. For M2 it
+means:
+
+- **Merchant** = the provider's `merchantName` when present, else its description, with
+  whitespace collapsed and nothing else changed. No lists of processor prefixes, bank
+  boilerplate, brands or cities, and no title-casing rules. Renames are Eddie's rules
+  (M4). `ledger/domain/merchant.py` shrinks to that, or goes.
+- **Country** = the provider's own structured location field, if the payload has one,
+  normalised to ISO 3166 alpha-2 with `pycountry` (`countries.lookup`, which takes codes
+  and names); an unrecognised value is blank. With no such field the country is **blank**:
+  no descriptor-token parsing and no institution-country fallback, because a guess would
+  put foreign spend at home. BankSync documents no location field today (R§1), so its rows
+  will mostly be blank, and the code must work unchanged if BankSync adds one.
+  `ledger/domain/country.py` keeps no tables of its own.
+- **Currencies** come from the `iso4217` package through `spending.money` (already on
+  `staging`). Any currency a bank sends works; one outside ISO 4217 is rejected as
+  `bad_currency`, never guessed.
+- **Reporting currency** is `settings.REPORTING_CURRENCY` (GBP today). Everything this
+  document calls `amount_gbp`, "GBP", "pence" or `to_gbp` means `amount_reporting` with
+  `reporting_currency`, the reporting currency and its minor units, and
+  `spending.money.convert(money, rate, settings.REPORTING_CURRENCY)`. Those are on
+  `staging` already (#101). Rows already in the reporting currency convert at once. Rates
+  are stored as `FxRate(date, currency, quote_currency=REPORTING_CURRENCY, rate)`, derived
+  from Frankfurter's EUR-based ECB rates the same way, with the reporting currency in
+  place of GBP. A row whose `reporting_currency` isn't the current setting is converted
+  again.
+- **Local dates** ("the London day", "today", "06:30 London") use `settings.TIME_ZONE`
+  (`timezone.localdate()`), and the scheduler uses the Terraform `time_zone` variable.
+- **Tests and the synthetic scenario** may use any synthetic descriptors and currencies,
+  but expected merchants and countries follow the rules above, and at least one case runs
+  with a reporting currency other than GBP.
+
 ## 1. Why this milestone exists
 
 M1 built an empty pipeline on a working staging stack. M2 is where the first correct
@@ -319,27 +355,22 @@ Rejected rows are counted by reason and logged at WARNING with the raw record id
 index only. Any rejection marks the connection `error` with `last_error="normalise:<reason>"`,
 because the totals are now incomplete, but the good rows are still stored.
 
-**Merchant cleaning** (`ledger/domain/merchant.py`, pure). Strips payment-processor
-prefixes (`SQ *`, `SUMUP *`, `ZETTLE_*`, `PAYPAL *`, `CRV*`, `IZ *`), bank boilerplate
-(`CARD PAYMENT TO`, `POS`, `CONTACTLESS`, `DD`, `FPO`/`FPI`, `PAIEMENT CB`, `CB*`,
-`PRLV SEPA`, `PLATA LA`), trailing dates, times, card fragments and store numbers
-(`#1234`, `0123`), and trailing city and country tokens. Collapses whitespace and title-
-cases what's left, keeping known all-caps brands short (`TFL`, `BP`). It never returns
-empty: if cleaning removes everything, it returns the collapsed raw text. A table of at
-least 30 synthetic descriptors pins it.
+**Merchant** (`ledger/domain/merchant.py`, pure). The provider's `merchantName`, else its
+description, with whitespace collapsed. Never empty for non-blank input. No processor,
+boilerplate, brand or city lists (correction #101).
 
-**Country** (`ledger/domain/country.py`, pure). In order: a trailing ISO 3166 alpha-2 or
-alpha-3 token in the descriptor (`... PARIS FR`, `... ROU`) that is a real country code;
-else the account's institution country, or blank when the institution has none yet
-(4.3). A normalise re-run fills it in once Eddie sets the country. That replaces the spec's "from the currency",
-which can't tell France from Romania for EUR and would mark every foreign purchase on a
-GBP card as British. It matters for M4's trip detection, and the risk is in section 9.
+**Country** (`ledger/domain/country.py`, pure). The provider's structured location
+field, when the payload has one, normalised with `pycountry` to ISO 3166 alpha-2; else
+blank (correction #101). BankSync documents none today, so its rows are blank until it
+sends one, and then a normalise re-run fills them in. This replaces both the spec's
+"from the currency" and the earlier descriptor-token rule with institution fallback,
+which guessed. It matters for M4's trip detection, and the risk is in section 9.
 
 **Balances stage** (`ledger/services/balances.py`). Each unprocessed balances record
-becomes a `BalanceSnapshot` for the London date of `balanceAsOf`, else of `retrievedAt`,
+becomes a `BalanceSnapshot` for the local date (`settings.TIME_ZONE`) of `balanceAsOf`, else of `retrievedAt`,
 else of `fetched_at`; the newest record for a day wins. `amount` is the reported current
 balance. For `card` and `loan` accounts it's stored as `−abs(amount)`, so owed money is
-negative everywhere, like a transaction. A GBP snapshot gets `amount_gbp = amount`.
+negative everywhere, like a transaction. A snapshot already in the reporting currency gets `amount_reporting = amount`.
 
 ### 4.5 FX
 
@@ -371,9 +402,10 @@ like BankSync's. The FX logic is pure, in `ledger/domain/fx.py`.
 - **Card rate.** BankSync gives no original amount or card FX rate (R§1). A purchase in
   dollars on a GBP card arrives as GBP at the card's own rate, which is the number on the
   statement. So the `card` source stays unused in M2, and the spec says so.
-- `to_gbp` gets the two M1 follow-ups: it multiplies inside a high-precision
-  `localcontext` that traps `Inexact`, so nothing rounds before the final `quantize`, and
-  it refuses GBP at any rate other than 1.
+- The M1 follow-ups for the rounding point: `convert` (which replaced `to_gbp`, #101)
+  already multiplies in a context wide enough to be exact, so nothing rounds before the
+  final `quantize`. M2-4 adds the other one: it refuses a same-currency conversion at
+  any rate other than 1.
 
 A Frankfurter failure logs at ERROR (status only), leaves rows unconverted and returns
 `ok=False`; the next sync retries.
@@ -459,7 +491,27 @@ reasons.
 ### 4.7 Flow kind
 
 Pure, in `ledger/domain/flow.py`: `classify(row, pair, hints) -> (FlowKind, review_reason)`.
-The stage applies it to booked rows in the window, skipping `flow_kind_locked`. In order:
+The stage applies it to booked rows in the window, skipping `flow_kind_locked`. 
+**Correction #101.** Rules 2 to 4 below used keyword lists of bank wording in English,
+French and Romanian. Those lists are withdrawn: they break for any bank or language not
+on them. Instead:
+- **Structured hints only.** A hint comes from the provider's own structured fields (for
+  BankSync, `category`, `type` and `providerCategory`), mapped in that connector's
+  `connections/domain/<connector>.py` using only values its provider documents, and
+  passed to the classifier as a provider-neutral hint (`interest`, `fee`,
+  `repayment`, `transfer`, `refund`). Undocumented values give no hint. The M2-5 build
+  researches BankSync's documented values and records what it found in
+  `docs/research/`.
+- **Investing destinations** still come from Eddie's own institutions' names (data, rule
+  2's second half). That part is unchanged.
+- **No hint, no guess.** An unpaired credit on a card or loan with no hint is
+  `debt_repayment` with `transfer_unmatched`, not `refund`. A repayment from an account
+  we don't see would otherwise hide spend, and M4's refund netting links real refunds by
+  merchant. Everything else falls to rule 5, by sign.
+- The scenario's descriptors stop deciding kinds. Rows that need a hint carry a
+  synthetic structured field instead, and any total that changes says which row and why.
+
+The original rules, for the record (rules 2 to 4 are superseded as above). In order:
 
 1. **Paired.** If the inflow is on a `card` or `loan` account: `debt_repayment` on both
    legs. If the inflow is on `savings`, `broker` or `pension`: `saving_investing` on both.
@@ -563,7 +615,11 @@ rendering it. It's behind IAP and the `ADMIN_EMAILS` allowlist like the rest of 
   that the matcher would have paired differently.
 - FX: a Saturday booking; a booking today before the ECB publishes; a currency the ECB
   doesn't publish; a 10-day gap in rates; negative half-pence ties.
-- Merchant: `COFFEE` is not a fee; a descriptor that cleans to nothing.
+- Merchant: a blank `merchantName` falls back to the description. Country: a location
+  given as a code, as an alpha-3 code or as a name all give the same alpha-2; an
+  unrecognised one gives blank; no location gives blank.
+- Reporting currency: the same rows converted with `REPORTING_CURRENCY=EUR` give exact EUR
+  amounts, and rows already in EUR convert without a rate.
 - Logging: a constraint error on a row whose merchant is a canary string must not put the
   canary in any log line.
 
@@ -631,17 +687,33 @@ is the milestone view.
   stayed under the staging rate (no `rate_limited`).
 
 **M2-3 normalise and balances**
-- [ ] CI: the parser cases in section 6, the 30-descriptor merchant table, the country
-  rules, upsert idempotence, pending replacement and sweep in both orders.
+- [ ] CI: the parser cases in section 6, the merchant and country rules of correction
+  #101 (no lists of cities, merchants or prefixes in the code), upsert idempotence, pending replacement and sweep in both orders.
 - [ ] AT: after a sync, the live account has transactions and no `rejected_*` counts in
   the newest JobRun; no pending row shares a posted row's id.
 - [ ] AT: the synthetic scenario's normalised rows (amounts, signs, pending handling,
   merchants) match the expected file exactly.
-- [ ] AT: each active live account has a `BalanceSnapshot` for today or yesterday.
+- [ ] AT: each active live account has a `BalanceSnapshot` for today or yesterday, by the
+  local date in `settings.TIME_ZONE`.
+
+**Correction #101 for #17's issue text.** #17 already had a branch and PR (#102) when
+#101 landed, so its issue body couldn't be rewritten from a corrections file. Where #17's
+criteria disagree with this list, this list binds its build, review and verification:
+- Merchant is the provider's `merchantName`, else its description, with whitespace
+  collapsed and nothing else. "At least 30 synthetic descriptors clean as pinned" is
+  withdrawn, and a CI check shows the code holds no list of merchants, cities, brands or
+  descriptor words.
+- Country comes from a structured location field the provider documents, normalised with
+  `pycountry`, else blank. The descriptor-token rule, the institution fallback and the
+  `PIZZA TO GO` case are withdrawn. BankSync rows are blank.
+- "A changed amount clears `amount_gbp`" reads "clears `amount_reporting` and
+  `reporting_currency`". "(London)" reads "by the local date in `settings.TIME_ZONE`".
+- The scenario's expected merchants and countries follow these rules (plan task 3.5).
 
 **M2-4 FX**
 - [ ] CI: EUR-based derivation, weekend and "not yet published" selection, the 7-day
-  cap, unknown currencies, `to_gbp`'s `Inexact` trap and GBP-rate check.
+  cap, unknown currencies, `convert`'s same-currency rate check, and a second reporting
+  currency (EUR) giving exact results.
 - [ ] AT: after `daily`, staging has ECB rates for EUR, RON, USD and CHF for each of the
   last 5 business days before today.
 - [ ] AT: the synthetic scenario's `amount_gbp` values match the expected file exactly.
@@ -678,7 +750,7 @@ ground truth.
 | K1 | BankSync's sign convention differs by upstream, or changes | Direction from `debitAmount`/`creditAmount`, cross-checked against `amount`; any disagreement rejects the row and marks the connection |
 | K2 | A bank returns less than 12 months | Backfill records `history_short`; the reconciliation page shows `history_start`; statement imports (M3) fill gaps |
 | K3 | BankSync serves 6-hour-old cached data | Cache headers kept in raw payloads; the 14-day re-read catches anything late |
-| K4 | No country from BankSync; foreign spend on GBP cards looks British | Descriptor country token first. If that proves weak on real data, M4 can read the provider category or a descriptor city list. Recorded for the M4 planner. |
+| K4 | No country from BankSync, so its rows have a blank country | Blank is honest (correction #101). If BankSync adds a location field, a normalise re-run fills it in. M4's trip detection needs another signal for BankSync cards (for example Eddie tagging a trip in the app), never a city list. Recorded for the M4 planner. |
 | K5 | No original amount for foreign card spend | The statement shows the GBP figure we store, so totals are right. The spec's "original currency on tap" is only partly met for BankSync cards; raw payloads are kept, so if BankSync adds the fields, a normalise re-run fills them in. |
 | K6 | Staging and prod keys share a workspace rate budget | Staging rate set to 8 a minute. If they share a workspace, prod gets 12 at worst, which still syncs in under 4 minutes. |
 | K7 | A newly discovered bank has no country yet, or BankSync renames a bank | It's synced at once and logged with `institutions_created`. Its rows get no fallback country until Eddie sets one in the admin, then a normalise re-run fills it in. A rename keeps the same `institutionId`, so nothing is duplicated. On a database that already holds old rows, a row whose name differs from BankSync's (say "Amex UK" against "American Express") isn't adopted; a new institution is made and the old one sits unused until Eddie deletes it in the admin. |
@@ -696,8 +768,8 @@ Each is `decision - why - cost if wrong`.
 6. **Mutually-unique matching, ambiguous legs to review** - never a confident wrong pair - more review items when several transfers of one amount happen in a week.
 7. **Rows under review still count by their kind** - totals shouldn't move as the inbox is worked - a wrong unpaired transfer counts as spend until reviewed, and the review count is shown next to every total.
 8. **A weekend or same-day row waits for the next ECB publication** - a converted amount never changes later - month-end totals are briefly incomplete, shown as `unconverted`.
-9. **FX rates fetched EUR-based and derived to GBP in `Decimal`** - GBP-based Frankfurter rates are pre-rounded - none; one division per currency per day.
-10. **Country from descriptor token, else institution country** - "from the currency" can't tell FR from RO, or a foreign purchase on a GBP card - weak trip detection in M4 if descriptors rarely carry codes (K4).
+9. **FX rates fetched EUR-based and derived to the reporting currency (GBP today) in `Decimal`** - GBP-based Frankfurter rates are pre-rounded - none; one division per currency per day.
+10. **Superseded by correction #101: country from the provider's location field, else blank.** Was: country from descriptor token, else institution country - "from the currency" can't tell FR from RO, or a foreign purchase on a GBP card - weak trip detection in M4 if descriptors rarely carry codes (K4).
 11. **Card and loan balances stored as `−abs(reported)`** - owed money is negative everywhere - a card in credit shows as owed; the balance drift on the reconciliation page would show it.
 12. **Unknown BankSync account types are created inactive** - a card summed as a current account breaks transfers silently - Eddie has to tick one box in the admin.
 13. **Reconciliation is an admin page, not a printing command** - keeps account totals out of Cloud Logging and needs no `gcloud` - one admin view to maintain.
@@ -705,6 +777,7 @@ Each is `decision - why - cost if wrong`.
 15. **Staging rate 8 a minute, prod 18** - leaves headroom in a shared or Standard workspace - a slower staging sync.
 16. **The empty `enable-banking-key` secret container stays** - deleting a secret is irreversible (CLAUDE.md category 5), and it costs nothing - none; Eddie can approve its removal on the plan PR.
 17. **Providers are data (#91)** - Eddie's providers change over time, so discovery creates institutions from BankSync's own data instead of an alias table, the data migration selects by type, investing hints come from institutions Eddie marks `is_investing` in the admin plus his own institutions whose active accounts are all broker or pension, and the scenario brings its own institutions - a new bank's transactions have no fallback country until Eddie sets it. In M2 no broker is synced, so the spec's "never as spend" for investing holds only for destinations Eddie has marked: he marks his brokers and funds (Trading 212, Schwab and the fund today) when he links the staging and prod banks (M2-H1, M2-H2). That needs no deploy. An unmarked destination counts as spend until it's marked or an M4 rule says otherwise, and an unmarked institution with no active accounts never counts, so the rule errs towards too much spend, never hidden spend.
+18. **Nothing about the world or Eddie is hardcoded (#101)** - Eddie may move, travel or add a new currency, and hand-written lists are never complete - BankSync rows get a blank country and merchants keep the bank's wording until M4's rules rename them; the totals don't change.
 
 ## 11. Deferred follow-ups
 

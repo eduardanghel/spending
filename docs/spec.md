@@ -4,11 +4,11 @@ Nov 27, 2026 · @Eddie
 
 ## Goals and scope
 
-One GBP view of what Eddie spends, saves, owes and owns across all his providers (19 today, in five countries), synced automatically every 6 hours and read on iPhone.
+One view, in his reporting currency (GBP today), of what Eddie spends, saves, owes and owns across all his providers (19 today, in five countries), synced automatically every 6 hours and read on iPhone.
 
 **In scope (v1 = everything below)**
 
-- Spending by category, merchant, country and trip, in GBP with originals on tap
+- Spending by category, merchant, country and trip, in the reporting currency with originals on tap
 - Monthly budgets (calendar month) with push alerts
 - Net worth over time: cash, cards, brokers, funds and pensions (today: Trading 212, Robinhood, Schwab, a US Treasury fund and Smart Pension)
 - Debt payoff: card and loan balances, 0% promo end dates, payoff progress
@@ -29,7 +29,8 @@ All 20 decisions from the 27 Nov 2026 interview; each is a default to revisit, n
 | Area | Decision |
 | --- | --- |
 | Jobs | Spending, budgets, net worth, debt payoff |
-| Reporting currency | GBP; original currency and amount on each transaction |
+| Reporting currency | GBP today, but a setting: any ISO 4217 currency. Original currency and amount on each transaction |
+| Where Eddie lives | The UK and London time today, but settings and data, not code: he may move, travel or open accounts in new currencies |
 | History | 12 months; statement imports fill API gaps |
 | Scope | Personal accounts only |
 | Categorisation | Merchant rules, then LLM; low-confidence items go to a review inbox |
@@ -85,22 +86,28 @@ Sources: [BankSync API reference](https://banksync.io/docs/api/reference) · [Ba
 
 ## Domain logic
 
+This spec describes Eddie's situation today, not limits on the code (#101). Nothing about
+the world (currencies, countries, cities, time zones, merchants) or about Eddie (where he
+lives, his reporting currency, his providers) is written into the code. Facts about the
+world come from maintained packages. Eddie's context is configuration or data. A value a
+provider doesn't send is left blank, not guessed.
+
 Transfer matching decides whether the totals are right: every pound that moves between Eddie's own accounts must cancel out, or every card repayment counts twice.
 
 Each sync runs the same pipeline, in order, and each stage can be re-run on its own:
 
 1. **Ingest:** fetch from the provider and store the raw payload, untouched. This is the only stage that calls a bank API.
-2. **Normalise:** from the stored payload, upsert by `(account, provider_txn_id)`, or by a hash of date, amount and description when no ID exists, and replace pending transactions once they post. Signed amount in minor units, ISO currency, booking and value dates, cleaned merchant name, country (from the merchant data, else the institution's country).
-3. **FX:** store `amount_gbp` using the ECB reference rate for the booking date, or the last ECB day before it (Frankfurter API, cached daily). If the bank reports a card FX rate, use it instead and keep the source. BankSync reports none: a foreign purchase on a GBP card arrives in GBP at the card's rate.
+2. **Normalise:** from the stored payload, upsert by `(account, provider_txn_id)`, or by a hash of date, amount and description when no ID exists, and replace pending transactions once they post. Signed amount in minor units, ISO currency, booking and value dates, merchant name (the provider's merchant field, else its description, as sent), country (the provider's own location field, normalised to ISO 3166 by a package, else blank). No lists of cities, merchants or descriptor prefixes.
+3. **FX:** store the amount in the reporting currency, using the ECB reference rate for the booking date, or the last ECB day before it (Frankfurter API, cached daily). If the bank reports a card FX rate, use it instead and keep the source. BankSync reports none: a foreign purchase on a card arrives in the card's currency at the card's rate.
 4. **Transfer matching:** pair an outflow with an inflow on another own account where the amounts match within 2% after FX, within 5 days. Card repayments pair the current-account debit with the card credit. Matched pairs get `kind=transfer` and are excluded from spend. Unmatched candidates go to the review inbox.
 5. **Classify flow kind:** `spend`, `income`, `transfer`, `saving_investing` (into one of Eddie's own savings, broker, fund or pension accounts, known from his accounts and rules, not from a list of provider names), `refund`, `fee`, `interest`, `debt_repayment`.
 6. **Categorise:** apply merchant rules first, highest priority wins. Anything left goes to Claude on Vertex AI with merchant, amount, currency, country and MCC (no account identifiers). Results with confidence ≥ 0.8 are applied; lower ones go to the review inbox. Each confirmation creates or strengthens a rule.
 7. **Refund netting:** link a credit to its original purchase (same merchant, amount ≤ original, within 120 days). The category nets to the post-refund amount.
 8. **Subscriptions:** a recurring series is the same merchant, an interval within ±3 days of 7, 30, 91 or 365, and the amount within 10%. Flag new series and price rises over 5%.
-9. **Trips:** spend outside the UK on ≥ 2 consecutive days opens a trip, and it closes after 2 UK-only days. Auto-name it from country and month (e.g. Japan, Sep 2026); editable in the app.
-10. **Budgets and alerts:** recompute month-to-date per category. Fire 80% and 100% pushes once per category per month, and a push for any transaction over the threshold (default £250).
+9. **Trips:** spend outside Eddie's home country on ≥ 2 consecutive days opens a trip, and it closes after 2 home-only days. The home country is data with dates (the UK today), so a move changes it from then on and old trips stay right. Auto-name it from country and month (e.g. Japan, Sep 2026); editable in the app.
+10. **Budgets and alerts:** recompute month-to-date per category. Fire 80% and 100% pushes once per category per month, and a push for any transaction over the threshold (a setting in the reporting currency, 250 GBP today).
 
-**Net worth** = cash balances + investment values + the pension entry − card balances − loans, snapshotted daily in GBP.
+**Net worth** = cash balances + investment values + the pension entry − card balances − loans, snapshotted daily in the reporting currency.
 
 **Debt view:** each card and loan has its balance, APR, a promo APR end date (entered in admin) and a minimum payment. It shows the payoff date at the current repayment rate and a warning 60 days before a 0% promo ends.
 
@@ -121,17 +128,17 @@ There are 19 Django models in five apps (`connections`, `ledger`, `insights`, `n
 | Institution | name, country, connector\_type | One per provider. Data, not code: created by aggregator discovery or in the admin, never seeded |
 | Connection | institution, status, consent\_expires\_at, secret\_ref, last\_synced\_at, last\_error | One bank link; secret\_ref points to Secret Manager |
 | Account | connection, external\_id, name, type (current/savings/card/loan/broker/pension), currency, is\_active | Normalised account |
-| BalanceSnapshot | account, as\_of, amount, currency, amount\_gbp | Daily balances; net-worth history |
+| BalanceSnapshot | account, as\_of, amount, currency, amount\_reporting, reporting\_currency | Daily balances; net-worth history |
 | RawRecord | connection, kind, payload (JSONB), fetched\_at, hash | Untouched source data; lets every stage re-run |
-| Transaction | account, external\_id, dedupe\_hash, booked\_on, amount, currency, amount\_gbp, fx\_rate, fx\_source, merchant, description, country, mcc, status, flow\_kind, category, trip, needs\_review | Core table |
+| Transaction | account, external\_id, dedupe\_hash, booked\_on, amount, currency, amount\_reporting, reporting\_currency, fx\_rate, fx\_source, merchant, description, country, mcc, status, flow\_kind, category, trip, needs\_review | Core table |
 | TransferPair | out\_txn, in\_txn, confidence, method (auto/manual) | Links both legs of a transfer or card repayment |
 | RefundLink | refund\_txn, original\_txn | Refund netting |
 | Category | name, parent, is\_spend | Two-level tree |
 | Rule | match (merchant regex, account, amount range), set (category, flow\_kind), priority, source (manual/learned) | Deterministic categorisation |
-| Budget | category, month, limit\_gbp | Calendar-month budgets |
+| Budget | category, month, limit, currency | Calendar-month budgets |
 | Subscription | merchant, interval\_days, typical\_amount, last\_seen, status | Detected recurring series |
 | Trip | name, start, end, countries | Auto-created, editable |
-| FxRate | date, currency, rate\_to\_gbp | Daily ECB rates |
+| FxRate | date, currency, quote\_currency, rate | Daily ECB rates, quoted in the reporting currency |
 | ManualValuation | account, as\_of, amount | Manually entered balances (Smart Pension today) |
 | DebtTerms | account, apr, promo\_apr, promo\_ends\_on, min\_payment | Debt payoff view |
 | Device / Notification | apns\_token; type, payload, sent\_at, dedupe\_key | Push delivery, at most once per key |
@@ -147,7 +154,7 @@ The REST API (DRF, `/api/v1`) is shaped for screens: the server computes every t
 | --- | --- |
 | POST /auth/apple | Verify Sign in with Apple token, check allowlisted user ID, issue 15-min access + 30-day refresh JWT |
 | GET /summary?month=YYYY-MM | Spend, income, saved/invested, budget progress, top categories, vs last month |
-| GET /transactions?cursor&category&account&trip&q | Paged list, GBP + original amount |
+| GET /transactions?cursor&category&account&trip&q | Paged list, reporting currency + original amount |
 | PATCH /transactions/{id} | Recategorise, set trip, mark transfer/not transfer; optional "apply to similar" creates a rule |
 | GET /review | Inbox: low-confidence categories, unmatched transfers, new subscriptions |
 | POST /review/{id}/resolve | Confirm or correct |
@@ -210,7 +217,7 @@ The system is read-only at every provider, nothing is reachable without Eddie's 
 
 ## Delivery plan, costs and risks
 
-v1 includes everything, so it ships in six milestones. Each one ends with something usable, so the first correct GBP spend figure arrives at milestone 2, not at the end.
+v1 includes everything, so it ships in six milestones. Each one ends with something usable, so the first correct spend figure arrives at milestone 2, not at the end.
 
 1. **Foundations:** repo, Django apps, models, Terraform for GCP, CI/CD, IAP-protected admin.
 2. **BankSync + core ledger:** 10 UK/EU providers, ingest, normalise, FX, transfer matching, 12-month backfill. *Exit: the month's spend total reconciles with statements to within £5.*
@@ -275,3 +282,4 @@ category need Eddie's sign-off first.
 | 2026-11-28 | Providers are data, not code. The Data sources table is Eddie's providers today, not a list the app depends on. `Institution` rows are created by aggregator discovery or in the admin and are never seeded. Code is written per connector, never per provider. Scope lines that named providers (net worth, pension, flow kinds, valuations) now name the kind of account, with today's providers as examples. | Eddie, on #91: the providers can change at any time, and the app shouldn't rely on hardcoded provider values. No scope is dropped: the same accounts are covered, just not by name. | Issue #91; `docs/architecture.md` section 6; `docs/decisions.md` (#91) |
 | 2026-11-28 | M2 design §4.3: a transactions read is compared only with the newest same-day read of the same window (`from`/`to`), and `RawRecord.hash` includes the account id. An empty backfill window stops the backfill only once a row has been seen for that account. | Comparing across windows re-stored an unchanged recent window on every backfill day. Two accounts with identical payloads read at the same instant collided on the hash. A quiet savings account would have stopped backfilling at its first empty window and silently lost older history. | #16 task review of plan task 1.4 |
 | 2026-11-28 | The BankSync key no longer has to be limited to `banks:read` and `institutions:read`. It must hold `banks:read`, and may hold BankSync's other documented scopes, including the write ones. The connector itself stays GET-only on five paths. | Eddie, on #20: those scopes manage the connection to BankSync and aren't carried on to the bank connections. BankSync's scope list has nothing that moves money: `banks:write` links and unlinks banks, and the rest manage feeds, tables, dashboards and the workspace. | Issue #20; <https://banksync.io/docs/api/api-keys> |
+| 2026-11-29 | Nothing about the world or about Eddie is hardcoded. The reporting currency (GBP today) and time zone are settings. Converted amounts are `amount_reporting` with their `reporting_currency`, and FX rates name their quote currency. Merchant and country come from the provider's own fields, normalised by a package, else blank: the descriptor parsing and the institution-country fallback go. Trips use a dated home country instead of "the UK". The large-transaction threshold is a setting. Data model, pipeline stages 2, 3, 9 and 10, and net worth are updated. | Eddie, on #101: he may move country, travel or add an account in a new currency, and the spec set out his situation, not limits. Hardcoded lists (cities, merchants, currency exponents) are never complete, and maintained packages already do this. A guessed country is worse than none, because it would put foreign spend at home. No scope is dropped. | Issue #101; `docs/architecture.md` section 4a; `docs/decisions.md` (#101) |
