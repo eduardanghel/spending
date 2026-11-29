@@ -2193,6 +2193,48 @@ def test_parked_follow_up_issues_dont_hold_up_triage(tmp_path: Path) -> None:
     assert "parked follow-up issues (#50, #51, #52) don't hold up triage" in result.stdout
 
 
+def test_follow_ups_waiting_on_open_dependencies_dont_hold_up_triage(tmp_path: Path) -> None:
+    # #50 waits on #60, which waits on #61: neither can start until #61 is done.
+    issues = [
+        _tracker(),
+        {**_follow_up(50, "ready"), "body": "Depends on: #60\n"},
+        {**_issue(60, "ready", "kind:chunk"), "body": "Depends on #61\n"},
+        _issue(61, "kind:chunk"),
+    ]
+    result, _ = _run(tmp_path, _state(issues))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE in _acts(result)
+    assert not any("mode=build -f number=50" in a for a in _acts(result))
+    assert "follow-up issues waiting on open dependencies (#50) don't hold up triage" in (
+        result.stdout
+    )
+
+
+def test_a_follow_up_whose_dependencies_are_closed_still_holds_up_triage(tmp_path: Path) -> None:
+    # #60 isn't in the snapshot, so it has closed and #50 can start.
+    issue = {**_follow_up(50, "ready"), "body": "Depends on: #60\n"}
+    state = _state([_tracker(), issue])
+    _in_flight(state, ("build", 50))  # so the pass doesn't start it and change the picture
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+    assert "follow-up issues are still waiting to be built" in result.stdout
+
+
+def test_a_follow_up_being_built_holds_up_triage_even_with_open_dependencies(
+    tmp_path: Path,
+) -> None:
+    issues = [
+        _tracker(),
+        {**_follow_up(50, "in-progress"), "body": "Depends on: #60\n"},
+        _issue(60, "kind:chunk"),
+    ]
+    result, _ = _run(tmp_path, _state(issues))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+    assert "follow-up issues are still waiting to be built" in result.stdout
+
+
 def test_no_triage_while_a_plan_run_alone_is_in_flight(tmp_path: Path) -> None:
     state = _state([_tracker()])
     _in_flight(state, ("plan", 30))
