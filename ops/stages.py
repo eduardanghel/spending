@@ -8,6 +8,7 @@ from ledger.stages import (
     IngestStage,
     NormaliseStage,
     PlaceholderStage,
+    TransfersStage,
 )
 
 SYNC_STAGES: list[Stage] = [
@@ -15,7 +16,7 @@ SYNC_STAGES: list[Stage] = [
     NormaliseStage(),
     BalancesStage(),
     FxStage(),
-    PlaceholderStage("transfers"),
+    TransfersStage(),
     PlaceholderStage("flow_kind"),
 ]
 DAILY_TASKS: list[Stage] = [FxRatesTask()]

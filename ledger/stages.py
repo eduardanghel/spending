@@ -19,6 +19,7 @@ from ledger.services.balances import snapshot_balances
 from ledger.services.failures import record_connection_failure, record_connection_ok
 from ledger.services.fx import convert_to_reporting, ensure_rates
 from ledger.services.normalise import normalise
+from ledger.services.transfers import match_window
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +177,15 @@ class FxStage:
     def run(self, ctx: StageContext) -> StageResult:
         with self._http_factory() as http:
             return convert_to_reporting(ctx, http=http, today=timezone.localdate())
+
+
+class TransfersStage:
+    """Pair the two legs of transfers between own accounts (spec S4.6)."""
+
+    name = "transfers"
+
+    def run(self, ctx: StageContext) -> StageResult:
+        return match_window(ctx)
 
 
 class FxRatesTask:

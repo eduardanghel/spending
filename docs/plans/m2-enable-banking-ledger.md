@@ -980,9 +980,9 @@ and "Who owns `review_reason`". Counts `pairs_created`, `pairs_kept`, `pairs_rem
 `RefundLink.clean()` raise `ValidationError` for a missing leg id instead of
 `RelatedObjectDoesNotExist`.
 
-- [ ] **Step 1: Failing tests** — `test_stage_creates_auto_pairs`, `test_manual_pair_is_never_touched`, `test_invalid_auto_pair_is_removed` (leg's `amount_reporting` set back to NULL), `test_rerun_is_idempotent`, `test_ambiguous_reason_set_and_cleared`, `test_pending_and_unconverted_legs_ignored`, `test_inactive_account_ignored`, `test_clean_dangling_leg_is_validation_error`.
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Write transfer pairs and flag ambiguous legs`
+- [x] **Step 1: Failing tests** — `test_stage_creates_auto_pairs`, `test_manual_pair_is_never_touched`, `test_invalid_auto_pair_is_removed` (leg's `amount_reporting` set back to NULL), `test_rerun_is_idempotent`, `test_ambiguous_reason_set_and_cleared`, `test_pending_and_unconverted_legs_ignored`, `test_inactive_account_ignored`, `test_clean_dangling_leg_is_validation_error`.
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5: Commit** — `Write transfer pairs and flag ambiguous legs`
 
 ### Task 5.3: Flow hints from the provider's fields, and the flow-kind classifier (pure)
 

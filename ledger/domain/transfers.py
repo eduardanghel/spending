@@ -93,6 +93,11 @@ def _edge(out: Leg, inflow: Leg) -> _Edge | None:
     return _Edge(out, inflow, gap, days)
 
 
+def is_edge(out: Leg, inflow: Leg) -> bool:
+    """Whether `out` (an outflow) and `inflow` still form a valid candidate edge."""
+    return out.amount < 0 < inflow.amount and _edge(out, inflow) is not None
+
+
 def _interchange_key(leg: Leg) -> tuple[int, date, int, str]:
     return (leg.account_id, leg.booked_on, leg.amount, leg.currency)
 

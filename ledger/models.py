@@ -278,7 +278,16 @@ class TransferPair(models.Model):
     def clean(self) -> None:
         if self.out_txn_id is None or self.in_txn_id is None:
             return  # field validation reports the missing leg
-        out, into = self.out_txn, self.in_txn
+        out = Transaction.objects.filter(pk=self.out_txn_id).first()
+        into = Transaction.objects.filter(pk=self.in_txn_id).first()
+        if out is None or into is None:
+            raise ValidationError(
+                {
+                    field: "This transaction does not exist."
+                    for field, row in (("out_txn", out), ("in_txn", into))
+                    if row is None
+                }
+            )
         errors = transfer_pair_errors(
             Leg(out.account_id, out.amount), Leg(into.account_id, into.amount)
         )
@@ -308,7 +317,16 @@ class RefundLink(models.Model):
     def clean(self) -> None:
         if self.refund_txn_id is None or self.original_txn_id is None:
             return  # field validation reports the missing leg
-        refund, original = self.refund_txn, self.original_txn
+        refund = Transaction.objects.filter(pk=self.refund_txn_id).first()
+        original = Transaction.objects.filter(pk=self.original_txn_id).first()
+        if refund is None or original is None:
+            raise ValidationError(
+                {
+                    field: "This transaction does not exist."
+                    for field, row in (("refund_txn", refund), ("original_txn", original))
+                    if row is None
+                }
+            )
         errors = refund_link_errors(
             Leg(refund.account_id, refund.amount), Leg(original.account_id, original.amount)
         )
