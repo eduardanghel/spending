@@ -574,11 +574,11 @@ the Apple sign-in settings, then clear the first inbox.
   `NetWorthDay(day: date, total: int, by_group: dict[str, int], by_country: dict[str, int], accounts: int, unconverted: int)`,
   `series(points, accounts, *, start: date, end: date, currency: str) -> list[NetWorthDay]`; `GROUP_OF = {"current": "cash", "savings": "cash", "broker": "investments", "pension": "pension", "card": "cards", "loan": "loans"}`.
 
-- [ ] **Step 1: Write failing tests**: `test_carry_forward_between_snapshots`, `test_nothing_before_first_snapshot`, `test_inactive_stops_after_last_snapshot`, `test_unconverted_counted_not_zero`, `test_breakdowns_sum_to_total` (a seeded random loop), `test_card_negative_reduces_total`, `test_empty_day_has_zero_accounts`.
-- [ ] **Step 2: Run** `uv run pytest tests/insights/domain/test_networth.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** in one pass over the days with each account's latest point.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Build a daily net-worth series from balance snapshots".
+- [x] **Step 1: Write failing tests**: `test_carry_forward_between_snapshots`, `test_nothing_before_first_snapshot`, `test_inactive_stops_after_last_snapshot`, `test_unconverted_counted_not_zero`, `test_breakdowns_sum_to_total` (a seeded random loop), `test_card_negative_reduces_total`, `test_empty_day_has_zero_accounts`.
+- [x] **Step 2: Run** `uv run pytest tests/insights/domain/test_networth.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement** in one pass over the days with each account's latest point.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Build a daily net-worth series from balance snapshots".
 
 ### Task 8.2: Selector and acceptance
 
