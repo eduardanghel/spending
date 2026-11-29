@@ -1,5 +1,7 @@
 """The alerts stage: budget thresholds and large transactions, each queued once (spec S4.8)."""
 
+import datetime as dt
+import json
 from datetime import timedelta
 from itertools import count
 from typing import Any
@@ -10,7 +12,8 @@ from django.utils import timezone
 
 from connections.models import Account, Connection, Institution
 from insights.models import Budget
-from insights.services.alerts import queue_alerts
+from insights.services.alerts import queue_alerts, queue_digests
+from insights.stages import DigestsTask
 from ledger.models import Category, FlowKind, Transaction
 from ledger.pipeline import StageContext
 from notify.models import Notification
@@ -210,3 +213,108 @@ def test_large_transaction_setting_accepts_positive_ints(raw: str, minor: int) -
     from spending.settings import parse_large_transaction
 
     assert parse_large_transaction(raw) == minor
+
+
+SUNDAY = dt.date(2026, 11, 29)
+
+
+def test_weekly_digest_local_sunday() -> None:
+    acc = _account()
+    _txn(acc, 1200, dt.date(2026, 11, 23))
+    _txn(acc, 300, SUNDAY)
+    _txn(acc, 999, dt.date(2026, 11, 22))  # the Sunday before: another week
+    assert queue_digests(SUNDAY) == {"weekly": 1, "month_end": 0}
+    note = Notification.objects.get(type=Notification.Type.WEEKLY_DIGEST)
+    assert note.dedupe_key == "weekly:2026-W48"
+    assert (note.payload["start"], note.payload["end"]) == ("2026-11-23", "2026-11-29")
+    assert note.payload["spend"] == 1500
+    assert queue_digests(SUNDAY) == {"weekly": 0, "month_end": 0}
+    for day in range(23, 29):  # Monday to Saturday
+        assert queue_digests(dt.date(2026, 11, day)) == {"weekly": 0, "month_end": 0}
+    assert Notification.objects.count() == 1
+
+
+def test_missed_sunday_is_skipped_not_sent_monday() -> None:
+    assert queue_digests(dt.date(2026, 11, 30)) == {"weekly": 0, "month_end": 0}
+    assert Notification.objects.count() == 0
+
+
+def test_digests_task_uses_the_local_date(settings: Any) -> None:
+    from unittest.mock import patch
+
+    settings.TIME_ZONE = "Europe/London"
+    _txn(_account(), 500, SUNDAY)
+    # Sunday 23:30 UTC in summer is already Monday 00:30 in London: no digest.
+    summer = dt.datetime(2026, 6, 28, 23, 30, tzinfo=dt.UTC)
+    assert summer.isoweekday() == 7
+    with patch("django.utils.timezone.now", return_value=summer):
+        result = DigestsTask().run(StageContext())
+    assert result.ok
+    assert result.counts == {"weekly": 0, "month_end": 0}
+    assert Notification.objects.count() == 0
+    # Sunday 23:30 UTC in winter is still Sunday in London.
+    winter = dt.datetime(2026, 11, 29, 23, 30, tzinfo=dt.UTC)
+    with patch("django.utils.timezone.now", return_value=winter):
+        result = DigestsTask().run(StageContext())
+    assert result.counts == {"weekly": 1, "month_end": 0}
+    assert Notification.objects.get().dedupe_key == "weekly:2026-W48"
+
+
+def test_month_end_on_first_for_previous_month() -> None:
+    cat, acc, _ = _setup_budget()
+    Budget.objects.update(month=dt.date(2026, 11, 1))
+    _txn(acc, 8000, dt.date(2026, 11, 10), category=cat)
+    assert queue_digests(dt.date(2026, 12, 1)) == {"weekly": 0, "month_end": 1}
+    note = Notification.objects.get(type=Notification.Type.MONTH_END)
+    assert note.dedupe_key == "month_end:2026-11"
+    assert note.payload["month"] == "2026-11"
+    assert note.payload["top_categories"] == [[cat.pk, 8000]]
+    assert note.payload["budgets"] == [
+        {
+            "category_id": cat.pk,
+            "limit": 10000,
+            "currency": "GBP",
+            "spent": 8000,
+            "percent": 80,
+            "status": "ok",
+        }
+    ]
+    assert queue_digests(dt.date(2026, 12, 1)) == {"weekly": 0, "month_end": 0}
+    assert queue_digests(dt.date(2026, 12, 2)) == {"weekly": 0, "month_end": 0}
+
+
+def test_month_end_across_new_year() -> None:
+    assert queue_digests(dt.date(2027, 1, 1))["month_end"] == 1
+    assert Notification.objects.get().dedupe_key == "month_end:2026-12"
+
+
+def test_digest_payload_has_totals_no_merchants() -> None:
+    acc = _account()
+    shop = "Zyxwv Synthetic Merchant"
+    kw = {"merchant": shop, "description": "Zyxwv private note"}
+    _txn(acc, 4000, dt.date(2026, 11, 24), **kw)
+    _txn(acc, 700, dt.date(2026, 11, 25), flow_kind=FlowKind.TRANSFER, **kw)
+    _txn(acc, -9000, dt.date(2026, 11, 26), flow_kind=FlowKind.INCOME, **kw)
+    _txn(acc, 100, dt.date(2026, 11, 27), amount_reporting=None, reporting_currency="", **kw)
+    queue_digests(SUNDAY)
+    weekly = Notification.objects.get(type=Notification.Type.WEEKLY_DIGEST).payload
+    assert weekly == {
+        "week": "2026-W48",
+        "start": "2026-11-23",
+        "end": "2026-11-29",
+        "currency": "GBP",
+        "spend": 4000,
+        "income": 9000,
+        "moved": {"transfer": -700, "debt_repayment": 0, "saving_investing": 0},
+        "unconverted": 1,
+    }
+    queue_digests(dt.date(2026, 12, 1))
+    month = Notification.objects.get(type=Notification.Type.MONTH_END).payload
+    assert month["spend"] == 4000
+    assert month["income"] == 9000
+    assert month["unconverted"] == 1
+    assert month["uncategorised"] == 1
+    assert month["top_categories"] == [[None, 4000]]
+    for payload in (weekly, month):
+        text = json.dumps(payload)
+        assert "Zyxwv" not in text

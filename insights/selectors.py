@@ -151,6 +151,11 @@ def _category_rows(start: date, end: date) -> list[CategoryRow]:
     return [CategoryRow(*v) for v in values]
 
 
+def totals_between(start: date, end: date) -> Totals:
+    """Totals over booked and pending rows from `start` to `end`, both included."""
+    return totals(_category_rows(start, end), currency=settings.REPORTING_CURRENCY)
+
+
 def month_summary(month: date, *, today: date) -> MonthSummary:
     """Spend, income and budgets from the 1st of `month` up to today (or its last day)."""
     currency = settings.REPORTING_CURRENCY
@@ -160,7 +165,7 @@ def month_summary(month: date, *, today: date) -> MonthSummary:
     prev_last = month - timedelta(days=1)
     prev_start = prev_last.replace(day=1)
     prev_end = prev_start.replace(day=min(end.day, prev_last.day))
-    previous = totals(_category_rows(prev_start, prev_end), currency=currency)
+    previous = totals_between(prev_start, prev_end)
 
     parents = dict(Category.objects.values_list("id", "parent_id"))
     by_category = spend_by_category(rows, parents=parents, currency=currency)

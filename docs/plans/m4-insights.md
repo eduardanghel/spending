@@ -554,11 +554,11 @@ the Apple sign-in settings, then clear the first inbox.
 - Test: `tests/insights/test_alerts.py`
 - Create: `tests/acceptance/test_insights_budgets.py`
 
-- [ ] **Step 1: Write failing tests**: `test_weekly_digest_local_sunday` (key `weekly:2026-W48` for 2026-11-29, nothing on a Monday), `test_month_end_on_first_for_previous_month` (2026-12-01 gives `month_end:2026-11`), and `test_digest_payload_has_totals_no_merchants`.
-- [ ] **Step 2: Run** `uv run pytest tests/insights/test_alerts.py -q`. Expected: FAIL. Then implement, and run again. Expected: PASS.
-- [ ] **Step 3: Write** the acceptance test `test_budget_alerts_on_staging`. Use a synthetic top-level category `f"Acceptance Budget {uuid}"` (`is_spend=True`) with a child, and a budget of 100.00 for this month. Add rows of −80.00 and then −25.00 (each created now, booked today), and run `FlowKindStage, AlertsStage` scoped after each. Assert exactly one `budget:<id>:<month>:80` and one `:100`, and that a third run adds none. Delete the notifications, budget, rows and categories.
-- [ ] **Step 4: Run** `make check`. Expected: PASS.
-- [ ] **Step 5: Commit** "Queue weekly and month-end digests and check budget alerts on staging".
+- [x] **Step 1: Write failing tests**: `test_weekly_digest_local_sunday` (key `weekly:2026-W48` for 2026-11-29, nothing on a Monday), `test_month_end_on_first_for_previous_month` (2026-12-01 gives `month_end:2026-11`), and `test_digest_payload_has_totals_no_merchants`.
+- [x] **Step 2: Run** `uv run pytest tests/insights/test_alerts.py -q`. Expected: FAIL. Then implement, and run again. Expected: PASS.
+- [x] **Step 3: Write** the acceptance test `test_budget_alerts_on_staging`. Use a synthetic top-level category `f"Acceptance Budget {uuid}"` (`is_spend=True`) with a child, and a budget of 100.00 for this month. Add rows of −80.00 and then −25.00 (each created now, booked today), and run `FlowKindStage, AlertsStage` scoped after each. Assert exactly one `budget:<id>:<month>:80` and one `:100`, and that a third run adds none. Delete the notifications, budget, rows and categories.
+- [x] **Step 4: Run** `make check`. Expected: PASS.
+- [x] **Step 5: Commit** "Queue weekly and month-end digests and check budget alerts on staging".
 
 ## Chunk 8: Net worth
 

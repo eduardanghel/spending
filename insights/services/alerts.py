@@ -13,7 +13,7 @@ from django.utils import timezone
 from connections.models import Account
 from insights.domain import debt
 from insights.models import DebtTerms
-from insights.selectors import month_summary
+from insights.selectors import month_summary, totals_between
 from ledger.models import FlowKind, Transaction
 from ledger.pipeline import StageContext
 from notify.models import Notification
@@ -118,3 +118,69 @@ def queue_promo_warnings(today: date, *, account_ids: Collection[int] | None = N
         queued += created
     log.info("promo warnings queued=%d", queued)
     return queued
+
+
+def queue_digests(today: date) -> dict[str, int]:
+    """Queue the weekly digest (Sundays) and the month-end recap (the 1st), once each.
+
+    `today` is the local date. A Sunday that was missed is skipped, never sent on Monday.
+    Payloads hold totals and ids only: no merchant, description or category name."""
+    counts = {"weekly": 0, "month_end": 0}
+    with transaction.atomic():
+        if today.isoweekday() == 7:
+            iso = today.isocalendar()
+            week = f"{iso.year}-W{iso.week:02d}"
+            start = today - timedelta(days=6)
+            t = totals_between(start, today)
+            _, created = Notification.objects.get_or_create(
+                dedupe_key=f"weekly:{week}",
+                defaults={
+                    "type": Notification.Type.WEEKLY_DIGEST,
+                    "payload": {
+                        "week": week,
+                        "start": start.isoformat(),
+                        "end": today.isoformat(),
+                        "currency": t.currency,
+                        "spend": t.spend,
+                        "income": t.income,
+                        "moved": dict(t.moved),
+                        "unconverted": t.unconverted,
+                    },
+                },
+            )
+            counts["weekly"] += created
+        if today.day == 1:
+            first = (today - timedelta(days=1)).replace(day=1)
+            month = f"{first:%Y-%m}"
+            summary = month_summary(first, today=today)
+            _, created = Notification.objects.get_or_create(
+                dedupe_key=f"month_end:{month}",
+                defaults={
+                    "type": Notification.Type.MONTH_END,
+                    "payload": {
+                        "month": month,
+                        "currency": summary.currency,
+                        "spend": summary.totals.spend,
+                        "income": summary.totals.income,
+                        "moved": dict(summary.totals.moved),
+                        "unconverted": summary.totals.unconverted,
+                        "previous_spend_to_date": summary.previous_spend_to_date,
+                        "uncategorised": summary.uncategorised,
+                        "top_categories": [[cid, spend] for cid, spend in summary.top_categories],
+                        "budgets": [
+                            {
+                                "category_id": b.category_id,
+                                "limit": b.limit,
+                                "currency": b.currency,
+                                "spent": b.spent,
+                                "percent": b.percent,
+                                "status": b.status,
+                            }
+                            for b in summary.budgets
+                        ],
+                    },
+                },
+            )
+            counts["month_end"] += created
+    log.info("digests queued %s", counts)
+    return counts

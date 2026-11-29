@@ -2,6 +2,7 @@
 
 from insights.stages import (
     AlertsStage,
+    DigestsTask,
     PromoWarningsTask,
     SubscriptionsStage,
     ValuationRemindersTask,
@@ -38,4 +39,5 @@ DAILY_TASKS: list[Stage] = [
     ValuationRemindersTask(),
     SubscriptionsStage(),
     PromoWarningsTask(),
+    DigestsTask(),
 ]
