@@ -94,6 +94,16 @@ def test_transaction_indexes_exist_in_postgres() -> None:
     assert "UNIQUE" in indexes["txn_unique_dedupe"]
 
 
+def test_rawrecord_content_hash_index_exists_in_postgres() -> None:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = %s",
+            [RawRecord._meta.db_table],
+        )
+        indexes = dict(cursor.fetchall())
+    assert "(kind, content_hash)" in indexes["rawrecord_kind_content_hash"]
+
+
 # --- Transaction --------------------------------------------------------------------
 
 

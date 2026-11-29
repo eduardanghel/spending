@@ -201,6 +201,8 @@ class RawRecord(models.Model):
                 fields=["connection", "kind", "account_external_id", "fetched_at"],
                 name="rawrecord_latest_read",
             ),
+            # An upload looks up earlier uploads of the same file across all connections.
+            models.Index(fields=["kind", "content_hash"], name="rawrecord_kind_content_hash"),
         ]
         constraints = [
             models.UniqueConstraint(

@@ -1,14 +1,18 @@
 import dataclasses
 import io
 import logging
+import threading
+import time
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 import psycopg
 import pytest
 from django.conf import settings
 from django.core.management import CommandError, call_command
+from django.db import connection as db_connection
 
 from connections.connectors.files.mt940 import MT940_IMPORTER
 from connections.domain.statements import (
@@ -20,6 +24,7 @@ from connections.domain.statements import (
 from connections.models import Account, BalanceSnapshot, Connection, Institution, RawRecord
 from ledger.models import Transaction
 from ledger.pipeline import NormaliseError, StageContext
+from ledger.services import imports as imports_module
 from ledger.services import normalise as normalise_module
 from ledger.services.imports import ImportResult, import_statement
 from ledger.services.normalise import normalise
@@ -727,3 +732,114 @@ def test_more_imports_and_a_renormalise_keep_the_same_bookings() -> None:
     assert list(Transaction.objects.order_by("id").values_list("id", "dedupe_hash", "amount")) == (
         before
     )
+
+
+def _other_session() -> psycopg.Connection:
+    db = settings.DATABASES["default"]
+    return psycopg.connect(
+        dbname=db["NAME"],
+        user=db["USER"],
+        password=db["PASSWORD"],
+        host=db["HOST"],
+        port=db["PORT"] or None,
+        autocommit=True,
+    )
+
+
+# Sessions on this test database stuck waiting for a lock.
+_WAITING = """
+    select count(*) from pg_locks l join pg_stat_activity a using (pid)
+    where not l.granted and a.datname = current_database()
+"""
+
+
+def _race(monkeypatch: pytest.MonkeyPatch, **targets: dict[str, Any]) -> dict[str, Any]:
+    """Upload STATEMENT once per target, the second starting while the first is mid-store.
+
+    The first upload stops just before storing its record and waits until the second is
+    blocked on a database lock (or 3 seconds, if it never blocks), so the second's checks
+    run while the first's rows are written but not committed.
+    """
+    (first, second) = targets
+    real_store = imports_module._store
+    storing = threading.Event()
+    watcher = _other_session()
+
+    def store(*args: Any, **kwargs: Any) -> RawRecord:
+        if threading.current_thread().name == first:
+            storing.set()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                row = watcher.execute(_WAITING).fetchone()
+                if row and row[0]:
+                    break
+                time.sleep(0.02)
+        return real_store(*args, **kwargs)
+
+    monkeypatch.setattr(imports_module, "_store", store)
+    outcomes: dict[str, Any] = {}
+
+    def upload() -> None:
+        name = threading.current_thread().name
+        try:
+            outcomes[name] = import_statement(
+                filename="october.sta", data=STATEMENT, now=NOW, **targets[name]
+            )
+        except Exception as exc:
+            outcomes[name] = exc
+        finally:
+            db_connection.close()
+
+    threads = {name: threading.Thread(target=upload, name=name) for name in targets}
+    threads[first].start()
+    assert storing.wait(10), outcomes
+    threads[second].start()
+    for thread in threads.values():
+        thread.join(30)
+    watcher.close()
+    return outcomes
+
+
+def _file_connection(name: str) -> Connection:
+    institution = Institution.objects.create(name=name, connector_type="file")
+    return Connection.objects.create(institution=institution, status="active")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_parallel_uploads_to_two_connections_store_the_file_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home_a, home_b = _file_connection("Home A"), _file_connection("Home B")
+
+    outcomes = _race(monkeypatch, a={"connection_id": home_a.id}, b={"connection_id": home_b.id})
+
+    winner, loser = outcomes["a"], outcomes["b"]
+    assert isinstance(winner, ImportResult) and isinstance(loser, ImportResult), outcomes
+    record = RawRecord.objects.get(kind="file")
+    assert (winner.already_imported, winner.record_id) == (False, record.id)
+    assert (loser.already_imported, loser.record_id, loser.connection_id) == (
+        True,
+        record.id,
+        home_a.id,
+    )
+    assert list(Account.objects.values_list("connection_id", flat=True)) == [home_a.id]
+    assert Transaction.objects.count() == 5
+
+
+@pytest.mark.django_db(transaction=True)
+def test_parallel_uploads_under_one_new_name_report_already_imported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    outcomes = _race(monkeypatch, a={"new_institution": "Home"}, b={"new_institution": "Home"})
+
+    winner, loser = outcomes["a"], outcomes["b"]
+    assert isinstance(winner, ImportResult) and isinstance(loser, ImportResult), outcomes
+    record = RawRecord.objects.get(kind="file")
+    assert (loser.already_imported, loser.record_id, loser.connection_id) == (
+        True,
+        record.id,
+        winner.connection_id,
+    )
+    assert Institution.objects.filter(name="Home").count() == 1
+    assert Account.objects.count() == 1
+    assert Transaction.objects.count() == 5
