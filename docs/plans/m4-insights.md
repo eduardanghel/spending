@@ -623,8 +623,8 @@ the Apple sign-in settings, then clear the first inbox.
 - Produces: `DebtLine(account_id, name, currency, owed: int, terms: Terms | None, monthly_payment: int | None, projection: Projection | None, promo_warning: bool)`.
   The monthly rate comes from the month-end balances of the last 3 complete months, taken from `net_worth`'s carry-forward points for that account.
 
-- [ ] **Step 1: Write failing tests**: `test_debt_line_for_card_with_terms`, `test_terms_currency_must_match`, `test_promo_warning_queued_once`. Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Commit** "List debts with payoff dates and warn before a promo ends".
+- [x] **Step 1: Write failing tests**: `test_debt_line_for_card_with_terms`, `test_terms_currency_must_match`, `test_promo_warning_queued_once`. Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Commit** "List debts with payoff dates and warn before a promo ends".
 
 ### Task 9.3: Acceptance
 
