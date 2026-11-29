@@ -120,8 +120,8 @@ protected() {
 MAX_FIX=3
 MAX_ATTEMPTS=3
 # Agent runs in flight at most, and how many of them only urgent work (start-list items 1-4)
-# may take. Tests may lower MAX_RUNS through env. Nothing can raise it past 10 or change the
-# reserve, and a value that isn't a whole number falls back to 10.
+# may take. The MAX_RUNS repo variable (or a test's env) may lower it. Nothing can raise it
+# past 10 or change the reserve, and a value that isn't a whole number falls back to 10.
 URGENT_RESERVE=2
 MAX_RUNS="${MAX_RUNS:-10}"
 if ! [[ "$MAX_RUNS" =~ ^[0-9]+$ ]] || [ "$MAX_RUNS" -gt 10 ] || [ "$MAX_RUNS" -le "$URGENT_RESERVE" ]; then
