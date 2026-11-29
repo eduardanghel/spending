@@ -398,9 +398,9 @@ the Apple sign-in settings, then clear the first inbox.
 
 ### Task 4.3: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_insights_refunds.py::test_refund_links_on_staging`. Use a synthetic `card` account and a purchase of −40.00 with merchant `f"Acceptance Shop {uuid}"`, categorised by a manual rule, plus a +15.00 credit 10 days later with the same merchant and no hint. Run `FxStage, TransfersStage, FlowKindStage, CategoriseStage, RefundsStage` scoped, twice. Assert one `RefundLink(method="auto")`, the credit's kind is `refund` with the purchase's category, and the counts are `linked == 1` on the first run and `kept == 1` on the second.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check refund netting on staging".
+- [x] **Step 1: Write** `tests/acceptance/test_insights_refunds.py::test_refund_links_on_staging`. Use a synthetic `card` account and a purchase of −40.00 with merchant `f"Acceptance Shop {uuid}"`, categorised by a manual rule, plus a +15.00 credit 10 days later with the same merchant and no hint. Run `FxStage, TransfersStage, FlowKindStage, CategoriseStage, RefundsStage` scoped, twice. Assert one `RefundLink(method="auto")`, the credit's kind is `refund` with the purchase's category, and the counts are `linked == 1` on the first run and `kept == 1` on the second.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check refund netting on staging".
 
 ## Chunk 5: Subscriptions
 
