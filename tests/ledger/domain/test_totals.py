@@ -1,0 +1,126 @@
+import random
+from typing import Any
+
+from ledger.domain.totals import TotalRow, Totals, totals
+
+GBP = "GBP"
+
+
+def row(reporting: int | None = -1000, kind: str = "spend", **over: Any) -> TotalRow:
+    fields: dict[str, Any] = {
+        "amount_reporting": reporting,
+        "reporting_currency": GBP,
+        "amount": reporting if reporting is not None else -1000,
+        "flow_kind": kind,
+        "status": "booked",
+        "needs_review": False,
+    }
+    fields.update(over)
+    return TotalRow(**fields)
+
+
+def run(*rows: TotalRow) -> Totals:
+    return totals(rows, currency=GBP)
+
+
+def test_refund_reduces_spend() -> None:
+    t = run(row(-5000), row(1500, "refund"))
+    assert (t.spend, t.income) == (3500, 0)
+    assert t.currency == GBP
+
+
+def test_negative_interest_is_spend_positive_is_income() -> None:
+    t = run(row(-300, "interest"), row(900, "interest"))
+    assert (t.spend, t.income) == (300, 900)
+
+
+def test_fee_is_spend() -> None:
+    assert run(row(-250, "fee")).spend == 250
+
+
+def test_transfers_never_in_spend() -> None:
+    t = run(
+        row(-700, "transfer"),
+        row(700, "transfer"),
+        row(-4000, "debt_repayment"),
+        row(-2000, "saving_investing"),
+    )
+    assert (t.spend, t.income) == (0, 0)
+    assert t.moved == {"transfer": 0, "debt_repayment": -4000, "saving_investing": -2000}
+
+
+def test_moved_always_has_three_keys() -> None:
+    assert run().moved == {"transfer": 0, "debt_repayment": 0, "saving_investing": 0}
+
+
+def test_null_reporting_amount_counted_not_zeroed() -> None:
+    t = run(
+        row(-1000),
+        row(None, amount=-999),
+        row(-5000, reporting_currency="EUR"),
+    )
+    assert (t.spend, t.unconverted) == (1000, 2)
+
+
+def test_pending_excluded() -> None:
+    t = run(row(-1000), row(-9000, status="pending", needs_review=True))
+    assert (t.spend, t.pending_excluded, t.needs_review, t.unconverted) == (1000, 1, 0, 0)
+
+
+def test_review_rows_still_count() -> None:
+    t = run(row(-1000, needs_review=True), row(-200))
+    assert (t.spend, t.needs_review) == (1200, 1)
+
+
+def test_unclassified_row_is_in_no_sum() -> None:
+    t = run(row(-1000, kind=""))
+    assert (t.spend, t.income, t.unconverted) == (0, 0, 0)
+
+
+def test_total_equals_sum_of_rows() -> None:
+    rng = random.Random(20260101)  # noqa: S311 - a fixed-seed test oracle
+    kinds = ["spend", "income", "transfer", "saving_investing", "refund", "fee", "interest"]
+    kinds += ["debt_repayment"]
+    rows = []
+    for _ in range(200):
+        amount = rng.randint(-50_000, 50_000)
+        rows.append(
+            row(
+                rng.choice([amount, amount, None]),
+                rng.choice(kinds),
+                amount=amount,
+                status=rng.choice(["booked", "booked", "pending"]),
+                needs_review=rng.random() < 0.2,
+                reporting_currency=rng.choice([GBP, GBP, GBP, "EUR"]),
+            )
+        )
+    t = run(*rows)
+
+    counted = [
+        r
+        for r in rows
+        if r.status == "booked" and r.amount_reporting is not None and r.reporting_currency == GBP
+    ]
+    spend = -sum(
+        r.amount_reporting or 0
+        for r in counted
+        if r.flow_kind in ("spend", "fee", "refund") or (r.flow_kind == "interest" and r.amount < 0)
+    )
+    income = sum(
+        r.amount_reporting or 0
+        for r in counted
+        if r.flow_kind == "income" or (r.flow_kind == "interest" and r.amount >= 0)
+    )
+    moved = {
+        k: sum(r.amount_reporting or 0 for r in counted if r.flow_kind == k)
+        for k in ("transfer", "debt_repayment", "saving_investing")
+    }
+    assert (t.spend, t.income, t.moved) == (spend, income, moved)
+    assert sum(r.amount_reporting or 0 for r in counted) == income - spend + sum(moved.values())
+    assert t.unconverted == sum(
+        1
+        for r in rows
+        if r.status == "booked" and (r.amount_reporting is None or r.reporting_currency != GBP)
+    )
+    assert t.pending_excluded == sum(1 for r in rows if r.status == "pending")
+    assert t.needs_review == sum(1 for r in rows if r.status == "booked" and r.needs_review)

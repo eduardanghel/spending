@@ -1171,9 +1171,9 @@ def totals(rows: Iterable[TotalRow]) -> Totals: ...
 
 Rules in S§4.8. `moved` keys: `transfer`, `debt_repayment`, `saving_investing`.
 
-- [ ] **Step 1: Failing tests** — `test_refund_reduces_spend`, `test_negative_interest_is_spend_positive_is_income`, `test_fee_is_spend`, `test_transfers_never_in_spend`, `test_null_reporting_amount_counted_not_zeroed` (a NULL row, or one converted into an old reporting currency, changes `unconverted`, not `spend`), `test_pending_excluded`, `test_review_rows_still_count`, `test_total_equals_sum_of_rows` (property-style over 200 random rows with a fixed seed).
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Define spend, income and moved totals`
+- [x] **Step 1: Failing tests** — `test_refund_reduces_spend`, `test_negative_interest_is_spend_positive_is_income`, `test_fee_is_spend`, `test_transfers_never_in_spend`, `test_null_reporting_amount_counted_not_zeroed` (a NULL row, or one converted into an old reporting currency, changes `unconverted`, not `spend`), `test_pending_excluded`, `test_review_rows_still_count`, `test_total_equals_sum_of_rows` (property-style over 200 random rows with a fixed seed).
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5: Commit** — `Define spend, income and moved totals`
 
 ### Task 6.2: `reconcile()`
 
