@@ -62,7 +62,7 @@
 #         fix-N (rounds on a PR), rebase-N (conflict rebases on a PR), attempt-N (runs on an issue),
 #         try-N (review/verify runs that ended without a result),
 #         wait-N (verify runs that said "not checkable yet"; the time is in a comment),
-#         arbitrated, final-fix, follow-up, tracker (per-milestone follow-up list),
+#         arbitrated, final-fix, follow-up, tracker (the rolling Follow-ups list),
 #         pipeline (a bug in the pipeline itself), blocked-by-pipeline (waits on one).
 set -euo pipefail
 AGAIN=10

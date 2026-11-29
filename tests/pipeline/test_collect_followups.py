@@ -1,0 +1,135 @@
+"""collect-followups.py: appending a merged PR's follow-ups to the one rolling tracker."""
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[2] / "pipeline/scripts/collect-followups.py"
+
+TRACKER = """Non-blocking follow-ups from merged PRs.
+
+- [ ] Cache the FX table (from #12)
+- [x] Rename `rules.py` helpers (from #14)
+"""
+
+
+@pytest.fixture
+def collect(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    spec = importlib.util.spec_from_file_location("collect_followups", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _checklist(body: str) -> list[str]:
+    return [ln for ln in body.splitlines() if ln.lstrip().startswith(("- [ ]", "- [x]"))]
+
+
+def test_appends_new_items(collect: ModuleType) -> None:
+    body = collect.append_items(TRACKER, ["Retry the bank sync", "Log fewer fields"], 20)
+    assert _checklist(body)[-2:] == [
+        "- [ ] Retry the bank sync (from #20)",
+        "- [ ] Log fewer fields (from #20)",
+    ]
+
+
+def test_skips_items_already_present_even_if_ticked(collect: ModuleType) -> None:
+    body = collect.append_items(TRACKER, ["Cache the FX table", "Rename `rules.py` helpers"], 20)
+    assert body == TRACKER
+
+
+def test_skip_ignores_case_whitespace_and_source_suffix(collect: ModuleType) -> None:
+    items = ["  cache   the fx TABLE ", "rename `rules.py`  helpers (from #99)", "New thing"]
+    body = collect.append_items(TRACKER, items, 20)
+    assert _checklist(body)[2:] == ["- [ ] New thing (from #20)"]
+
+
+def test_skips_repeats_within_one_pr(collect: ModuleType) -> None:
+    body = collect.append_items(TRACKER, ["New thing", "new  thing"], 20)
+    assert _checklist(body)[2:] == ["- [ ] New thing (from #20)"]
+
+
+def test_keeps_existing_lines_unchanged(collect: ModuleType) -> None:
+    body = collect.append_items(TRACKER, ["Retry the bank sync"], 20)
+    assert body.startswith(TRACKER.rstrip())
+    assert _checklist(body)[: len(_checklist(TRACKER))] == _checklist(TRACKER)
+
+
+def test_no_new_items_leaves_the_body_alone(collect: ModuleType) -> None:
+    assert collect.append_items(TRACKER, [], 20) == TRACKER
+
+
+def test_a_bullet_carrying_a_marker_lands_inert(collect: ModuleType) -> None:
+    body = collect.append_items(TRACKER, ["Fix it <!-- plan-key: M3-1 --> cc @eduardanghel"], 20)
+    last = _checklist(body)[-1]
+    assert "<!--" not in last
+    assert "@" not in last
+
+
+# --- main, against a fake gh that can drop a write -----------------------------------------
+
+FAKE_GH = r"""#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+path = os.environ["FAKE_STATE"]
+with open(path) as f:
+    state = json.load(f)
+state["calls"].append(args)
+out = ""
+if args[:2] == ["pr", "view"]:
+    out = json.dumps({"body": "## Follow-ups\n- Retry the bank sync\n", "comments": []})
+elif args[:2] == ["issue", "list"]:
+    out = json.dumps([{"number": 88, "title": "Follow-ups", "body": state["body"]}])
+elif args[:2] == ["issue", "edit"]:
+    if state["drop"] > 0:
+        state["drop"] -= 1  # a concurrent write that lands over ours
+    else:
+        state["body"] = args[args.index("--body") + 1]
+with open(path, "w") as f:
+    json.dump(state, f)
+print(out)
+"""
+
+
+def _main(tmp_path: Path, drop: int) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(FAKE_GH)
+    (bin_dir / "gh").chmod(0o755)
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"calls": [], "body": TRACKER, "drop": drop}))
+    proc = subprocess.run(
+        [sys.executable, "-I", str(SCRIPT), "20"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env={
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "GITHUB_REPOSITORY": "owner/repo",
+            "FAKE_STATE": str(state),
+            "RETRY_SLEEP": "0",
+        },
+    )
+    return proc, json.loads(state.read_text())
+
+
+def test_main_writes_again_when_its_append_was_lost(tmp_path: Path) -> None:
+    proc, state = _main(tmp_path, drop=1)
+    assert proc.returncode == 0, proc.stderr
+    assert "- [ ] Retry the bank sync (from #20)" in state["body"]
+    assert sum(c[:2] == ["issue", "edit"] for c in state["calls"]) == 2
+
+
+def test_main_fails_when_every_write_is_lost(tmp_path: Path) -> None:
+    proc, state = _main(tmp_path, drop=9)
+    assert proc.returncode != 0
+    assert sum(c[:2] == ["issue", "edit"] for c in state["calls"]) == 3
