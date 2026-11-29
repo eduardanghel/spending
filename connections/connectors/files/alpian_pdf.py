@@ -21,6 +21,7 @@ from typing import Any
 
 import pdfplumber
 
+from connections.domain.iban import iban_is_valid
 from connections.domain.statements import (
     Rejected,
     Statement,
@@ -177,17 +178,26 @@ def _is_statement(first: list[Line]) -> bool:
     )
 
 
+def _account_iban(first: list[Line]) -> str:
+    """The IBAN on the line under the title: the only one there, with a valid checksum.
+    Page 1 may carry other IBANs (a beneficiary's, say), which must not key the account."""
+    texts = [_text(line) for line in first]
+    below = texts.index(TITLE) + 1  # `_is_statement` checked the title is there
+    ibans = _IBAN.findall(texts[below]) if below < len(texts) else []
+    if len(ibans) != 1 or not iban_is_valid(ibans[0]):
+        raise _Bad
+    return str(ibans[0])
+
+
 def _header(first: list[Line]) -> tuple[str, date, date]:
     """The IBAN and the period from page 1."""
-    text = "\n".join(_text(line) for line in first)
-    iban = _IBAN.search(text)
-    period = _PERIOD.search(text)
-    if iban is None or period is None:
+    period = _PERIOD.search("\n".join(_text(line) for line in first))
+    if period is None:
         raise _Bad
     since, until = _date(period.group(1)), _date(period.group(2))
     if since > until:
         raise _Bad
-    return iban.group(0), since, until
+    return _account_iban(first), since, until
 
 
 def _overview_shaped(line: Line) -> bool:

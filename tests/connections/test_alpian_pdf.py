@@ -318,3 +318,25 @@ def test_a_currency_with_blank_cells_after_the_overview_stops_is_bad_file(
     path = tmp_path / "s.pdf"
     module._build(path, overview_tail=(("Total", "", "", "", ""), ("GBP", "5.00", "", "", "5.00")))
     assert refusal(path.read_bytes()) == "bad_file"
+
+
+def test_the_account_key_is_the_iban_under_the_title() -> None:
+    # The other IBAN comes first on the page and passes its checksum, so only the
+    # title anchor tells them apart.
+    accounts = ALPIAN_PDF_IMPORTER.parse(fixture("second_iban.pdf")).accounts
+    assert [a.external_id for a in accounts] == [
+        statement_account_id("alpian_pdf", f"{IBAN} {currency}") for currency in ("CHF", "USD")
+    ]
+    assert accounts[0].name.endswith("8009 CHF")
+
+
+def test_an_iban_with_a_bad_checksum_is_bad_file() -> None:
+    assert refusal(fixture("bad_iban.pdf")) == "bad_file"
+
+
+def test_no_iban_under_the_title_is_bad_file(tmp_path: Path) -> None:
+    # An IBAN elsewhere on the page doesn't stand in for the account's.
+    module = _generator()
+    path = tmp_path / "s.pdf"
+    module._build(path, iban="", above_title=f"IBAN {IBAN}")
+    assert refusal(path.read_bytes()) == "bad_file"
