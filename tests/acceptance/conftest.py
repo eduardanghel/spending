@@ -6,7 +6,7 @@ import os
 import sys
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -198,6 +198,33 @@ def live_banksync_accounts() -> "QuerySet[Account]":
         .select_related("connection")
         .order_by("id")
     )
+
+
+def accounts_missing_booked_rows(accounts: "Iterable[Account]") -> list[int]:
+    """Ids of accounts whose stored windows hold a booked row but whose ledger is empty.
+
+    An account the provider sends no rows for (a brokerage, a dormant pot) legitimately
+    has no transactions. Pending rows are left out because a later read may sweep them.
+    """
+    from connections.domain.banksync import parse_window
+    from connections.models import RawRecord
+    from ledger.models import Transaction
+
+    missing = []
+    for account in accounts:
+        windows = RawRecord.objects.filter(
+            connection_id=account.connection_id,
+            kind=RawRecord.Kind.TRANSACTIONS,
+            account_external_id=account.external_id,
+        )
+        booked = any(
+            not row.pending
+            for record in windows.iterator()
+            for row in parse_window(record.payload).rows
+        )
+        if booked and not Transaction.objects.filter(account=account).exists():
+            missing.append(account.id)
+    return missing
 
 
 class Recorder(io.TextIOBase):

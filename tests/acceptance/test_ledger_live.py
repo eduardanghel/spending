@@ -4,7 +4,12 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from tests.acceptance.conftest import NO_BANKS, SyncRun, live_banksync_accounts
+from tests.acceptance.conftest import (
+    NO_BANKS,
+    SyncRun,
+    accounts_missing_booked_rows,
+    live_banksync_accounts,
+)
 
 
 def test_live_rows_have_no_rejections(acceptance_sync: SyncRun) -> None:
@@ -15,8 +20,15 @@ def test_live_rows_have_no_rejections(acceptance_sync: SyncRun) -> None:
     assert not rejected, f"sync {acceptance_sync.id} normalise rejected rows: {rejected}"
     accounts = list(live_banksync_accounts())
     assert accounts, NO_BANKS
-    empty = [a.id for a in accounts if not Transaction.objects.filter(account=a).exists()]
-    assert not empty, f"account(s) {empty} have no transactions after sync {acceptance_sync.id}"
+    lost = accounts_missing_booked_rows(accounts)
+    assert not lost, (
+        f"account(s) {lost} have booked rows stored but no transactions after sync "
+        f"{acceptance_sync.id}"
+    )
+    # An account can be empty at the provider, but the live path must produce something.
+    assert Transaction.objects.filter(account__in=accounts).exists(), (
+        f"no live BankSync account has a transaction after sync {acceptance_sync.id}"
+    )
 
 
 def test_live_pending_rows_have_no_posted_twin(acceptance_sync: SyncRun) -> None:
