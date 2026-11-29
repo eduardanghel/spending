@@ -4,11 +4,14 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 import dj_database_url
 import django_stubs_ext
+from django.core.exceptions import ImproperlyConfigured
 
 from spending.logging import logging_config
+from spending.money import currency_code
 
 # Lets `admin.ModelAdmin[Model]` and other stub generics work at runtime.
 django_stubs_ext.monkeypatch()
@@ -120,7 +123,15 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 DB_APP_ROLE = os.environ.get("DB_APP_ROLE", "")
 
 LANGUAGE_CODE = "en-gb"
-TIME_ZONE = "Europe/London"
+# Where Eddie lives and the currency he reports in are settings, because both can
+# change (a move abroad, a new home currency). Times are stored in UTC either way.
+TIME_ZONE = os.environ.get("TIME_ZONE", "Europe/London")
+ZoneInfo(TIME_ZONE)  # an unknown zone stops startup instead of silently becoming UTC
+REPORTING_CURRENCY = os.environ.get("REPORTING_CURRENCY", "GBP")
+try:
+    currency_code(REPORTING_CURRENCY)
+except (TypeError, ValueError) as exc:
+    raise ImproperlyConfigured(f"REPORTING_CURRENCY: {exc}") from exc
 USE_I18N = True
 USE_TZ = True
 

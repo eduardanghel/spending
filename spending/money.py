@@ -12,7 +12,7 @@ doesn't import Django, so the domain code can use it. Django-specific helpers li
 
 import re
 from dataclasses import dataclass
-from decimal import ROUND_HALF_EVEN, Decimal
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 
 from iso4217 import Currency
 
@@ -22,6 +22,8 @@ FX_RATE_DECIMALS = 10
 _CURRENCY_RE = re.compile(r"[A-Z]{3}")
 
 _MAX_MINOR_DIGITS = 18  # fits a signed 64-bit BigIntegerField; stops absurd exponents
+# A stored amount (19 digits) times a stored rate (20 digits) is exact at this precision.
+_EXACT_PRECISION = 60
 
 
 def _iso_exponent(code: str) -> int | None:
@@ -47,6 +49,11 @@ def _check_currency(currency: object) -> str:
     if _iso_exponent(currency) is None:
         raise ValueError(f"{currency!r} is not an ISO 4217 currency with a minor unit")
     return currency
+
+
+def currency_code(currency: object) -> str:
+    """`currency` if it is an ISO 4217 code with a minor unit; ValueError otherwise."""
+    return _check_currency(currency)
 
 
 def minor_exponent(currency: str) -> int:
@@ -87,16 +94,19 @@ class Money:
         return Money(-self.minor, self.currency)
 
 
-def to_gbp(money: Money, rate_to_gbp: Decimal) -> int:
-    """Convert to GBP pence. The only place money is rounded: once, half-even.
+def convert(money: Money, rate: Decimal, to: str) -> Money:
+    """Convert to the currency `to`. The only place money is rounded: once, half-even.
 
-    The rate must be a `Decimal` (floats and ints raise TypeError) and finite and
-    greater than zero (ValueError).
+    `rate` is how many units of `to` one *major* unit of `money.currency` buys. It must
+    be a `Decimal` (floats and ints raise TypeError) and finite and greater than zero
+    (ValueError). The result is in `to`'s own minor units, whatever its exponent.
     """
-    if not isinstance(rate_to_gbp, Decimal):
-        raise TypeError(f"rate must be Decimal, got {type(rate_to_gbp).__name__}")
-    if not rate_to_gbp.is_finite() or rate_to_gbp <= 0:
-        raise ValueError(f"rate must be finite and > 0, got {rate_to_gbp}")
-    scale = Decimal(10) ** (minor_exponent("GBP") - minor_exponent(money.currency))
-    gbp_minor = Decimal(money.minor) * rate_to_gbp * scale
-    return int(gbp_minor.quantize(Decimal(1), rounding=ROUND_HALF_EVEN))
+    if not isinstance(rate, Decimal):
+        raise TypeError(f"rate must be Decimal, got {type(rate).__name__}")
+    if not rate.is_finite() or rate <= 0:
+        raise ValueError(f"rate must be finite and > 0, got {rate}")
+    shift = minor_exponent(to) - minor_exponent(money.currency)
+    # Enough precision that the product is exact, so quantize is the only rounding.
+    with localcontext(prec=_EXACT_PRECISION):
+        converted = (Decimal(money.minor) * rate).scaleb(shift)
+        return Money(int(converted.quantize(Decimal(1), rounding=ROUND_HALF_EVEN)), to)

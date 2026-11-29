@@ -1176,6 +1176,7 @@ dependencies = [
     { name = "httpx" },
     { name = "iso4217" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "tzdata" },
 ]
 
 [package.dev-dependencies]
@@ -1204,6 +1205,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28.1,<0.30" },
     { name = "iso4217", specifier = ">=1.16.20260101" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
+    { name = "tzdata", specifier = ">=2026.6" },
 ]
 
 [package.metadata.requires-dev]

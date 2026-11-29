@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from spending.money import CurrencyMismatch, Money, minor_exponent, to_gbp
+from spending.money import CurrencyMismatch, Money, convert, minor_exponent
 
 
 @pytest.mark.parametrize("bad", [1.0, True, Decimal("1"), "1"])
@@ -99,21 +99,57 @@ def test_minor_exponent_rejects_bad_code(code: str) -> None:
         (Money(-3, "JPY"), Decimal("0.005"), -2),
     ],
 )
-def test_to_gbp(money: Money, rate: Decimal, pence: int) -> None:
-    assert to_gbp(money, rate) == pence
+def test_convert_to_gbp(money: Money, rate: Decimal, pence: int) -> None:
+    assert convert(money, rate, "GBP") == Money(pence, "GBP")
 
 
-def test_to_gbp_rejects_float_rate() -> None:
+@pytest.mark.parametrize(
+    ("money", "rate", "to", "minor"),
+    [
+        (Money(100, "EUR"), Decimal("160"), "JPY", 160),  # 1 EUR -> 160 yen
+        (Money(1, "EUR"), Decimal("150.5"), "JPY", 2),  # 1.505 yen -> 2
+        (Money(1, "EUR"), Decimal("250"), "JPY", 2),  # 2.5 yen -> 2 (half-even)
+        (Money(100, "GBP"), Decimal("0.3845"), "KWD", 384),  # 384.5 fils -> 384
+        (Money(100, "GBP"), Decimal("0.3855"), "KWD", 386),  # 385.5 fils -> 386
+        (Money(1000, "JPY"), Decimal("0.0061"), "EUR", 610),  # 1000 yen -> 6.10 EUR
+        (Money(-1000, "USD"), Decimal("1.4"), "CLF", -140000),  # four decimal places
+        (Money(250, "EUR"), Decimal("1"), "EUR", 250),
+    ],
+)
+def test_convert_uses_the_target_currencys_minor_unit(
+    money: Money, rate: Decimal, to: str, minor: int
+) -> None:
+    assert convert(money, rate, to) == Money(minor, to)
+
+
+@pytest.mark.parametrize("to", ["gbp", "ZZZ", "XAU", ""])
+def test_convert_rejects_a_bad_target(to: str) -> None:
+    with pytest.raises(ValueError):
+        convert(Money(1, "EUR"), Decimal("1"), to)
+
+
+def test_convert_rejects_float_rate() -> None:
     with pytest.raises(TypeError):
-        to_gbp(Money(1, "EUR"), 0.5)  # type: ignore[arg-type]
+        convert(Money(1, "EUR"), 0.5, "GBP")  # type: ignore[arg-type]
 
 
-def test_to_gbp_rejects_int_rate() -> None:
+def test_convert_rejects_int_rate() -> None:
     with pytest.raises(TypeError):
-        to_gbp(Money(1, "EUR"), 1)  # type: ignore[arg-type]
+        convert(Money(1, "EUR"), 1, "GBP")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("rate", [Decimal("0"), Decimal("-0.5"), Decimal("NaN")])
-def test_to_gbp_rejects_non_positive_rate(rate: Decimal) -> None:
+def test_convert_rejects_non_positive_rate(rate: Decimal) -> None:
     with pytest.raises(ValueError):
-        to_gbp(Money(1, "EUR"), rate)
+        convert(Money(1, "EUR"), rate, "GBP")
+
+
+def test_convert_rounds_once_even_beyond_default_decimal_precision() -> None:
+    # 18 digits x 10 digits is past Decimal's default 28-digit context, which would
+    # round the product before the final quantize and so round twice.
+    minor, rate = 406404257899055657, Decimal("651676811.5540163662")
+    exact_numerator = minor * 6516768115540163662  # x 10^-10
+    quotient, remainder = divmod(exact_numerator, 10**10)
+    half = 10**10 // 2
+    expected = quotient + (remainder > half or (remainder == half and quotient % 2 == 1))
+    assert convert(Money(minor, "EUR"), rate, "GBP") == Money(expected, "GBP")
