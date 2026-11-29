@@ -792,8 +792,8 @@ summary and a description, and delete their planned entries.
 - Consumes: `set_category`, `pair_with`, `set_kind`, `resolve`.
 - Produces: `PATCH /api/v1/transactions/{id}` takes `{category?, apply_to_similar?, trip? (int|null), kind?, pair_with?}`. `trip` sets `trip_locked=True` (null untags and locks). The answer is 200 with the row, 400 on a validation error, or 409 on `ReviewStale`. `POST /api/v1/review/{id}/resolve` takes `{action, ...params}`, and returns 204 or 409.
 
-- [ ] **Step 1: Write failing tests**: `test_patch_category_learns_rule`, `test_patch_trip_locks`, `test_patch_kind_transfer_requires_pair_with`, `test_resolve_stale_409`. Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Commit** "Let the app recategorise, tag trips and resolve the inbox".
+- [x] **Step 1: Write failing tests**: `test_patch_category_learns_rule`, `test_patch_trip_locks`, `test_patch_kind_transfer_requires_pair_with`, `test_resolve_stale_409`. Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Commit** "Let the app recategorise, tag trips and resolve the inbox".
 
 ### Task 13.2: Budgets, trips, subscriptions, valuations and devices
 

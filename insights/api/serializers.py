@@ -197,3 +197,10 @@ class SpendingSerializer(serializers.Serializer[Any]):
 
     def get_month(self, obj: SpendBreakdown) -> str:
         return obj.month.strftime("%Y-%m")
+
+
+class ReviewResolveSerializer(serializers.Serializer[Any]):
+    """The body of a resolve. The other keys depend on the action and are checked by the
+    service: category_id and apply_to_similar, other_id, or kind."""
+
+    action = serializers.CharField(max_length=30)

@@ -17,7 +17,7 @@ from django.utils import timezone
 from ledger.domain.learning import LearnedState, learn
 from ledger.domain.links import Leg, transfer_pair_errors
 from ledger.domain.rules import fold
-from ledger.models import Category, FlowKind, Rule, Transaction, TransferPair
+from ledger.models import Category, FlowKind, Rule, Transaction, TransferPair, Trip
 from ledger.services.categorise import _RULE_SOURCES, CATEGORISED_KINDS
 from spending.errors import SafeError
 
@@ -218,3 +218,15 @@ def set_kind(txn_id: int, kind: str, *, require_pending: bool = True) -> None:
             ]
         )
         logger.info("review: set_kind txn=%s", txn_id)
+
+
+def set_trip(txn_id: int, trip_id: int | None) -> None:
+    """Put a row on a trip, or take it off one, and lock it against the trips stage."""
+    with transaction.atomic():
+        row = _locked(txn_id)
+        if trip_id is not None and not Trip.objects.filter(id=trip_id).exists():
+            raise ValidationError({"trip": "This trip does not exist."}, code="invalid")
+        row.trip_id = trip_id
+        row.trip_locked = True
+        row.save(update_fields=["trip", "trip_locked", "updated_at"])
+        logger.info("review: set_trip txn=%s", txn_id)

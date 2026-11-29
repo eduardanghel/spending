@@ -3,8 +3,10 @@
 import datetime as dt
 import re
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework import status
 from rest_framework.exceptions import ParseError, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -18,13 +20,16 @@ from insights.api.serializers import (
     NetWorthSerializer,
     ReviewItemSerializer,
     ReviewPageSerializer,
+    ReviewResolveSerializer,
     SpendingSerializer,
     SubscriptionSerializer,
     SummarySerializer,
     WidgetSerializer,
 )
+from insights.services.review import resolve
 from ledger import selectors as ledger_selectors
-from spending.api import KeysetPagination
+from ledger.services.review import ReviewStale
+from spending.api import KeysetPagination, validation_error
 
 _MONTH = re.compile(r"(\d{4})-(\d{2})")
 
@@ -209,3 +214,34 @@ class SpendingView(APIView):
             raise ParseError(f"by must be one of: {', '.join(ledger_selectors.BREAKDOWNS)}.")
         report = ledger_selectors.spend_breakdown(month, by=by, today=today)
         return Response(SpendingSerializer(report).data)
+
+
+class ReviewResolveView(APIView):
+    @extend_schema(
+        request=ReviewResolveSerializer,
+        responses={204: None, 409: None},
+        operation_id="review_resolve",
+        summary="Resolve an inbox item",
+        description=(
+            "Confirms or corrects one item from `GET /review`: set its category (optionally "
+            "for similar rows too), pair a transfer with its other leg, or say what kind it "
+            "is. Answers 409 when the item was already resolved."
+        ),
+    )
+    def post(self, request: Request, item_id: str) -> Response:
+        body = ReviewResolveSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        params = {k: v for k, v in dict(body.initial_data).items() if k != "action"}
+        if "item_id" in params:
+            # The id is in the URL. A body key of the same name would clash with the call.
+            raise ValidationError({"item_id": "Not taken by this action."})
+        try:
+            resolve(item_id, body.validated_data["action"], **params)
+        except DjangoValidationError as exc:
+            raise validation_error(exc) from None
+        except ReviewStale:
+            return Response(
+                {"detail": "This item is no longer waiting for review."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)

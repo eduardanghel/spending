@@ -12,56 +12,6 @@ info:
   title: Spending API, planned endpoints
   version: '1'
 paths:
-  /api/v1/transactions/{id}:
-    patch:
-      operationId: edit_transaction
-      tags: [planned]
-      summary: Edit a transaction
-      description: |-
-        Recategorise, put on or take off a trip, or mark as a transfer or not. Only the
-        fields sent are applied. With `apply_to_similar`, a new category also becomes a rule
-        for similar rows. Answers 409 when the row changed under you.
-
-        Planned in M4, issue #143 (PR #204 is building it).
-      x-planned: {milestone: M4, issue: 143}
-      parameters:
-      - {in: path, name: id, required: true, schema: {type: integer}}
-      requestBody:
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/TransactionEdit'}
-      responses:
-        '200':
-          description: The row as it is now.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Transaction'}
-        '409':
-          description: The row changed since it was read.
-  /api/v1/review/{item_id}/resolve:
-    post:
-      operationId: review_resolve
-      tags: [planned]
-      summary: Resolve an inbox item
-      description: |-
-        Confirms or corrects one item from `GET /review`: set its category (optionally for
-        similar rows too), pair a transfer with its other leg, or say what kind it is.
-        Answers 409 when the item was already resolved.
-
-        Planned in M4, issue #143 (PR #204 is building it).
-      x-planned: {milestone: M4, issue: 143}
-      parameters:
-      - {in: path, name: item_id, required: true, schema: {type: string}}
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/ReviewResolve'}
-      responses:
-        '204':
-          description: Resolved.
-        '409':
-          description: The item is stale.
   /api/v1/budgets:
     put:
       operationId: set_budgets
@@ -232,23 +182,6 @@ paths:
           description: The file couldn't be read, with a code saying why.
 components:
   schemas:
-    TransactionEdit:
-      type: object
-      description: Only the fields sent are applied.
-      properties:
-        category: {type: integer, minimum: 1}
-        apply_to_similar: {type: boolean}
-        trip: {type: integer, minimum: 1, nullable: true}
-        kind: {type: string, description: 'Transfer or not, as a flow kind.'}
-        pair_with: {type: integer, minimum: 1, description: The other leg of a transfer.}
-    ReviewResolve:
-      type: object
-      description: |-
-        The other keys depend on the action: category_id and apply_to_similar, other_id,
-        or kind.
-      properties:
-        action: {type: string}
-      required: [action]
     BudgetsEdit:
       type: object
       properties:

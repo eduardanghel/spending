@@ -231,6 +231,40 @@ paths:
               schema:
                 $ref: '#/components/schemas/ReviewPage'
           description: ''
+  /api/v1/review/{item_id}/resolve:
+    post:
+      operationId: review_resolve
+      description: 'Confirms or corrects one item from `GET /review`: set its category
+        (optionally for similar rows too), pair a transfer with its other leg, or
+        say what kind it is. Answers 409 when the item was already resolved.'
+      summary: Resolve an inbox item
+      parameters:
+      - in: path
+        name: item_id
+        schema:
+          type: string
+        required: true
+      tags:
+      - review
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewResolve'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ReviewResolve'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ReviewResolve'
+        required: true
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: No response body
+        '409':
+          description: No response body
   /api/v1/spending:
     get:
       operationId: spending
@@ -368,6 +402,44 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedTransactionList'
           description: ''
+  /api/v1/transactions/{id}:
+    patch:
+      operationId: edit_transaction
+      description: Recategorise, put on or take off a trip, or mark as a transfer
+        or not. Only the fields sent are applied. With `apply_to_similar`, a new category
+        also becomes a rule for similar rows. Answers 409 when the row changed under
+        you.
+      summary: Edit a transaction
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - transactions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedTransactionEdit'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedTransactionEdit'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedTransactionEdit'
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transaction'
+          description: ''
+        '409':
+          description: No response body
   /api/v1/trips:
     get:
       operationId: trips
@@ -786,6 +858,31 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Transaction'
+    PatchedTransactionEdit:
+      type: object
+      description: The body of PATCH. Only the fields sent are applied.
+      properties:
+        category:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+        apply_to_similar:
+          type: boolean
+        trip:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+          nullable: true
+        kind:
+          type: string
+          maxLength: 30
+        pair_with:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
     Ref:
       type: object
       properties:
@@ -868,6 +965,17 @@ components:
       - count
       - next
       - results
+    ReviewResolve:
+      type: object
+      description: |-
+        The body of a resolve. The other keys depend on the action and are checked by the
+        service: category_id and apply_to_similar, other_id, or kind.
+      properties:
+        action:
+          type: string
+          maxLength: 30
+      required:
+      - action
     SpendGroup:
       type: object
       properties:
