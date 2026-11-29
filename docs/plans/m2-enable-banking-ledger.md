@@ -682,13 +682,13 @@ descriptor; that is withdrawn.)
   and the function serves later connectors. Don't invent field names. No descriptor
   parsing, no fallback to the institution's country.
 
-- [ ] **Step 1: Write the failing tests** — merchant: whitespace collapse; a long value
+- [x] **Step 1: Write the failing tests** — merchant: whitespace collapse; a long value
   truncated; blank stays blank. Country: `"FR"`, `"FRA"`, `"250"` and `"France"` give
   `"FR"`; `"gb"` gives `"GB"`; `"Atlantis"`, `""` and `None` give `""`. A test asserts
   `ledger/domain/merchant.py` and `country.py` hold no list or set literal of
   place, merchant or country names.
-- [ ] **Step 2–4:** fail, implement, pass (`uv run pytest tests/ledger/domain -v`).
-- [ ] **Step 5: Commit** — `Take merchant and country from the provider's own fields`
+- [x] **Step 2–4:** fail, implement, pass (`uv run pytest tests/ledger/domain -v`).
+- [x] **Step 5: Commit** — `Take merchant and country from the provider's own fields`
 
 ### Task 3.3: The normalise stage
 
