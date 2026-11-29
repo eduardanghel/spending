@@ -191,7 +191,7 @@ pension entry on prod; after chunks 2–5 reach prod).
   `ValueError`; strips `'`, `,` (when `decimal="."`), spaces and a leading currency symbol
   `$ £ €`; refuses empty, exponent and extra decimals).
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `statement_account_id("mt940", "CH9300762011623852957")` starts with `"f-"`, is 34
     characters, is stable, and differs for family `"alpian_pdf"`.
   - `occurrences` of rows `[A, B, A, A]` (A identical) is `[0, 0, 1, 2]`; descriptions
@@ -203,10 +203,10 @@ pension entry on prod; after chunks 2–5 reach prod).
     `parse_amount("1.005", "GBP")` raises; `parse_amount("1E3", "GBP")` raises;
     `parse_amount("", "GBP")` raises; `parse_amount("$1,234.56", "USD") == 123456`.
   - `StatementError("balance_mismatch")` is a `SafeError` and `str()` is the code.
-- [ ] **Step 2:** `uv run pytest tests/connections/domain/test_statements.py -v` — FAIL.
-- [ ] **Step 3: Implement** the module. Add it to the float scanner's module list.
-- [ ] **Step 4:** run again plus `uv run pytest tests/connections -v` — PASS.
-- [ ] **Step 5: Commit** `Model parsed statements as pure data`.
+- [x] **Step 2:** `uv run pytest tests/connections/domain/test_statements.py -v` — FAIL.
+- [x] **Step 3: Implement** the module. Add it to the float scanner's module list.
+- [x] **Step 4:** run again plus `uv run pytest tests/connections -v` — PASS.
+- [x] **Step 5: Commit** `Model parsed statements as pure data`.
 
 ### Task 2.2: Importer registry and the MT940 importer
 
@@ -234,7 +234,7 @@ pension entry on prod; after chunks 2–5 reach prod).
 | `bad_balance.mt940` | as `statement` | as `statement` | 3149,84 |
 | `new_year.mt940` | C 2026-12-30 0,00 | 12-31 value, entry 0102 → booked 2027-01-02 · C 10,00 NMSC 0007 | C 2027-01-02 10,00 |
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_detects_mt940`: `importer_for("x.sta", statement)` is the MT940 importer;
     `importer_for("x.csv", b"a,b\n")` raises `unknown_format`.
   - `test_parses_statement`: one account, `type="current"`, currency CHF, five rows;
@@ -246,12 +246,12 @@ pension entry on prod; after chunks 2–5 reach prod).
   - `test_balance_mismatch_refused`: `bad_balance.mt940` raises `StatementError("balance_mismatch")`.
   - `test_no_entries_refused`: `empty.mt940` (header and balances only) raises `no_accounts`.
   - `test_reversal_signs`: an `RC` entry is negative, `RD` positive.
-- [ ] **Step 2:** `uv run pytest tests/connections/test_mt940_importer.py -v` — FAIL.
-- [ ] **Step 3: Implement** with `mt940.models.Transactions` on the decoded text
+- [x] **Step 2:** `uv run pytest tests/connections/test_mt940_importer.py -v` — FAIL.
+- [x] **Step 3: Implement** with `mt940.models.Transactions` on the decoded text
   (`latin-1`). Description = supplementary details and `:86:` text joined by a space,
   whitespace collapsed; merchant = description. Account name `"Account …" + last 4 of IBAN`.
-- [ ] **Step 4:** run again — PASS. Add a Ruling for `mt-940` to the PR summary.
-- [ ] **Step 5: Commit** `Parse MT940 statements and check their balances`.
+- [x] **Step 4:** run again — PASS. Add a Ruling for `mt-940` to the PR summary.
+- [x] **Step 5: Commit** `Parse MT940 statements and check their balances`.
 
 ### Task 2.3: Normalise reads stored files
 
@@ -269,7 +269,7 @@ pension entry on prod; after chunks 2–5 reach prod).
   and `file_bytes(payload: Mapping[str, Any]) -> bytes` in `connections/domain/raw.py`;
   normalise counts `too_old`, `file_records`, `balances`.
 
-- [ ] **Step 1: Write failing tests** (a file `RawRecord` built with `file_payload` from
+- [x] **Step 1: Write failing tests** (a file `RawRecord` built with `file_payload` from
   `statement.mt940`, `fetched_at=2026-11-15T12:00Z`, account already created):
   - `test_file_record_makes_rows_and_snapshot`: five transactions with `value_on` set and
     `status=booked`; one `BalanceSnapshot(as_of=2026-10-31, amount=314985)`.
@@ -281,15 +281,15 @@ pension entry on prod; after chunks 2–5 reach prod).
     connection whose institution has `connector_type="file"` raises `NormaliseError`.
   - `test_record_locked_once`: a record with `normalised_at` set is skipped when
     `since is None` even if listed (simulates the inline-import race).
-- [ ] **Step 2:** `uv run pytest tests/ledger/test_normalise_files.py -v` — FAIL.
-- [ ] **Step 3: Implement.** `_record_ids` takes kinds `transactions` and `file`; each
+- [x] **Step 2:** `uv run pytest tests/ledger/test_normalise_files.py -v` — FAIL.
+- [x] **Step 3: Implement.** `_record_ids` takes kinds `transactions` and `file`; each
   record is fetched with `select_for_update()`. A file record: `importer_named(...)`,
   `parse(file_bytes(...))`, then per statement account map rows to
   `NormalisedTransaction` (with `occurrence` from `occurrences`), drop `too_old` rows, call
   `_apply` with a `ParsedWindow`, and `write_snapshot` the closing balance. `_transaction`
   passes `occurrence` and `value_on`; add `value_on` to `_UPDATE_FIELDS`.
-- [ ] **Step 4:** `uv run pytest tests/ledger -v` — PASS (M2 tests unchanged).
-- [ ] **Step 5: Commit** `Normalise stored statement files like BankSync windows`.
+- [x] **Step 4:** `uv run pytest tests/ledger -v` — PASS (M2 tests unchanged).
+- [x] **Step 5: Commit** `Normalise stored statement files like BankSync windows`.
 
 ### Task 2.4: The import service and command
 
@@ -308,7 +308,7 @@ pension entry on prod; after chunks 2–5 reach prod).
   `manage.py import_statement PATH [--connection ID | --institution NAME] [--now ISO]`
   printing the counts as `key=value` lines and exiting 1 on a refusal.
 
-- [ ] **Step 1: Write failing tests** (all with fixed `now`):
+- [x] **Step 1: Write failing tests** (all with fixed `now`):
   - `test_first_import_needs_a_home`: no connection or name → `StatementError("unknown_account")`,
     no `RawRecord`, no `Account`.
   - `test_new_institution_created`: `new_institution="acc-UBS"` creates
@@ -335,12 +335,12 @@ pension entry on prod; after chunks 2–5 reach prod).
     later import leaves his name. An account still carrying the importer's own name is
     updated if the importer's name changes.
   - `test_command_prints_counts`: `call_command("import_statement", path, "--institution", "x", "--now", "2026-11-15T12:00:00Z")` prints `new=5`.
-- [ ] **Step 2:** `uv run pytest tests/ledger/test_imports.py -v` — FAIL.
-- [ ] **Step 3: Implement** in the order of S§4.2's flow. Count duplicates by querying
+- [x] **Step 2:** `uv run pytest tests/ledger/test_imports.py -v` — FAIL.
+- [x] **Step 3: Implement** in the order of S§4.2's flow. Count duplicates by querying
   existing `dedupe_hash`es for the incoming rows before normalising. Log one INFO line per
   import: format, size, connection id, counts.
-- [ ] **Step 4:** `make check` — PASS (import-linter must accept `ledger → spending.locks`).
-- [ ] **Step 5: Commit** `Import statement files into the ledger`.
+- [x] **Step 4:** `make check` — PASS (import-linter must accept `ledger → spending.locks`).
+- [x] **Step 5: Commit** `Import statement files into the ledger`.
 
 ### Task 2.5: The admin import page
 
@@ -349,7 +349,7 @@ pension entry on prod; after chunks 2–5 reach prod).
 - Create: `ledger/forms.py` (`ImportForm`), `ledger/templates/admin/ledger/import.html`
 - Test: `tests/ledger/test_import_admin.py`
 
-- [ ] **Step 1: Write failing tests** with the admin test client (superuser):
+- [x] **Step 1: Write failing tests** with the admin test client (superuser):
   - GET `/admin/ledger/transaction/import/` is 200 and lists only `connector_type="file"`
     connections in the choice.
   - POST with `statement.mt940` and a new institution name shows `5 new`, `0 duplicates`
@@ -359,9 +359,9 @@ pension entry on prod; after chunks 2–5 reach prod).
   - POST with both a connection and a new name is a form error.
   - A non-admin request is 403 (existing IAP middleware behaviour).
   - The page escapes an institution name containing `<b>`.
-- [ ] **Step 2:** run — FAIL. **Step 3:** implement; `ImportForm` passes `now=None`.
+- [x] **Step 2:** run — FAIL. **Step 3:** implement; `ImportForm` passes `now=None`.
   One plain sentence per `StatementError` code, in a dict in `ledger/forms.py`.
-- [ ] **Step 4:** run — PASS. **Step 5: Commit** `Add a statement import page to the admin`.
+- [x] **Step 4:** run — PASS. **Step 5: Commit** `Add a statement import page to the admin`.
 
 ### Task 2.6: Acceptance checks for chunk 2
 
@@ -371,15 +371,15 @@ pension entry on prod; after chunks 2–5 reach prod).
   institutions), `tests/acceptance/test_imports.py`
 - Create: `tests/acceptance/fixtures/statements/` (copies of the MT940 fixtures)
 
-- [ ] **Step 1:** `test_mt940_import_on_staging`: import `statement.mt940` with
+- [x] **Step 1:** `test_mt940_import_on_staging`: import `statement.mt940` with
   `new_institution="acceptance-<uuid>"` and fixed `now`; assert 5 rows and the snapshot;
   re-import → `already_imported`; `overlap.mt940` → `new == 1`; then run `normalise`,
   `fx`, `transfers`, `flow_kind` with `StageContext(connection_ids=[id])` and assert no
   imported row has `amount_reporting` NULL; finally re-run `normalise` with
   `since=2026-10-01` and assert the row state is unchanged. Clean up in `finally`.
-- [ ] **Step 2:** `test_import_page_behind_iap`: `fetch(admin_url + "/admin/ledger/transaction/import/", follow_redirects=False)` is a 302 to `accounts.google.com` or 401/403.
-- [ ] **Step 3:** run locally as in task 1.4, step 3. `make check` — PASS.
-- [ ] **Step 4: Commit** `Check statement imports on staging`.
+- [x] **Step 2:** `test_import_page_behind_iap`: `fetch(admin_url + "/admin/ledger/transaction/import/", follow_redirects=False)` is a 302 to `accounts.google.com` or 401/403.
+- [x] **Step 3:** run locally as in task 1.4, step 3. `make check` — PASS.
+- [x] **Step 4: Commit** `Check statement imports on staging`.
 
 ---
 

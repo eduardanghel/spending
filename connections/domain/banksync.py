@@ -10,6 +10,7 @@ from typing import Any
 from connections.connectors.base import AccountInfo, ConnectorError
 from connections.domain.hints import FlowHint
 from connections.domain.ids import ID_RE
+from connections.domain.statements import Rejected
 from spending.money import currency_code, minor_units
 
 # Keys are case-folded with "-", "_" and spaces removed (see _normalise).
@@ -128,7 +129,7 @@ def connection_status(connection_status: Mapping[str, Any] | None) -> tuple[str,
 
 @dataclass(frozen=True, slots=True)
 class NormalisedTransaction:
-    external_id: str
+    external_id: str | None  # BankSync always sends one; a statement file may not
     booked_on: date
     amount: int  # minor units, negative is money out
     currency: str
@@ -141,12 +142,10 @@ class NormalisedTransaction:
     location: str | None = None
     # "" or a FlowHint value, from the row's documented `type` only.
     flow_hint: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class Rejected:
-    index: int
-    reason: str  # ambiguous_direction | amount_mismatch | bad_currency | bad_precision | bad_row
+    value_on: date | None = None
+    # The row's position among identical rows of its read, for `dedupe_hash` when it has
+    # no external id. BankSync rows always have one.
+    occurrence: int = 0
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,19 +1,4 @@
-import os
-
-import pytest
-
 from tests.acceptance.conftest import Fetch
-
-
-@pytest.fixture(scope="session")
-def admin_url() -> str:
-    url = os.environ.get("ADMIN_URL", "")
-    if not url:
-        pytest.fail(
-            "ADMIN_URL is not set; Terraform sets it on the acceptance job, "
-            "so the admin service is missing or the job is stale"
-        )
-    return url.rstrip("/")
 
 
 def test_admin_url_set(admin_url: str) -> None:

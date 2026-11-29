@@ -108,6 +108,11 @@ class Account(models.Model):
     connection = models.ForeignKey(Connection, on_delete=models.PROTECT, related_name="accounts")
     external_id = models.CharField(max_length=255, help_text="Provider's account id")
     name = models.CharField(max_length=200)
+    # A file import renames the account only while `name` still equals this, so a rename
+    # in the admin sticks.
+    provider_name = models.CharField(
+        max_length=200, blank=True, db_default="", help_text="The name the provider last gave"
+    )
     type = models.CharField(max_length=20, choices=Type.choices)
     currency = models.CharField(max_length=3)
     is_active = models.BooleanField(default=True)

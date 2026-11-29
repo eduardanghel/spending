@@ -1,0 +1,127 @@
+"""Statement imports into a throwaway file institution, deleted afterwards.
+
+The acceptance suite sets Django up in a fixture, after this module is imported, so
+Django models and services are only imported inside functions.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from tests.acceptance.scenario import LOCK_WAIT_SECONDS
+
+if TYPE_CHECKING:
+    from django.db.models import QuerySet
+
+STATEMENTS_DIR = Path(__file__).parent / "fixtures" / "statements"
+# Every throwaway institution's name starts with this, so a killed run's can be found.
+INSTITUTION_PREFIX = "acceptance-"
+# The records' fetched_at, so the October 2026 fixtures never age out of the 12 months kept.
+NOW = datetime(2026, 11, 15, 12, tzinfo=UTC)
+
+
+def statement_account_ids(filename: str, data: bytes) -> list[str]:
+    """The account keys a statement file's accounts get, from its own importer."""
+    from connections.connectors.files import importer_for
+
+    return [account.external_id for account in importer_for(filename, data).parse(data).accounts]
+
+
+def _rows(institution_ids: Sequence[int]) -> dict[str, QuerySet[Any]]:
+    """Every row a throwaway import can leave behind, in the order they must be deleted."""
+    from django.db.models import Q
+
+    from connections.models import Account, BalanceSnapshot, Connection, Institution, RawRecord
+    from ledger.models import RefundLink, Transaction, TransferPair
+    from notify.models import Notification
+
+    connections = Connection.objects.filter(institution_id__in=institution_ids)
+    connection_ids = list(connections.values_list("id", flat=True))
+    txns = Transaction.objects.filter(account__connection_id__in=connection_ids)
+    notes = Q(pk__in=[])
+    for cid in connection_ids:
+        notes |= Q(dedupe_key__startswith=f"sync_issue:{cid}:")
+    return {
+        "transfer_pairs": TransferPair.objects.filter(Q(out_txn__in=txns) | Q(in_txn__in=txns)),
+        "refund_links": RefundLink.objects.filter(
+            Q(refund_txn__in=txns) | Q(original_txn__in=txns)
+        ),
+        "transactions": txns,
+        "snapshots": BalanceSnapshot.objects.filter(account__connection_id__in=connection_ids),
+        "raw_records": RawRecord.objects.filter(connection_id__in=connection_ids),
+        "notifications": Notification.objects.filter(notes),
+        "accounts": Account.objects.filter(connection_id__in=connection_ids),
+        "connections": connections,
+        "institutions": Institution.objects.filter(id__in=institution_ids),
+    }
+
+
+def _delete(institution_ids: Sequence[int]) -> None:
+    for rows in _rows(institution_ids).values():
+        rows.delete()
+
+
+def _delete_stale_imports(account_ids: Sequence[str]) -> None:
+    """Delete what a killed earlier run left: throwaway file institutions holding these accounts.
+
+    The fixtures' account keys are the same on every run, so a leftover would refuse the
+    next run's import as `account_conflict`.
+    """
+    from connections.models import Account, ConnectorType
+
+    stale = Account.objects.filter(
+        external_id__in=account_ids,
+        connection__institution__connector_type=ConnectorType.FILE,
+        connection__institution__name__startswith=INSTITUTION_PREFIX,
+    )
+    _delete(list(stale.values_list("connection__institution_id", flat=True).distinct()))
+
+
+@dataclass(frozen=True, slots=True)
+class Throwaway:
+    institution: str  # the name to pass as `new_institution`
+
+    def rows(self) -> dict[str, QuerySet[Any]]:
+        from connections.models import Institution
+
+        ids = list(Institution.objects.filter(name=self.institution).values_list("id", flat=True))
+        return _rows(ids)
+
+    def leftovers(self) -> dict[str, int]:
+        counts = {name: qs.count() for name, qs in self.rows().items()}
+        return {name: n for name, n in counts.items() if n}
+
+
+@contextmanager
+def throwaway_import(account_ids: Sequence[str]) -> Iterator[Throwaway]:
+    """A fresh institution name to import into, under the sync lock; its rows go on exit.
+
+    The lock keeps a scheduled sync from running its stages over the rows mid-test. The
+    import service tries the same lock from the same database session, which Postgres
+    grants again, so its inline normalise still runs.
+    """
+    from spending.locks import job_lock
+
+    throwaway = Throwaway(f"{INSTITUTION_PREFIX}{uuid.uuid4().hex}")
+    with job_lock("sync", wait_seconds=LOCK_WAIT_SECONDS) as got:
+        if not got:
+            pytest.fail(
+                f"another sync held the job lock for {LOCK_WAIT_SECONDS}s; the import "
+                "check can't run alongside it"
+            )
+        try:
+            _delete_stale_imports(account_ids)
+            yield throwaway
+        finally:
+            # By name, so an institution the import created is found even if the test
+            # failed before it learnt the connection id.
+            for rows in throwaway.rows().values():
+                rows.delete()

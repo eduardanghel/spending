@@ -94,14 +94,31 @@ def _count_store(counts: Counter[str], connection: Connection, raw: RawPayload) 
     counts["raw_stored" if store_raw(connection, raw) else "raw_unchanged"] += 1
 
 
-def _upsert_account(connection: Connection, info: AccountInfo, counts: Counter[str]) -> None:
+def upsert_account(
+    connection: Connection,
+    info: AccountInfo,
+    counts: Counter[str],
+    *,
+    keep_renamed: bool = False,
+) -> bool:
+    """Create or update the connection's account for `info`. True if it was created.
+
+    With `keep_renamed`, a name that no longer matches the one the provider last gave was
+    set by hand, and stays.
+    """
     account = Account.objects.filter(connection=connection, external_id=info.external_id).first()
     if account is not None:
         # The type and active flag may have been set by hand in the admin: never overwrite.
-        if (account.name, account.currency) != (info.name, info.currency):
-            account.name, account.currency = info.name, info.currency
-            account.save(update_fields=["name", "currency"])
-        return
+        renamed = keep_renamed and account.name != account.provider_name
+        name = account.name if renamed else info.name
+        if (account.name, account.currency, account.provider_name) != (
+            name,
+            info.currency,
+            info.name,
+        ):
+            account.name, account.currency, account.provider_name = name, info.currency, info.name
+            account.save(update_fields=["name", "currency", "provider_name"])
+        return False
     if info.type is None:
         logger.warning(
             "connection %s account %s has unknown type %r; created inactive",
@@ -114,10 +131,12 @@ def _upsert_account(connection: Connection, info: AccountInfo, counts: Counter[s
         connection=connection,
         external_id=info.external_id,
         name=info.name,
+        provider_name=info.name,
         currency=info.currency,
         type=info.type or Account.Type.CURRENT,
         is_active=info.type is not None,
     )
+    return True
 
 
 def _has_stored_rows(connection: Connection, account: Account) -> bool:
@@ -178,7 +197,7 @@ def ingest_connection(
         with transaction.atomic():
             _count_store(counts, connection, raw_accounts)
             for info in infos:
-                _upsert_account(connection, info, counts)
+                upsert_account(connection, info, counts)
         counts["accounts"] += len(infos)
         listed = [info.external_id for info in infos]
         accounts = Account.objects.filter(

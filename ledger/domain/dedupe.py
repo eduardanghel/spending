@@ -3,6 +3,8 @@
 import hashlib
 from datetime import date
 
+from connections.domain.statements import normalise_description
+
 
 def dedupe_hash(
     *,
@@ -26,6 +28,6 @@ def dedupe_hash(
     if external_id:
         key = "id:" + external_id
     else:
-        norm = " ".join(description.casefold().split())
+        norm = normalise_description(description)
         key = f"content:{booked_on.isoformat()}|{amount}|{currency}|{norm}|{occurrence}"
     return hashlib.sha256(key.encode()).hexdigest()

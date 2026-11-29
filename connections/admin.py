@@ -23,6 +23,7 @@ class AccountAdmin(admin.ModelAdmin[Account]):
     list_display = ("name", "type", "currency", "connection", "is_active")
     list_filter = ("type", "currency", "is_active", "connection__institution")
     search_fields = ("name",)
+    readonly_fields = ("provider_name",)
 
 
 @admin.register(BalanceSnapshot)

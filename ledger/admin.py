@@ -2,11 +2,14 @@ from datetime import date, timedelta
 
 from django import forms
 from django.contrib import admin
+from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
 from django.template.response import TemplateResponse
 from django.urls import URLPattern, path
 from django.utils import timezone
 
+from connections.domain.statements import StatementError
+from ledger.forms import ImportForm, import_error_message, other_counts
 from ledger.models import Category, FxRate, RefundLink, Rule, Transaction, TransferPair, Trip
 from ledger.selectors import reconcile
 
@@ -93,7 +96,38 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
             self.admin_site.admin_view(self.reconciliation_view),
             name="ledger_transaction_reconciliation",
         )
-        return [custom, *super().get_urls()]
+        upload = path(
+            "import/",
+            self.admin_site.admin_view(self.import_view),
+            name="ledger_transaction_import",
+        )
+        return [custom, upload, *super().get_urls()]
+
+    def import_view(self, request: HttpRequest) -> HttpResponse:
+        if not self.has_add_permission(request):
+            raise PermissionDenied
+        result = error = None
+        if request.method == "POST":
+            form = ImportForm(request.POST, request.FILES)
+            if form.is_valid():
+                try:
+                    result = form.run()
+                except StatementError as exc:
+                    error = import_error_message(exc)
+                else:
+                    form = ImportForm()
+        else:
+            form = ImportForm()
+        context = {
+            **self.admin_site.each_context(request),
+            "title": "Import a statement",
+            "opts": self.model._meta,
+            "form": form,
+            "result": result,
+            "other_counts": other_counts(result) if result else [],
+            "error": error,
+        }
+        return TemplateResponse(request, "admin/ledger/import.html", context)
 
     def reconciliation_view(self, request: HttpRequest) -> HttpResponse:
         if "from" in request.GET or "to" in request.GET:

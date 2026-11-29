@@ -95,6 +95,17 @@ def fetch(api_url: str) -> Fetch:
 
 
 @pytest.fixture(scope="session")
+def admin_url() -> str:
+    url = os.environ.get("ADMIN_URL", "")
+    if not url:
+        pytest.fail(
+            "ADMIN_URL is not set; Terraform sets it on the acceptance job, "
+            "so the admin service is missing or the job is stale"
+        )
+    return url.rstrip("/")
+
+
+@pytest.fixture(scope="session")
 def get(fetch: Fetch) -> Get:
     """GET a path on the deployed API and return (status, parsed JSON or text)."""
 

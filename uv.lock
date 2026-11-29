@@ -862,6 +862,15 @@ wheels = [
 ]
 
 [[package]]
+name = "mt-940"
+version = "5.1.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/58/62/c204df04ddf2fcaae60412075d714bf49941be0b1ea378848de3af4f9ccf/mt_940-5.1.3.tar.gz", hash = "sha256:bb165c60c828cfa741515caf947535d8682451a088cc06b5d81df26b5a84b851", size = 199592, upload-time = "2026-10-28T00:33:20.073Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/76/a9/eec419a2adcd8eb6ab847686c642ccc4d6f8160d58a9fc0d1f4b22326f74/mt_940-5.1.3-py3-none-any.whl", hash = "sha256:36d8e3fa6683600b90ce3c63016489f16c31cc7c7e003baf80d060aac876c25e", size = 48821, upload-time = "2026-10-28T00:33:18.602Z" },
+]
+
+[[package]]
 name = "mypy"
 version = "2.4.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1184,6 +1193,7 @@ dependencies = [
     { name = "gunicorn" },
     { name = "httpx" },
     { name = "iso4217" },
+    { name = "mt-940" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pycountry" },
     { name = "tzdata" },
@@ -1214,6 +1224,7 @@ requires-dist = [
     { name = "gunicorn", specifier = ">=27.0.1" },
     { name = "httpx", specifier = ">=0.28.1,<0.30" },
     { name = "iso4217", specifier = ">=1.16.20260101" },
+    { name = "mt-940", specifier = ">=5.1.3" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
     { name = "pycountry", specifier = ">=26.2.16" },
     { name = "tzdata", specifier = ">=2026.6" },

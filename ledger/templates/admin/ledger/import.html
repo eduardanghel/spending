@@ -1,0 +1,41 @@
+{% extends "admin/base_site.html" %}
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">Home</a> &rsaquo;
+  <a href="{% url 'admin:ledger_transaction_changelist' %}">Transactions</a> &rsaquo; Import a statement
+</div>
+{% endblock %}
+{% block content %}
+{% if error %}<p class="errornote">{{ error }}</p>{% endif %}
+{% if result %}
+{% with c=result.counts %}
+{% if result.already_imported %}
+<p>This file was already imported, so nothing changed.</p>
+{% else %}
+<h2>Imported ({{ result.format }})</h2>
+<ul>
+  <li>{{ c.rows }} rows parsed</li>
+  <li>{{ c.new }} new</li>
+  <li>{{ c.duplicates }} duplicates</li>
+  <li>{{ c.too_old }} too old</li>
+  <li>{{ c.pending_skipped }} pending skipped</li>
+  {% for label, value in other_counts %}<li>{{ value }} {{ label }}</li>{% endfor %}
+  <li>{{ c.balances }} balances written</li>
+  <li>{{ c.accounts_created }} accounts created</li>
+</ul>
+{% if result.failed %}
+<p>The file is stored, but applying it hit an error. The next sync will retry it, and the error is in the logs.</p>
+{% elif result.normalised %}
+<p>FX and transfers run at the next sync.</p>
+{% else %}
+<p>A sync is running right now and will apply this file. FX and transfers run at the next sync.</p>
+{% endif %}
+{% endif %}
+{% endwith %}
+{% endif %}
+<form method="post" enctype="multipart/form-data">
+  {% csrf_token %}
+  {{ form.as_p }}
+  <input type="submit" value="Import">
+</form>
+{% endblock %}

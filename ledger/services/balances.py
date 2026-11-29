@@ -8,19 +8,18 @@ import logging
 from collections import Counter
 from datetime import date, datetime, time
 
-from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from connections.domain.banksync import ParsedBalance, parse_balance
-from connections.models import Account, BalanceSnapshot, RawRecord
+from connections.domain.banksync import parse_balance
+from connections.models import Account, RawRecord
 from ledger.pipeline import StageContext, StageResult
 from ledger.services.failures import record_connection_failure
+from ledger.services.snapshots import write_snapshot
 
 logger = logging.getLogger(__name__)
 
 NAME = "balances"
-_OWED = (Account.Type.CARD, Account.Type.LOAN)
 _ALWAYS_COUNTED = ("records", "snapshots", "no_amount", "no_account", "rejected_bad_balance")
 
 
@@ -78,35 +77,8 @@ def _snapshot_record(record: RawRecord, counts: Counter[str]) -> bool:
             if parsed is None:
                 counts["no_amount"] += 1
             else:
-                _write(account, parsed)
+                write_snapshot(account, parsed.as_of, parsed.amount, parsed.currency)
                 counts["snapshots"] += 1
     record.normalised_at = timezone.now()
     record.save(update_fields=["normalised_at"])
     return bad
-
-
-def _write(account: Account, parsed: ParsedBalance) -> None:
-    amount = -abs(parsed.amount) if account.type in _OWED else parsed.amount
-    reporting = settings.REPORTING_CURRENCY
-    existing = BalanceSnapshot.objects.filter(account=account, as_of=parsed.as_of).first()
-    converted: tuple[int | None, str] = (None, "")  # the FX stage converts the rest
-    if parsed.currency == reporting:
-        converted = (amount, reporting)
-    elif (
-        existing is not None
-        and (existing.amount, existing.currency) == (amount, parsed.currency)
-        and existing.reporting_currency == reporting
-    ):
-        # Unchanged read: keep the conversion the FX stage made, unless it was made into
-        # a reporting currency that is no longer the setting.
-        converted = (existing.amount_reporting, existing.reporting_currency)
-    BalanceSnapshot.objects.update_or_create(
-        account=account,
-        as_of=parsed.as_of,
-        defaults={
-            "amount": amount,
-            "currency": parsed.currency,
-            "amount_reporting": converted[0],
-            "reporting_currency": converted[1],
-        },
-    )
