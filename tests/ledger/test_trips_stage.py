@@ -459,3 +459,43 @@ def test_rows_on_a_plain_auto_trip_elsewhere_still_move() -> None:
     trip = Trip.objects.get()
     assert trip.id != elsewhere.id
     assert {_trip_of(r) for r in jp} == {trip.id}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_rename_landing_mid_run_keeps_the_new_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from django.db import connection
+
+    import ledger.services.trips as stage
+
+    _home()
+    a = _account()
+    _japan(a)
+    trip = Trip.objects.create(name="Old name", auto_name="Old name", start=SEP, source="auto")
+    renamed = threading.Event()
+
+    def rename() -> None:
+        try:
+            # What TripAdmin.save_model writes for a rename, from its own connection.
+            Trip.objects.filter(id=trip.id).update(name="Tokyo", name_edited=True)
+            renamed.set()
+        finally:
+            connection.close()
+
+    real = stage._candidates
+    renamer = threading.Thread(target=rename)
+
+    def candidates_then_rename(ctx: StageContext) -> list[Trip]:
+        found = real(ctx)  # the stage has read the trip, name_edited still False
+        renamer.start()
+        # The rename has to wait for the stage's row lock, so it can't land before the write.
+        assert not renamed.wait(0.5), "the rename landed while the stage held the trip"
+        return found
+
+    monkeypatch.setattr(stage, "_candidates", candidates_then_rename)
+    _run()
+    renamer.join(5)
+    assert renamed.is_set()
+    trip.refresh_from_db()
+    assert (trip.name, trip.name_edited, trip.auto_name) == ("Tokyo", True, "Japan, Sep 2026")

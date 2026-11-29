@@ -58,14 +58,22 @@ def _overlap(span: Span, trip: Trip, today: date) -> int:
 
 
 def _candidates(ctx: StageContext) -> list[Trip]:
-    auto = Trip.objects.filter(source=Trip.Source.AUTO).order_by("id")
+    """The auto trips this run owns, row-locked so an admin rename can't land mid-run."""
+    auto = Trip.objects.filter(source=Trip.Source.AUTO)
     if ctx.connection_ids:
         in_scope = Q(transactions__account__connection_id__in=ctx.connection_ids)
-        auto = auto.annotate(
-            inside=Count("transactions", filter=in_scope),
-            outside=Count("transactions", filter=~in_scope),
-        ).filter(inside__gt=0, outside=0)
-    return list(auto)
+        ids = (
+            auto.annotate(
+                inside=Count("transactions", filter=in_scope),
+                outside=Count("transactions", filter=~in_scope),
+            )
+            .filter(inside__gt=0, outside=0)
+            .values("id")
+        )
+        auto = Trip.objects.filter(id__in=ids, source=Trip.Source.AUTO)
+    # NO KEY UPDATE still blocks a rename, but not a row being pointed at the trip meanwhile
+    # (its foreign key check takes KEY SHARE), which would deadlock with the stage's writes.
+    return list(auto.select_for_update(no_key=True, of=("self",)).order_by("id"))
 
 
 def _worth_pairing(
