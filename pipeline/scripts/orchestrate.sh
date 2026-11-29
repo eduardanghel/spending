@@ -13,7 +13,12 @@
 #   2. Release work blocked by a pipeline bug that has since closed, or whose fix merged,
 #      and hold or release work around Eddie's priority issue (hold.py: held PRs and partial
 #      builds take no steps). Then the next step of every agent PR is worked out, and the
-#      oldest PR that's green, approved and mergeable is merged, then staging deployed.
+#      oldest PR that's ready is merged, then staging deployed. Ready means green, approved,
+#      mergeable, no unread feedback from Eddie, staging not broken, fewer than
+#      MAX_UNDEPLOYED merged PRs waiting for a deploy (none at all for a migration), and on
+#      top of the current staging. Only the deploy fix merges while staging is broken, and
+#      nothing does while it waits for verification. An approved PR that's behind staging is
+#      sent to be rebased, and nothing else merges that pass.
 #   3. Merged plan PR not yet applied                           -> create/rewrite issues
 #      (and Eddie's merged correction: its corrections file, if it has one)
 #   4. Last staging deploy failed                               -> file a bug
@@ -458,9 +463,10 @@ classify_pr() {  # $1 = PR
   pr_step[$pr]=$s; pr_ci[$pr]=$ci
 }
 
-# CI green + review approved + mergeable. It merges and deploys, and always ends the pass.
-merge_pr() {  # $1 = PR
-  local pr="$1" info sha seen linked unread title why err bug branch issue files
+# The merge queue picked this PR. Unless Eddie left feedback no review has read, it merges
+# and deploys, and always ends the pass.
+merge_pr() {  # $1 = PR, $2 = the files it changes
+  local pr="$1" info sha seen linked unread title why err bug branch issue
   info=$(snap --argjson n "$pr" '.prs[] | select(.number == $n)')
   sha=$(jq -r .headRefOid <<<"$info")
   # Feedback from Eddie that no review has read yet: it landed after the last review
@@ -504,8 +510,7 @@ merge_pr() {  # $1 = PR
     fi
   fi
   # Docs-only merges (plans, spec amendments) ship nothing, so skip the deploy.
-  files=$(gh pr view "$pr" -R "$R" --json files --jq '.files[].path')
-  if grep -qvE '^docs/|\.md$' <<<"$files"; then
+  if ships <<<"$2"; then
     deploy
   else
     log "PR #$pr changed docs only; no deploy needed"
@@ -514,12 +519,109 @@ merge_pr() {  # $1 = PR
   exit 0
 }
 
+# Whether a list of files, on stdin, changes anything a deploy ships.
+ships() { awk 'NF && !/^docs\// && !/\.md$/ { f = 1 } END { exit !f }'; }
+
+# The rebase workflow brings an approved PR that's behind up to the current staging. Its CI
+# runs again on the new head, and that run wakes us.
+request_rebase() {  # $1 = PR
+  log "PR #$1 is behind staging; asking for a rebase before it merges"
+  act gh workflow run rebase.yml -R "$R" --ref staging -f pr="$1"
+}
+
+# Merged agent PRs that no successful deploy has taken yet, from staging's first-parent
+# history since the last good deploy. Docs-only merges never deploy, so they don't count.
+# Only merge_pr writes a "(#N)" subject, so each one counts. A "Merge pull request #N"
+# (Eddie merging by hand) counts unless the snapshot knows N isn't an agent PR. When the
+# history can't be read, the queue counts as full: nothing merges blind. queued_migration
+# says whether one of them carries a migration, which has to deploy on its own.
+MAX_UNDEPLOYED=10
+STAGING=refs/remotes/origin/staging
+undeployed=$MAX_UNDEPLOYED
+queued_migration=false
+has_migration() { awk '/(^|\/)migrations\// { f = 1 } END { exit !f }'; }
+count_undeployed() {
+  local last merges others h subj n files
+  local ours='\(#([0-9]+)\)$' github='^Merge pull request #([0-9]+) '
+  undeployed=$MAX_UNDEPLOYED
+  last=$(snap '.deploys.last_success_sha // empty')
+  if [ -z "$last" ]; then log "no successful staging deploy found; counting the deploy queue as full"; return; fi
+  if ! git fetch --quiet origin "+refs/heads/staging:$STAGING" || ! git cat-file -e "$last^{commit}" 2>/dev/null; then
+    log "couldn't read staging's history since the last good deploy (${last:0:7}); counting the deploy queue as full"
+    return
+  fi
+  # A file, not a pipe into the loop, so a failing git log stops the pass instead of counting 0.
+  merges=$(mktemp)
+  git log --merges --first-parent --format='%H %s' "$last..$STAGING" > "$merges"
+  # Merged PRs the snapshot knows aren't agent PRs.
+  others=$(snap -c '[.merged_prs[] | select(.headRefName | test("^claude/issue-[0-9]+$") | not) | .number]')
+  undeployed=0
+  while read -r h subj; do
+    [ -n "$h" ] || continue
+    if [[ "$subj" =~ $ours ]]; then :
+    elif [[ "$subj" =~ $github ]]; then
+      n="${BASH_REMATCH[1]}"
+      if jq -e --argjson n "$n" 'index($n) != null' <<<"$others" >/dev/null; then continue; fi
+    else continue
+    fi
+    files=$(git diff --no-renames --name-only "$h^1" "$h")
+    if ships <<<"$files"; then
+      undeployed=$((undeployed + 1))
+      if has_migration <<<"$files"; then queued_migration=true; fi
+    fi
+  done < "$merges"
+}
+
+# At most one merge a pass: the oldest approved PR that's ready. The deploy fix is the only
+# way staging gets unbroken, so it skips the gates that wait on a deploy. Anything that
+# can't be checked stops the merge for this pass.
+merge_next() {
+  local approved="" pr info sha linked deploy_fix gate="" files where
+  for pr in $agent_prs; do
+    if [ "${pr_step[$pr]}" = merge ]; then approved+="$pr "; fi
+  done
+  [ -n "$approved" ] || return 0
+  if [ "$(issues_with deploy-failure verifying | jq length)" != 0 ]; then
+    log "a deploy fix is waiting for verification; nothing merges until it's verified"; return 0
+  fi
+  count_undeployed
+  # A cancelled deploy since the failure leaves staging as broken as it was.
+  if [ "$(snap '.deploys.last_decisive_conclusion // empty')" = failure ]; then
+    gate="staging is broken (the last deploy failed)"
+  elif [ "$undeployed" -ge "$MAX_UNDEPLOYED" ]; then
+    gate="$undeployed merged PRs wait for a deploy"
+  elif [ "$queued_migration" = true ]; then
+    gate="a merged migration waits to deploy on its own"
+  fi
+  if [ -n "$gate" ]; then log "$gate; only the deploy fix may merge"; fi
+  for pr in $approved; do
+    info=$(snap --argjson n "$pr" '.prs[] | select(.number == $n)')
+    sha=$(jq -r .headRefOid <<<"$info")
+    linked=$(jq -r '.headRefName | capture("^claude/issue-(?<n>[0-9]+)$").n' <<<"$info")
+    deploy_fix=false
+    if [ -n "$linked" ] && [ "$(issues_with deploy-failure | jq --argjson n "$linked" '[.[] | select(.number == $n)] | length')" != 0 ]; then
+      deploy_fix=true
+    fi
+    if [ -n "$gate" ] && [ "$deploy_fix" = false ]; then continue; fi
+    if ! git fetch --quiet origin "+refs/heads/staging:$STAGING" "$sha" || ! files=$(git diff --no-renames --name-only "$STAGING...$sha"); then
+      log "PR #$pr: couldn't read what it changes; no merge this pass"; return 0
+    fi
+    # Expand, then contract in a later deploy: a migration goes out in a deploy of its own.
+    if [ "$deploy_fix" = false ] && [ "$undeployed" -gt 0 ] && has_migration <<<"$files"; then
+      log "PR #$pr adds a migration, so it waits until no merged PR is waiting to deploy ($undeployed are)"; continue
+    fi
+    if ! where=$("$HERE/behind.sh" "$sha"); then
+      log "PR #$pr: couldn't tell whether it's on top of staging; no merge this pass"; return 0
+    fi
+    # Merging it now would skip the checks against what staging has become.
+    if [ "$where" = behind ]; then request_rebase "$pr"; return 0; fi
+    merge_pr "$pr" "$files"
+  done
+}
+
 agent_prs=$(snap '[.prs[] | select([.labels[].name] | index("agent-pr"))] | sort_by(.number) | .[].number')
 for pr in $agent_prs; do classify_pr "$pr"; done
-# At most one merge a pass, the oldest PR ready for one.
-for pr in $agent_prs; do
-  if [ "${pr_step[$pr]}" = merge ]; then merge_pr "$pr"; fi
-done
+merge_next
 
 # --- 3. Merged plans not yet applied (e.g. a previous apply failed) ---------------
 for n in $(issues_with kind:plan | jq '.[] | select([.labels[].name] | (index("needs-human") or index("hold")) | not) | .number'); do

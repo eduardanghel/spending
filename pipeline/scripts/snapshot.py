@@ -176,10 +176,13 @@ def shape_deploys(runs: list[dict[str, Any]]) -> dict[str, Any]:
     done = [r for r in runs if r.get("status") == "completed"]
     success = next((r for r in done if r.get("conclusion") == "success"), None)
     last = done[0] if done else None
+    # A cancelled deploy says nothing about whether staging works, so it can't hide a failure.
+    decisive = next((r for r in done if r.get("conclusion") != "cancelled"), None)
     keys = ("conclusion", "headSha", "databaseId", "url", "createdAt")
     return {
         "last_success_sha": success["headSha"] if success else None,
         "last_conclusion": last["conclusion"] if last else None,
+        "last_decisive_conclusion": decisive["conclusion"] if decisive else None,
         "last": {k: last.get(k) for k in keys} if last else None,
         "running": any(r.get("status") == "in_progress" for r in runs),
         "pending": any(r.get("status") not in ("completed", "in_progress") for r in runs),

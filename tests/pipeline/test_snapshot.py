@@ -341,6 +341,7 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
     assert snap["deploys"] == {
         "last_success_sha": "d1",
         "last_conclusion": "failure",
+        "last_decisive_conclusion": "failure",
         "last": {
             "conclusion": "failure",
             "headSha": "d2",
@@ -429,10 +430,21 @@ def test_snapshot_with_no_deploys(tmp_path: Path) -> None:
     assert snap["deploys"] == {
         "last_success_sha": None,
         "last_conclusion": None,
+        "last_decisive_conclusion": None,
         "last": None,
         "running": False,
         "pending": False,
     }
+
+
+def test_cancelled_deploy_does_not_hide_a_failure(tmp_path: Path) -> None:
+    # A deploy cancelled after a failure didn't fix anything, so staging is still broken.
+    responses = _responses()
+    cancelled = {**responses["runs_deploy-staging.yml"][2], "conclusion": "cancelled"}
+    responses["runs_deploy-staging.yml"][2:2] = [{**cancelled, "databaseId": 599}]
+    snap, _ = _run(tmp_path, responses)
+    assert snap["deploys"]["last_conclusion"] == "cancelled"
+    assert snap["deploys"]["last_decisive_conclusion"] == "failure"
 
 
 def test_statuses_only_from_the_head(tmp_path: Path) -> None:

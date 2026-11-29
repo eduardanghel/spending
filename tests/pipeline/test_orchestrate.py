@@ -1,9 +1,10 @@
 """orchestrate.sh, one dry-run pass against a fake GitHub.
 
 The fake gh answers reads from a JSON state file and applies --jq with the real jq, as gh
-does. hold.py and pipeline_bug.py are stubbed: they have tests of their own. In a dry run
-every write goes through act, which logs it as "orchestrator: → gh ...", so the tests
-assert on those lines.
+does. A fake git answers the merge step's history reads from the same file. hold.py,
+pipeline_bug.py, behind.sh and owner-feedback.sh are stubbed: they have tests of their own.
+In a dry run every write goes through act, which logs it as "orchestrator: → gh ...", so
+the tests assert on those lines.
 """
 
 import json
@@ -161,6 +162,48 @@ if os.environ.get("FAKE_BUG_LOGS"):
 print("0")
 """
 
+# The orchestrator's git reads, from the state's "git" key:
+#   merges: "sha subject" lines on staging's first-parent history since the last deploy
+#   merge_files: {merge sha: files it changed}; any other merge changed app code
+#   pr_files: {PR head sha: files the PR changes}
+#   missing: commits the checkout doesn't have
+FAKE_GIT = r"""#!/usr/bin/env python3
+import json, os, sys
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write("git " + " ".join(args) + "\n")
+with open(os.environ["FAKE_STATE"]) as f:
+    git = json.load(f).get("git", {})
+if args[0] == "fetch":
+    sys.exit(0)
+if args[0] == "cat-file":
+    sys.exit(1 if args[-1].removesuffix("^{commit}") in git.get("missing", []) else 0)
+if args[0] == "log":
+    for line in git.get("merges", []):
+        print(line)
+    sys.exit(0)
+if args[0] == "diff":
+    revs = [a for a in args[1:] if not a.startswith("-")]
+    if len(revs) == 1:  # base...head: what the PR changes
+        files = git.get("pr_files", {}).get(revs[0].split("...")[1], ["ledger/rules.py"])
+    else:  # a merge commit's first parent against it
+        files = git.get("merge_files", {}).get(revs[1], ["ledger/views.py"])
+    print("\n".join(files))
+    sys.exit(0)
+sys.exit(f"fake git: unexpected call {' '.join(args)}")
+"""
+
+# Heads listed in FAKE_BEHIND are behind staging.
+FAKE_BEHIND_SH = """#!/usr/bin/env bash
+case " ${FAKE_BEHIND:-} " in *" $1 "*) echo behind ;; *) echo current ;; esac
+"""
+
+# Eddie's feedback on the PR, as owner-feedback.sh prints it.
+FAKE_OWNER_FEEDBACK = """#!/usr/bin/env bash
+echo "${FAKE_FEEDBACK:-[]}"
+"""
+
 FAKE_HOLD = """import os
 if os.environ.get("FAKE_HOLDING"):
     with open(os.environ["HOLD_ACTIVE_FILE"], "w") as f:
@@ -220,10 +263,14 @@ def _run(
     shutil.copy(SCRIPTS / "snapshot.py", scripts / "snapshot.py")
     (scripts / "pipeline_bug.py").write_text(FAKE_PIPELINE_BUG)
     (scripts / "hold.py").write_text(FAKE_HOLD)
+    for name, text in (("behind.sh", FAKE_BEHIND_SH), ("owner-feedback.sh", FAKE_OWNER_FEEDBACK)):
+        (scripts / name).write_text(text)
+        (scripts / name).chmod(0o755)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "gh").write_text(FAKE_GH)
-    (bin_dir / "gh").chmod(0o755)
+    for name, text in (("gh", FAKE_GH), ("git", FAKE_GIT)):
+        (bin_dir / name).write_text(text)
+        (bin_dir / name).chmod(0o755)
     (tmp_path / "state.json").write_text(json.dumps(state))
     log = tmp_path / "calls.log"
     log.touch()
@@ -928,3 +975,200 @@ def test_fresh_verify_is_left(tmp_path: Path) -> None:
     result, _ = _run(tmp_path / "b", _state([fresh]))
     assert result.returncode == 0, result.stderr
     assert _started(result) == ["verify #7"]
+
+
+# --- merges: one at a time, on top of the current staging --------------------------------
+
+
+def _approved(
+    *pairs: tuple[int, int], issues: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """Agent PRs (number, issue) that are green, approved and mergeable."""
+    green = _green_prs(*pairs)
+    state = _state(issues or [], prs=green["prs"])
+    state["runs"]["ci.yml"] = green["ci"]
+    state["statuses"] = {
+        f"sha{n}": [{"context": "agent-review", "state": "success"}] for n, _ in pairs
+    }
+    return state
+
+
+def _merged(result: subprocess.CompletedProcess[str]) -> list[str]:
+    return [a.split()[3] for a in _acts(result) if a.startswith("gh pr merge")]
+
+
+def _undeployed(state: dict[str, Any], *prs: int) -> None:
+    """Agent PRs merged into staging since the last successful deploy."""
+    state["prs"] += [_pr(n, 100 + n, "agent-pr", state="MERGED") for n in prs]
+    state["git"] = {"merges": [f"m{n} PR {n} (#{n})" for n in prs]}
+
+
+def _rebase(pr: int) -> str:
+    return f"gh workflow run rebase.yml -R o/r --ref staging -f pr={pr}"
+
+
+DEPLOY = "gh workflow run deploy-staging.yml -R o/r --ref staging"
+
+
+def test_merge_needs_only_the_plain_budget_floor(tmp_path: Path) -> None:
+    # 300 left with four runs in flight is too little to start a run, but a merge only
+    # needs the plain floor of 200.
+    state = _approved((40, 4))
+    _in_flight(state, *[("build", n) for n in range(50, 54)])
+    state["rate_remaining"] = 300
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["40"]
+
+
+def test_merge_oldest_ready_only(tmp_path: Path) -> None:
+    state = _approved((21, 2), (22, 3))
+    state["prs"].insert(0, _pr(20, 1, "agent-pr", "held"))  # older, but held
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["21"]
+    acts = _acts(result)
+    assert any("--match-head-commit sha21" in a for a in acts), acts
+    assert "gh issue edit 2 -R o/r --add-label verifying --remove-label ready" in acts
+    assert DEPLOY in acts
+
+
+def test_no_merge_at_ten_undeployed(tmp_path: Path) -> None:
+    state = _approved((40, 4))
+    _undeployed(state, *range(20, 30))
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
+    assert "10 merged PRs wait for a deploy" in result.stdout
+
+    # Nine is still under the cap.
+    state = _approved((40, 4))
+    _undeployed(state, *range(20, 29))
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["40"]
+
+
+def test_undeployed_counts_only_agent_prs_that_ship(tmp_path: Path) -> None:
+    # Eddie's own PRs aren't counted, nor docs-only merges, which never deploy.
+    state = _approved((40, 4))
+    _undeployed(state, *range(20, 29))
+    state["prs"].append({**_pr(30, 130, state="MERGED"), "headRefName": "eddie/tweak"})
+    state["git"]["merges"] += ["m30 Merge pull request #30 from o/eddie/tweak", "m31 Plan (#31)"]
+    state["prs"].append(_pr(31, 131, "agent-pr", state="MERGED"))
+    state["git"]["merge_files"] = {"m31": ["docs/plans/m2.md", "docs/plans/m2.issues.json"]}
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["40"]
+
+
+def test_undeployed_counts_prs_it_cannot_place(tmp_path: Path) -> None:
+    # Only merge_pr writes "(#N)", so those always count, even past the snapshot's 100
+    # merged PRs. A hand merge of a PR the snapshot doesn't know counts too.
+    state = _approved((40, 4))
+    _undeployed(state, *range(20, 28))
+    state["git"]["merges"] += ["m5 Old PR (#5)", "m6 Merge pull request #6 from o/claude/issue-1"]
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
+    assert "10 merged PRs wait for a deploy" in result.stdout
+
+
+def test_undeployed_migration_holds_the_queue(tmp_path: Path) -> None:
+    # A merged migration that hasn't deployed yet must go out on its own.
+    state = _approved((40, 4))
+    _undeployed(state, 20)
+    state["git"]["merge_files"] = {"m20": ["ledger/migrations/0002_rules.py"]}
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
+    assert "a merged migration waits to deploy on its own" in result.stdout
+
+
+def test_cancelled_deploy_does_not_hide_a_broken_staging(tmp_path: Path) -> None:
+    state = _approved((40, 4), issues=[_issue(6, "ready", "bug", "deploy-failure")])
+    _broken(state)
+    cancelled = {"status": "completed", "conclusion": "cancelled", "headSha": "u", "databaseId": 3}
+    state["runs"]["deploy-staging.yml"].insert(0, cancelled)
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
+    assert "staging is broken" in result.stdout
+
+
+def test_unknown_deploy_sha_fails_closed(tmp_path: Path) -> None:
+    # The last good deploy isn't in the checkout's history, so the queue can't be counted.
+    state = _approved((40, 4))
+    state["git"] = {"missing": ["s"]}
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
+
+
+def test_migration_waits_for_empty_queue(tmp_path: Path) -> None:
+    # The migration has to deploy on its own, so it waits; the next PR in line doesn't.
+    state = _approved((40, 4), (41, 5))
+    _undeployed(state, 20)
+    state["git"]["pr_files"] = {"sha40": ["ledger/models.py", "ledger/migrations/0002_rules.py"]}
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["41"]
+    assert "PR #40 adds a migration" in result.stdout
+
+    state = _approved((40, 4), (41, 5))
+    state["git"] = {"pr_files": {"sha40": ["ledger/migrations/0002_rules.py"]}}
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["40"]
+
+
+def test_behind_pr_gets_rebase_not_merge(tmp_path: Path) -> None:
+    state = _approved((40, 4), (41, 5))
+    result, _ = _run(tmp_path, state, FAKE_BEHIND="sha40")
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
+    assert _rebase(40) in _acts(result)
+    assert _rebase(41) not in _acts(result)
+
+
+def test_unread_feedback_stops_the_merge(tmp_path: Path) -> None:
+    state = _approved((40, 4))
+    feedback = json.dumps([{"at": "2026-11-29T10:00:00Z", "url": "u", "where": "", "body": "x"}])
+    result, _ = _run(tmp_path, state, FAKE_FEEDBACK=feedback)
+    assert result.returncode == 10, result.stderr
+    assert _merged(result) == []
+    assert "gh pr edit 40 -R o/r --add-label eddie --add-label eddie-new" in _acts(result)
+
+
+def _broken(state: dict[str, Any]) -> None:
+    failed = {"status": "completed", "conclusion": "failure", "headSha": "t", "databaseId": 2}
+    state["runs"]["deploy-staging.yml"].insert(0, failed)
+
+
+def test_no_merge_while_staging_is_broken(tmp_path: Path) -> None:
+    state = _approved((40, 4), issues=[_issue(6, "ready", "bug", "deploy-failure")])
+    _broken(state)
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
+    assert "staging is broken" in result.stdout
+
+
+def test_deploy_fix_merges_while_staging_is_broken(tmp_path: Path) -> None:
+    # Only the fix can unbreak staging, so the deploy queue and its migration don't hold it.
+    issues = [_issue(6, "ready", "bug", "deploy-failure")]
+    state = _approved((40, 4), (41, 6), issues=issues)
+    _broken(state)
+    _undeployed(state, *range(20, 30))
+    state["git"]["pr_files"] = {"sha41": ["ledger/migrations/0003_fix.py"]}
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["41"]
+
+
+def test_no_merge_while_deploy_fix_verifies(tmp_path: Path) -> None:
+    issues = [_issue(6, "verifying", "bug", "deploy-failure")]
+    state = _approved((40, 4), issues=issues)
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == []
