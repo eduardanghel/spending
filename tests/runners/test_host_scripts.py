@@ -10,6 +10,7 @@ FORWARD rules first.
 
 import ipaddress
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -353,3 +354,11 @@ def test_shellcheck() -> None:
         ["shellcheck", "-S", "warning", *map(str, SCRIPTS)], capture_output=True, text=True
     )
     assert done.returncode == 0, done.stdout
+
+
+def test_runner_image_has_the_tools_jobs_expect() -> None:
+    # GitHub's hosted image ships these, and jobs call them without a setup step.
+    # bubblewrap is what Claude Code needs to scrub env in review and arbitrate runs.
+    dockerfile = (HOST.parent / "image" / "Dockerfile").read_text()
+    for tool in ("make", "unzip", "git", "gh", "jq", "python3", "bubblewrap"):
+        assert re.search(rf"\b{re.escape(tool)}\b", dockerfile), tool
