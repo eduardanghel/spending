@@ -32,6 +32,10 @@ class StageError(SafeError):
     """A stage found a bug-level problem and stops the run. Message: ids, codes, counts only."""
 
 
+class NormaliseError(StageError):
+    """A stored transaction window is malformed: a bug, not a bank outage. Message: its id."""
+
+
 class StageFailed(Exception):
     def __init__(self, stage: str, results: list[StageResult]) -> None:
         super().__init__(f"stage {stage} failed")

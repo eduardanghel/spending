@@ -708,9 +708,9 @@ descriptor; that is withdrawn.)
   `record_connection_failure`; the stage's `ok` is then False.
 - Counts: `records`, `upserted`, `changed`, `pending_replaced`, `pending_swept`, `rejected_*`.
 
-- [ ] **Step 1: Write the failing tests** (DB): `test_upsert_is_idempotent` (normalise the same record twice, by resetting `normalised_at`: same rows, same ids); `test_changed_amount_clears_gbp_and_auto_pair` (and keeps a manual pair); `test_pending_replaced_by_posted_link`; `test_pending_without_link_is_swept`; `test_booked_rows_are_never_swept`; `test_rerun_with_since_in_fetch_order_ends_in_latest_state` (records A (pending) then B (posted): reprocessing both with `since` leaves only the posted row); `test_rejected_row_marks_connection_but_keeps_others`; `test_merchant_and_country_from_provider_fields` (no location field gives a blank country, never the institution's); `test_flow_kind_and_review_fields_untouched`.
-- [ ] **Step 2–4:** fail, implement, pass (`uv run pytest tests/ledger -v`).
-- [ ] **Step 5: Commit** — `Turn stored BankSync windows into transactions`
+- [x] **Step 1: Write the failing tests** (DB): `test_upsert_is_idempotent` (normalise the same record twice, by resetting `normalised_at`: same rows, same ids); `test_changed_amount_clears_the_conversion_and_auto_pair` (and keeps a manual pair); `test_pending_replaced_by_posted_link`; `test_pending_without_link_is_swept`; `test_booked_rows_are_never_swept`; `test_rerun_with_since_in_fetch_order_ends_in_latest_state` (records A (pending) then B (posted): reprocessing both with `since` leaves only the posted row); `test_rejected_row_marks_connection_but_keeps_others`; `test_merchant_and_country_from_provider_fields` (no location field gives a blank country, never the institution's); `test_flow_kind_and_review_fields_untouched`.
+- [x] **Step 2–4:** fail, implement, pass (`uv run pytest tests/ledger -v`).
+- [x] **Step 5: Commit** — `Turn stored BankSync windows into transactions`
 
 ### Task 3.4: The balances stage
 
