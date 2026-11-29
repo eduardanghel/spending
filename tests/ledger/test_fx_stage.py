@@ -213,6 +213,24 @@ def test_a_card_row_uses_its_own_amount_with_no_rate_fetch() -> None:
     assert _fx(row) == (-1800, "GBP", Decimal("0.9000000000"), "card")
 
 
+def test_a_windowed_rerun_counts_no_card_row_it_leaves_unchanged() -> None:
+    row = _card_row(_account("CHF"))
+    window = {"since": FRI - timedelta(days=3), "until": MON}
+    assert _run(_no_fetch(), MON, **window) == (True, _counts(converted_card=1))
+    # The window puts the converted row back in scope, but there is nothing to change.
+    assert _run(_no_fetch(), MON, **window) == (True, _counts())
+    assert _fx(row) == (-1800, "GBP", Decimal("0.9000000000"), "card")
+
+
+def test_a_windowed_rerun_still_rewrites_a_card_row_whose_values_drifted() -> None:
+    row = _card_row(_account("CHF"))
+    window = {"since": FRI - timedelta(days=3), "until": MON}
+    _run(_no_fetch(), MON, **window)
+    Transaction.objects.filter(id=row.id).update(fx_rate=Decimal("0.5"))
+    assert _run(_no_fetch(), MON, **window) == (True, _counts(converted_card=1))
+    assert _fx(row) == (-1800, "GBP", Decimal("0.9000000000"), "card")
+
+
 @override_settings(REPORTING_CURRENCY="EUR")
 def test_a_card_row_converted_for_another_reporting_currency_reconverts_at_ecb() -> None:
     row = _card_row(_account("CHF"))
