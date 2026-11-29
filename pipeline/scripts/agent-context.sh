@@ -4,7 +4,7 @@
 #   agent-report.sh acts on: eddie_gathered, eddie_cutoff, has_eddie_section,
 #   has_correction_section, correction_none, correction_error. The markers are outputs, not
 #   only files, because the agent can rewrite files (and failures.md quotes CI logs).
-# Env: MODE (plan|build|review|fix|arbitrate|rebase|verify), NUMBER, GITHUB_REPOSITORY, GH_TOKEN
+# Env: MODE (plan|build|review|fix|arbitrate|rebase|verify|human), NUMBER, GITHUB_REPOSITORY, GH_TOKEN
 # Runs from a staging checkout with full history (all branches fetched).
 set -euo pipefail
 R="$GITHUB_REPOSITORY"
@@ -225,6 +225,13 @@ case "$MODE" in
     out branch staging; out checkout staging
     out sha "$(gh run list -R "$R" --workflow deploy-staging.yml --branch staging --status success --limit 1 --json headSha --jq '.[0].headSha')"
     out model claude-opus-5-5; out max_turns 150
+    ;;
+  human)
+    # Eddie's reply on a human-task issue: the issue and every comment, nothing to push.
+    gh issue view "$NUMBER" -R "$R" --json number,title,body,labels,milestone,comments > .agent/task.json
+    out branch staging; out checkout staging
+    out sha "$(gh run list -R "$R" --workflow deploy-staging.yml --branch staging --status success --limit 1 --json headSha --jq '.[0].headSha // empty')"
+    out model claude-sonnet-5-5; out max_turns 40
     ;;
   *) echo "unknown mode $MODE" >&2; exit 1 ;;
 esac

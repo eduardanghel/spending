@@ -9,6 +9,7 @@ run-name: "Agent ${{ inputs.mode }} #${{ inputs.number }}"
 #   arbitrate (PR): after 3 fix rounds, rule on open findings: park them, or one final fix
 #   rebase (PR):    the PR conflicts with staging; rebase it, keeping every commit's intent
 #   verify (issue): check acceptance criteria on staging after deploy
+#   human  (issue): read Eddie's reply on a human-task issue against its steps
 # Scripts and prompts live in pipeline/ (agents fix them through PRs). Only the workflow YAML
 # and the scripts that guard the security model, in .github/workflows/scripts/, are human-only.
 # Interactive @claude mentions are in claude-mention.yml.
@@ -32,10 +33,10 @@ on:
     inputs:
       mode:
         type: choice
-        options: [plan, build, review, fix, arbitrate, rebase, verify]
+        options: [plan, build, review, fix, arbitrate, rebase, verify, human]
         required: true
       number:
-        description: Issue number (plan/build/verify) or PR number (review/fix/arbitrate/rebase)
+        description: Issue number (plan/build/verify/human) or PR number (review/fix/arbitrate/rebase)
         required: true
 
 permissions: {}   # each job asks for what it needs
@@ -311,7 +312,7 @@ jobs:
             --model ${{ needs.brief.outputs.model }}
             --max-turns ${{ needs.brief.outputs.max_turns }}
             --allowedTools "Bash,Read,Edit,Write,MultiEdit,Glob,Grep,WebFetch,WebSearch,TodoWrite,Task,Agent,Skill"
-            --json-schema '{"type":"object","required":["status","summary"],"properties":{"status":{"description":"Only the statuses your mode prompt names. wait is verify-only; no_change is build-only, for bugs","enum":["done","incomplete","blocked","needs_approval","approve","changes","pass","fail","wait","no_change","merge","fix"]},"title":{"type":"string","description":"PR title (plan/build): imperative, under 70 chars, human-sounding"},"summary":{"type":"string","description":"Markdown for a human reader: PR description, review, fix report or verification report, as the mode asks"},"why":{"type":"string","description":"plan/build: 2-3 sentences on why this PR exists, used as the merge commit body"},"retry_after":{"type":"string","description":"verify wait: earliest UTC time (ISO 8601) the remaining criteria can be checked"},"question":{"type":"string","description":"needs_approval/blocked: a self-contained question or request for Eddie, with options and your recommendation"},"followups":{"type":"array","description":"arbitrate: issues to file for parked findings","items":{"type":"object","required":["title","body"],"properties":{"title":{"type":"string"},"body":{"type":"string"}}}}}}'
+            --json-schema '{"type":"object","required":["status","summary"],"properties":{"status":{"description":"Only the statuses your mode prompt names. wait is verify-only; no_change is build-only, for bugs; human uses done or incomplete","enum":["done","incomplete","blocked","needs_approval","approve","changes","pass","fail","wait","no_change","merge","fix"]},"title":{"type":"string","description":"PR title (plan/build): imperative, under 70 chars, human-sounding"},"summary":{"type":"string","description":"Markdown for a human reader: PR description, review, fix report or verification report, as the mode asks"},"why":{"type":"string","description":"plan/build: 2-3 sentences on why this PR exists, used as the merge commit body"},"retry_after":{"type":"string","description":"verify wait: earliest UTC time (ISO 8601) the remaining criteria can be checked"},"question":{"type":"string","description":"needs_approval/blocked: a self-contained question or request for Eddie, with options and your recommendation"},"followups":{"type":"array","description":"arbitrate: issues to file for parked findings","items":{"type":"object","required":["title","body"],"properties":{"title":{"type":"string"},"body":{"type":"string"}}}}}}'
 
       # Everything publish needs, as files: the result can be too big for a job output.
       # The branch is bundled only if the agent left commits on it beyond staging. The

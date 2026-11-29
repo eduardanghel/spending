@@ -16,15 +16,35 @@ NEW_HEAD = "b" * 40
 
 # Each call is written as its arguments separated by \x1f, and calls by \x1e.
 FAKE_GH = r"""#!/usr/bin/env bash
+EMPTY_LABELS='{"labels":[]}'
 { printf '%s\x1f' "$@"; printf '\x1e'; } >> "$FAKE_LOG"
 case "$*" in
   "api repos/"*"/branches/"*"--silent"*) ;;
   "api repos/"*"/branches/"*) echo "${FAKE_HEAD:-}" ;;
-  "issue view"*) echo '{"labels":[]}' ;;
+  "issue view"*) echo "${FAKE_VIEW:-$EMPTY_LABELS}" ;;
+  "issue list"*|"issue create"*|"label create"*) ;;
   "pr list"*) ;;
   "pr create"*|"pr edit"*|"pr comment"*|"issue edit"*|"issue comment"*|"workflow run"*|"api"*) ;;
+  "issue close"*) ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
 esac
+"""
+
+
+# GNU `date -u -d @N +FMT` works on the runners but not on macOS: turn it into `date -r N`.
+FAKE_DATE = r"""#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = -d ] && [ "$(uname)" = Darwin ]; then
+    args=(); skip=0
+    for b in "$@"; do
+      if [ "$skip" = 1 ]; then args+=(-r "${b#@}"); skip=0
+      elif [ "$b" = -d ]; then skip=1
+      else args+=("$b"); fi
+    done
+    exec /bin/date "${args[@]}"
+  fi
+done
+exec "$(PATH=${PATH#*:} command -v date)" "$@"
 """
 
 
@@ -33,6 +53,8 @@ def _run(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess[str], 
     bin_dir.mkdir()
     (bin_dir / "gh").write_text(FAKE_GH)
     (bin_dir / "gh").chmod(0o755)
+    (bin_dir / "date").write_text(FAKE_DATE)
+    (bin_dir / "date").chmod(0o755)
     log = tmp_path / "calls.log"
     log.touch()
     result = subprocess.run(
@@ -191,3 +213,58 @@ def test_blocked_with_a_question_sends_the_question(tmp_path: Path) -> None:
     body = _ask(calls)
     assert "Can you add the key?" in body
     assert "Long report." not in body
+
+
+def test_human_done_comments_clears_needs_human_and_closes(tmp_path: Path) -> None:
+    result_file = _result_file(tmp_path, {"status": "done", "summary": "Step 1: you said so."})
+    result, calls = _run(tmp_path, MODE="human", NUMBER="89", RESULT_FILE=result_file)
+    assert result.returncode == 0, result.stderr
+    comment = next(c for c in calls if c[:2] == ["issue", "comment"])
+    assert "Step 1: you said so." in _body(comment)
+    edit = next(c for c in calls if c[:2] == ["issue", "edit"] and "needs-human" in c)
+    assert edit[edit.index("--remove-label") + 1] == "needs-human"
+    close = next(c for c in calls if c[:2] == ["issue", "close"])
+    assert close[close.index("--reason") + 1] == "completed"
+    assert calls.index(comment) < calls.index(edit) < calls.index(close)
+
+
+def test_human_incomplete_mentions_eddie_and_keeps_the_issue_open(tmp_path: Path) -> None:
+    result_file = _result_file(
+        tmp_path, {"status": "incomplete", "summary": "Still missing: the key.", "question": " "}
+    )
+    result, calls = _run(tmp_path, MODE="human", NUMBER="89", RESULT_FILE=result_file)
+    assert result.returncode == 0, result.stderr
+    comments = [c for c in calls if c[:2] == ["issue", "comment"]]
+    assert len(comments) == 1
+    assert _body(comments[0]).startswith("@owner")
+    assert "Still missing: the key." in _body(comments[0])
+    assert not any(c[:2] == ["issue", "close"] for c in calls)
+    assert not any("needs-human" in c for c in calls if c[:2] == ["issue", "edit"])
+
+
+def test_human_run_without_a_result_gives_the_reply_back(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, MODE="human", NUMBER="89", RESULT_FILE="", OUTCOME="failure")
+    assert result.returncode == 1
+    edits = [c for c in calls if c[:2] == ["issue", "edit"]]
+    assert any("--add-label" in c and "human-reply" in c for c in edits)
+    comment = next(c for c in calls if c[:2] == ["issue", "comment"])
+    assert "orchestrator will retry" not in _body(comment)
+    assert "unread" in _body(comment)
+
+
+def test_human_run_stopped_by_the_usage_limit_gives_back_reply_and_try(tmp_path: Path) -> None:
+    execution = tmp_path / "execution.json"
+    execution.write_text(json.dumps([{"result": "Claude usage limit reached|1900000000"}]))
+    result, calls = _run(
+        tmp_path,
+        MODE="human",
+        NUMBER="89",
+        RESULT_FILE="",
+        EXECUTION_FILE=str(execution),
+        FAKE_VIEW="try-2",
+    )
+    assert result.returncode == 0, result.stderr
+    edits = [c for c in calls if c[:2] == ["issue", "edit"]]
+    assert any("--remove-label" in c and "try-2" in c for c in edits)
+    assert any("--add-label" in c and "human-reply" in c for c in edits)
+    assert not any(c[:2] == ["pr", "view"] for c in calls)

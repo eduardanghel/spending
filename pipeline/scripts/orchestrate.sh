@@ -26,6 +26,7 @@
 #   5. Issue merged + deployed, awaiting verification           -> verify
 #      (unless its verifier said "not yet" and that time hasn't come)
 #   6. Milestone finished                                       -> release email
+#      Eddie's reply on a human-task issue (human-reply)            -> human (part of 7, below)
 #   7. Otherwise                                                -> next ready issue (plan or build)
 #      (a pipeline bug goes first after a deploy fix, even while parked or holding)
 #
@@ -33,7 +34,7 @@
 # pipeline bug when they fail, and are skipped while a pipeline bug for them is open.
 #
 # Labels: ready, in-progress, verifying, agent-pr, kind:plan, kind:chunk, bug,
-#         deploy-failure, needs-human, human-task, hold, draft, release, cooldown,
+#         deploy-failure, needs-human, human-task, human-reply (he replied on one), hold, draft, release, cooldown,
 #         eddie (he has commented on the PR), eddie-new (not yet handed to a fix run),
 #         priority (Eddie's correction: goes first), held (waiting for it to land),
 #         correction (released after it merged: bring in line with it),
@@ -630,6 +631,25 @@ prev_milestone_open() {  # open non-human issues in the milestone before $1
   gh issue list -R "$R" --milestone "$prev" --state open --limit 200 --json labels \
     --jq '[.[] | select([.labels[].name] | (index("human-task") or index("release") or index("tracker")) | not)] | length'
 }
+
+# Eddie replied on a human task: an agent reads it against the task's steps. Read-only and
+# cheap, so it goes before ordinary builds. It runs whatever `holding` says, since his reply
+# may be what unblocks things, but not while a deploy fix or pipeline bug is ready to start
+# (the same exclusions as the candidates above, so one parked on Eddie doesn't block it). It
+# still sits after step 2's open-PR busy exit: one thing at a time. A reply never holds or
+# parks anything.
+if ! jq -e '.[] | select([.labels[].name] | index("ready") and (index("deploy-failure") or index("pipeline")) and
+     ((index("needs-human") or index("hold") or index("held") or index("blocked-by-pipeline")) | not))' <<<"$issues" >/dev/null; then
+  reply=$(gh issue list -R "$R" --label human-task --label human-reply --state open --json number,labels \
+    --jq '[.[] | select([.labels[].name] | (index("hold") or index("held") or index("blocked-by-pipeline")) | not)] | sort_by(.number) | .[0].number // empty')
+  if [ -n "$reply" ]; then
+    log "#$reply: Eddie replied on a human task; reading it"
+    act gh issue edit "$reply" -R "$R" --remove-label human-reply
+    dispatch_capped human "$reply" issue
+    [ "$asked" = true ] && exit $AGAIN
+    exit 0
+  fi
+fi
 
 for n in $candidates; do
   issue=$(jq --argjson n "$n" '.[] | select(.number == $n)' <<<"$issues")

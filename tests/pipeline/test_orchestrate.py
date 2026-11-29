@@ -105,7 +105,11 @@ if "--open-steps" in sys.argv:
 print("0")
 """
 
-FAKE_HOLD = "pass\n"
+FAKE_HOLD = """import os
+if os.environ.get("FAKE_HOLDING"):
+    with open(os.environ["HOLD_ACTIVE_FILE"], "w") as f:
+        f.write(os.environ["FAKE_HOLDING"])
+"""
 
 
 def _labels(*names: str) -> list[dict[str, str]]:
@@ -274,6 +278,53 @@ def test_pipeline_bug_starts_while_the_lane_is_parked(tmp_path: Path) -> None:
     result, _ = _run(tmp_path / "b", _state(without, prs=parked))
     assert result.returncode == 0, result.stderr
     assert _builds(result) == []
+
+
+# --- Eddie's reply on a human task ---------------------------------------------------------
+
+HUMAN_RUN = "gh workflow run agent.yml -R o/r --ref staging -f mode=human -f number=8"
+CLEAR_REPLY = "gh issue edit 8 -R o/r --remove-label human-reply"
+
+
+def _reply(*extra: dict[str, Any]) -> list[dict[str, Any]]:
+    return [_issue(8, "human-task", "needs-human", "human-reply"), *extra]
+
+
+def test_human_reply_is_read(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _state(_reply()))
+    assert result.returncode == 0, result.stderr
+    acts = _acts(result)
+    assert CLEAR_REPLY in acts
+    assert HUMAN_RUN in acts
+    assert acts.index(CLEAR_REPLY) < acts.index(HUMAN_RUN)
+
+
+def test_human_task_without_a_reply_is_left_alone(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _state([_issue(8, "human-task", "needs-human")]))
+    assert result.returncode == 0, result.stderr
+    assert _acts(result) == []
+
+
+def test_parked_deploy_fix_does_not_block_a_human_reply(tmp_path: Path) -> None:
+    parked = _issue(6, "ready", "bug", "deploy-failure", "needs-human")
+    result, _ = _run(tmp_path, _state(_reply(parked)))
+    assert result.returncode == 0, result.stderr
+    assert HUMAN_RUN in _acts(result)
+
+
+def test_ready_deploy_fix_goes_before_a_human_reply(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _state(_reply(_issue(6, "ready", "bug", "deploy-failure"))))
+    assert result.returncode == 0, result.stderr
+    assert HUMAN_RUN not in _acts(result)
+    assert _built(result) == "6"
+
+
+def test_human_reply_is_read_during_a_priority_hold(tmp_path: Path) -> None:
+    result, _ = _run(
+        tmp_path, _state(_reply(_issue(4, "ready", "priority", "eddie"))), FAKE_HOLDING="4"
+    )
+    assert result.returncode == 0, result.stderr
+    assert HUMAN_RUN in _acts(result)
 
 
 # --- a fix Eddie merged by hand ------------------------------------------------------------

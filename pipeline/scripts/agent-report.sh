@@ -65,9 +65,13 @@ limit_reset() {  # prints the reset epoch if this run died on a usage limit, els
 if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
   when=$(date -u -d "@$reset" '+%H:%M UTC on %a %d %b')
   # This run doesn't count as an attempt.
-  if [ "$MODE" = plan ] || [ "$MODE" = build ] || [ "$MODE" = verify ]; then
+  if [ "$MODE" = plan ] || [ "$MODE" = build ] || [ "$MODE" = verify ] || [ "$MODE" = human ]; then
     last=$(gh issue view "$NUMBER" -R "$R" --json labels --jq '[.labels[].name | select(startswith("attempt-") or startswith("try-"))] | sort | last // empty')
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress ${last:+--remove-label "$last"} >/dev/null || true
+    if [ "$MODE" = human ]; then   # his reply is still unread
+      gh label create human-reply -R "$R" --color FBCA04 --force >/dev/null || true
+      gh issue edit "$NUMBER" -R "$R" --add-label human-reply >/dev/null || true
+    fi
   else
     case "$MODE" in rebase) prefix=rebase- ;; fix) prefix=fix- ;; *) prefix=try- ;; esac
     labels=$(gh pr view "$NUMBER" -R "$R" --json labels)
@@ -92,6 +96,14 @@ It resumes on its own after **$when** (the next orchestrator pass after that; at
     gh issue comment "$n" -R "$R" --body "@$OWNER Paused until $when because of the Claude usage limit. It will resume by itself." >/dev/null
   fi
   exit 0
+fi
+
+if [ -z "$status" ] && [ "$MODE" = human ]; then
+  # His reply is still unread: put the label back so the next pass retries (try-N caps it).
+  gh label create human-reply -R "$R" --color FBCA04 --force >/dev/null || true
+  gh issue edit "$NUMBER" -R "$R" --add-label human-reply >/dev/null || true
+  gh issue comment "$NUMBER" -R "$R" --body "Agent (human) ended without a result ($OUTCOME) · $run. Your reply is still unread, and it will be read again on the next pass." >/dev/null || true
+  exit 1
 fi
 
 if [ -z "$status" ]; then
@@ -323,6 +335,26 @@ $summary
 
 It will be verified again after $(date -u -d "@$after" '+%H:%M UTC on %a %d %b').
 <!-- verify-after: $after -->" >/dev/null ;;
+
+  human:done)
+    clear_tries issue
+    gh issue comment "$NUMBER" -R "$R" --body "### Done, going by your replies · $run
+
+$summary" >/dev/null
+    gh issue edit "$NUMBER" -R "$R" --remove-label needs-human >/dev/null || true
+    gh issue close "$NUMBER" -R "$R" --reason completed >/dev/null || true ;;
+
+  human:incomplete)
+    # The issue already carries needs-human, so this only asks him again, with an email.
+    clear_tries issue
+    text="$summary"
+    [ -n "${text//[[:space:]]/}" ] || text="$question"
+    [ -n "${text//[[:space:]]/}" ] || text="The agent gave no details. Its run log is linked above."
+    gh issue comment "$NUMBER" -R "$R" --body "@$OWNER **Not done yet** · $run
+
+$text
+
+_Reply here when it's sorted. Your reply is read again._" >/dev/null ;;
 
   *)
     echo "::error::unexpected result '$status' for mode $MODE"; exit 1 ;;
