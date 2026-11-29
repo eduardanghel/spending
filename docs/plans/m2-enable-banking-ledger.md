@@ -1210,9 +1210,9 @@ def reconcile(
 ) -> Reconciliation: ...
 ```
 
-- [ ] **Step 1: Failing tests** — `test_overall_equals_sum_of_accounts`, `test_drift_zero_when_balances_agree`, `test_drift_reported_when_not`, `test_no_snapshots_means_no_drift`, `test_query_count_is_bounded` (`django_assert_max_num_queries(6)` regardless of row count).
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Reconcile accounts over any date range`
+- [x] **Step 1: Failing tests** — `test_overall_equals_sum_of_accounts`, `test_drift_zero_when_balances_agree`, `test_drift_reported_when_not`, `test_no_snapshots_means_no_drift`, `test_query_count_is_bounded` (`django_assert_max_num_queries(6)` regardless of row count).
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5: Commit** — `Reconcile accounts over any date range`
 
 ### Task 6.3: The admin Reconciliation page
 

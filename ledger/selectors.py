@@ -1,0 +1,134 @@
+"""Read layer for reports. Models and domain only (architecture section 3).
+
+`reconcile` answers "do the numbers add up?" for any date range: totals per account and
+overall, plus balance drift, which is how far the bank's own balances disagree with the
+transactions we hold between two snapshots.
+"""
+
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+
+from django.conf import settings
+
+from connections.models import Account, BalanceSnapshot
+from ledger.domain.totals import BOOKED, TotalRow, Totals, totals
+from ledger.models import Transaction
+
+
+@dataclass(frozen=True, slots=True)
+class AccountReconciliation:
+    account_id: int
+    name: str
+    institution: str
+    currency: str
+    totals: Totals
+    native_net: int  # sum of booked amounts, account minor units
+    opening: tuple[date, int] | None  # newest snapshot before start, else the first in range
+    closing: tuple[date, int] | None  # newest snapshot on or before end
+    drift: int | None  # closing - opening - sum of booked in (opening day, closing day]
+    history_start: date | None
+    connection_status: str
+
+
+@dataclass(frozen=True, slots=True)
+class Reconciliation:
+    start: date
+    end: date
+    accounts: list[AccountReconciliation]
+    overall: Totals
+
+
+def reconcile(
+    start: date, end: date, *, connection_ids: Sequence[int] | None = None
+) -> Reconciliation:
+    currency = settings.REPORTING_CURRENCY
+    candidates = Account.objects.select_related("connection__institution")
+    if connection_ids is not None:
+        candidates = candidates.filter(connection_id__in=connection_ids)
+    account_list = list(candidates)
+    ids = [a.pk for a in account_list]
+
+    rows: dict[int, list[TotalRow]] = defaultdict(list)
+    native_net: dict[int, int] = defaultdict(int)
+    in_range = Transaction.objects.filter(
+        account_id__in=ids, booked_on__gte=start, booked_on__lte=end
+    ).values_list(
+        "account_id",
+        "amount_reporting",
+        "reporting_currency",
+        "amount",
+        "flow_kind",
+        "status",
+        "needs_review",
+    )
+    for account_id, amount_reporting, reporting_currency, amount, kind, status, review in in_range:
+        rows[account_id].append(
+            TotalRow(amount_reporting, reporting_currency, amount, kind, status, review)
+        )
+        if status == BOOKED:
+            native_net[account_id] += amount
+
+    included = [a for a in account_list if a.is_active or a.pk in rows]
+    included.sort(key=lambda a: (a.connection.institution.name, a.name, a.pk))
+    included_ids = [a.pk for a in included]
+
+    snapshots: dict[int, list[tuple[date, int]]] = defaultdict(list)
+    for account_id, as_of, amount in (
+        BalanceSnapshot.objects.filter(account_id__in=included_ids, as_of__lte=end)
+        .order_by("as_of")
+        .values_list("account_id", "as_of", "amount")
+    ):
+        snapshots[account_id].append((as_of, amount))
+
+    opening: dict[int, tuple[date, int]] = {}
+    closing: dict[int, tuple[date, int]] = {}
+    for account_id, snaps in snapshots.items():
+        before = [s for s in snaps if s[0] < start]
+        first = before[-1] if before else next((s for s in snaps if s[0] >= start), None)
+        if first is not None:
+            opening[account_id] = first
+            closing[account_id] = snaps[-1]
+
+    booked: dict[int, list[tuple[date, int]]] = defaultdict(list)
+    if opening:
+        earliest = min(day for day, _ in opening.values())
+        for account_id, booked_on, amount in Transaction.objects.filter(
+            account_id__in=list(opening),
+            status=BOOKED,
+            booked_on__gt=earliest,
+            booked_on__lte=end,
+        ).values_list("account_id", "booked_on", "amount"):
+            booked[account_id].append((booked_on, amount))
+
+    results: list[AccountReconciliation] = []
+    for account in included:
+        open_snap = opening.get(account.pk)
+        close_snap = closing.get(account.pk)
+        drift: int | None = None
+        if open_snap is not None and close_snap is not None:
+            between = sum(
+                amount
+                for booked_on, amount in booked.get(account.pk, [])
+                if open_snap[0] < booked_on <= close_snap[0]
+            )
+            drift = close_snap[1] - open_snap[1] - between
+        results.append(
+            AccountReconciliation(
+                account_id=account.pk,
+                name=account.name,
+                institution=account.connection.institution.name,
+                currency=account.currency,
+                totals=totals(rows.get(account.pk, []), currency=currency),
+                native_net=native_net.get(account.pk, 0),
+                opening=open_snap,
+                closing=close_snap,
+                drift=drift,
+                history_start=account.history_start,
+                connection_status=account.connection.status,
+            )
+        )
+
+    every_row = [row for r in included_ids for row in rows.get(r, [])]
+    return Reconciliation(start, end, results, totals(every_row, currency=currency))
