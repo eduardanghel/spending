@@ -286,9 +286,9 @@ the Apple sign-in settings, then clear the first inbox.
 
 - [x] **Step 1: Write the failing infra test** `test_jobs_get_categoriser_env`. Run `uv run pytest tests/test_infra_run.py -q`. Expected: FAIL.
 - [x] **Step 2: Edit Terraform**, then `terraform fmt -recursive infra`, and plan against staging (CLAUDE.md command). Expected: one IAM member added, and the env changes on `sync`, `daily`, `migrate` and `acceptance`.
-- [ ] **Step 3: Write the acceptance test** `test_real_model_categorises_synthetic_rows`. Create 2 booked GBP spend rows with merchants `f"Acceptance Bakery {uuid}"` (MCC `5462`) and `f"Acceptance Rail {uuid}"` (MCC `4111`), country `GB`. Run `FxStage, FlowKindStage, CategoriseStage()` scoped. Assert the result is `ok`, `counts["model_failed"] == 0`, and each row has `category_source == "model"` or (`category_review` and a non-null suggestion). Skip with a reason if `settings.CATEGORISER_MODEL == ""` off staging, and fail on staging.
-- [ ] **Step 4: Run** `make check`. Expected: PASS.
-- [ ] **Step 5: Commit** "Point the jobs at Gemini and check a real call on staging".
+- [x] **Step 3: Write the acceptance test** `test_real_model_categorises_synthetic_rows`. Create 2 booked GBP spend rows with merchants `f"Acceptance Bakery {uuid}"` (MCC `5462`) and `f"Acceptance Rail {uuid}"` (MCC `4111`), country `GB`. Run `FxStage, FlowKindStage, CategoriseStage()` scoped. Assert the result is `ok`, `counts["model_failed"] == 0`, and each row has `category_source == "model"` or (`category_review` and a non-null suggestion). Skip with a reason if `settings.CATEGORISER_MODEL == ""` off staging, and fail on staging.
+- [x] **Step 4: Run** `make check`. Expected: PASS.
+- [x] **Step 5: Commit** "Point the jobs at Gemini and check a real call on staging".
 
 ## Chunk 3: Review inbox
 
