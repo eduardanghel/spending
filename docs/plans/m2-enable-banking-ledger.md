@@ -1056,7 +1056,7 @@ stage's reason, so the stage leaves the reason alone. No list of descriptor word
 anywhere in the code, and a descriptor's words never decide a kind; only institution names
 loaded from the database are looked for in it. No broker or fund is named in code (#91).
 
-- [ ] **Step 1: Failing tests.** Hints: parametrised `type` values (`"transfer"`,
+- [x] **Step 1: Failing tests.** Hints: parametrised `type` values (`"transfer"`,
   `" Transfer "`, `"FEE"` give hints; `"debit"`, `"credit"`, `"card"`, `""`, missing, a
   non-string give none), and a row with `category: "Transfer"` / `providerCategory:
   "TRANSFER_OUT"` but `type: "debit"` gives none; normalise stores `flow_hint` and updates
@@ -1074,9 +1074,9 @@ loaded from the database are looked for in it. No broker or fund is named in cod
   institution in `investing_names` (`saving_investing`, any case), the name only as part
   of a longer word (spend), an inflow naming it (income), the same outflow with an empty
   `investing_names` (spend), an ambiguous row keeps no reason of its own (each rule).
-- [ ] **Step 2–4:** fail, implement, pass (`uv run pytest tests/connections tests/ledger -v`,
+- [x] **Step 2–4:** fail, implement, pass (`uv run pytest tests/connections tests/ledger -v`,
   `uv run python manage.py makemigrations --check`).
-- [ ] **Step 5: Commit** — `Carry the provider's documented transaction type as a hint` (hint
+- [x] **Step 5: Commit** — `Carry the provider's documented transaction type as a hint` (hint
   type, BankSync mapping, column, normalise) and `Classify each transaction's flow kind`
   (the classifier).
 
