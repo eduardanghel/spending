@@ -19,7 +19,7 @@ permissions:
 jobs:
   respond:
     if: contains(github.event.comment.body, '@claude') && github.event.comment.author_association == 'OWNER'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, general]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7

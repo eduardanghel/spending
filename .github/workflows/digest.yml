@@ -21,7 +21,7 @@ env:
 
 jobs:
   summary:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest   # hosted, so the daily email still arrives if the runner VM dies
     timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}

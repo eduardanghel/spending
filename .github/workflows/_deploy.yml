@@ -10,6 +10,10 @@ on:
       ref: { type: string, required: true }        # commit to deploy
       image: { type: string, required: true }
       acceptance: { type: boolean, default: false }
+      # A JSON runs-on value. No default, so prod can't land on the self-hosted runner by
+      # leaving it out. Staging passes '["self-hosted","spending","general"]' and prod
+      # passes '"ubuntu-latest"'.
+      runs-on: { type: string, required: true }
 
 permissions:
   contents: read
@@ -17,7 +21,7 @@ permissions:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 30
     env:
       TF_PLUGIN_CACHE_DIR: /home/runner/.terraform.d/plugin-cache

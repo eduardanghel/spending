@@ -19,7 +19,7 @@ permissions:
 jobs:
   build:
     if: vars.GCP_STAGING_PROJECT != ''
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, ci]
     timeout-minutes: 20
     outputs:
       image: ${{ steps.img.outputs.image }}
@@ -33,7 +33,11 @@ jobs:
           service_account: ${{ vars.GCP_STAGING_DEPLOYER }}
       - uses: google-github-actions/setup-gcloud@v3
       - run: gcloud auth configure-docker europe-west2-docker.pkg.dev --quiet
+      # Nested bridge networks inside the runner's sandbox can barely download, so buildkit
+      # uses the sandbox's own network. That's the sandbox's, not the VM's.
       - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: network=host
       - uses: docker/build-push-action@v7
         with:
           context: .
@@ -49,6 +53,7 @@ jobs:
     with:
       env: staging
       key: STAGING
+      runs-on: '["self-hosted","spending","general"]'
       ref: ${{ github.sha }}
       image: ${{ needs.build.outputs.image }}
       acceptance: true
@@ -58,7 +63,7 @@ jobs:
   wake:
     needs: [build, deploy]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, control]
     timeout-minutes: 5
     permissions:
       actions: write

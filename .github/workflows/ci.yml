@@ -23,7 +23,7 @@ jobs:
   # What changed against staging decides which jobs run. Jobs are skipped, not the
   # workflow, so every push still gets a (green) CI run for the orchestrator to see.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, control]
     timeout-minutes: 5
     outputs:
       app: ${{ steps.diff.outputs.app }}
@@ -41,7 +41,7 @@ jobs:
   # mechanical leftovers. The reviewer judges the rest of the history.
   history:
     if: github.ref != 'refs/heads/staging' && github.ref != 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, control]
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -59,8 +59,9 @@ jobs:
   python:
     needs: changes
     if: needs.changes.outputs.app == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The ci pool holds at most 2 runners, so heavy CI can't take every slot on the VM.
+    runs-on: [self-hosted, spending, ci]
+    timeout-minutes: 30   # the suite takes about 14 minutes alone on the runner
     services:
       postgres:
         image: postgres:16
@@ -75,10 +76,11 @@ jobs:
       DATABASE_URL: postgres://spending:spending@localhost:5432/spending
     steps:
       - uses: actions/checkout@v7
+      # No cache: uploading it to GitHub is billed egress from the VM, and slower than a
+      # fresh download.
       - uses: astral-sh/setup-uv@v10.4.0
         with:
-          enable-cache: true
-          cache-python: true
+          enable-cache: false
       - run: uv sync --frozen
       - run: make check
       - name: Migrations are up to date
@@ -87,17 +89,21 @@ jobs:
   docker:
     needs: changes
     if: needs.changes.outputs.app == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, ci]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      # Nested bridge networks inside the runner's sandbox can barely download, so buildkit
+      # uses the sandbox's own network. That's the sandbox's, not the VM's.
       - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: network=host
+      # No GitHub Actions cache: its upload is billed egress from the VM, and the build was
+      # faster without it.
       - uses: docker/build-push-action@v7
         with:
           context: .
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
 
   # Branch plans run code nobody has reviewed yet, and terraform executes code during a
   # plan (data "external", provider and module sources). So the job that runs it gets no
@@ -107,7 +113,7 @@ jobs:
   terraform-token:
     needs: changes
     if: needs.changes.outputs.infra == 'true' && vars.GCP_STAGING_PROJECT != '' && github.ref != 'refs/heads/staging' && github.ref != 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, control]
     timeout-minutes: 5
     permissions:
       id-token: write
@@ -138,7 +144,7 @@ jobs:
   terraform:
     needs: [changes, terraform-token]
     if: needs.terraform-token.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, general]
     timeout-minutes: 15
     permissions:
       contents: read
@@ -201,7 +207,7 @@ jobs:
   terraform-token-cleanup:
     needs: [terraform-token, terraform]
     if: always() && needs.terraform-token.result != 'skipped'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, control]
     timeout-minutes: 5
     permissions:
       actions: write
@@ -222,7 +228,7 @@ jobs:
   terraform-comment:
     needs: [terraform-token, terraform]
     if: always() && needs.terraform-token.result != 'skipped'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, control]
     timeout-minutes: 5
     permissions:
       pull-requests: write
@@ -273,7 +279,7 @@ jobs:
   terraform-prod:
     needs: changes
     if: needs.changes.outputs.infra == 'true' && vars.GCP_PROD_PROJECT != '' && github.ref == 'refs/heads/staging'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest   # prod never runs on the self-hosted runner
     timeout-minutes: 15
     permissions:
       contents: read
@@ -333,7 +339,7 @@ jobs:
   wake:
     needs: [changes, history, python, docker, terraform-token, terraform, terraform-token-cleanup, terraform-comment, terraform-prod]
     if: always() && startsWith(github.ref, 'refs/heads/claude/issue-')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, spending, control]
     timeout-minutes: 5
     continue-on-error: true
     permissions:
