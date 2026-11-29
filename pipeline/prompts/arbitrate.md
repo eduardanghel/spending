@@ -3,6 +3,15 @@
 This PR has had three fix rounds, and the independent review still has blocking findings.
 Rather than parking the work for Eddie, you settle it. Read-only: don't commit or push.
 
+Like a review, this run can't execute the PR's code. You can read and search files, use
+`git diff`, `git log`, `git show`, `git range-diff`, `git status`, `cat` and `ls`, and the
+`gh pr view`, `gh pr diff`, `gh issue view`, `gh run view` and `gh api` commands. You can't
+edit files, run tests, `make`, `uv`, scripts or subagents, and you have no staging access,
+so common.md's `make check`, subagent and `$GCP_TOKEN_EXPIRES` notes don't apply. Rely on
+CI's result for whether the PR builds and passes, and settle each finding by reading the
+code. The branch's `.claude/` directories and `.mcp.json` show as deleted in `git status`
+because they're removed before you start; `git show HEAD:<path>` has them.
+
 Inputs: `.agent/task.json` (the PR and its linked issue), `.agent/review.diff` (the full
 diff against staging), and `.agent/history.md` (every review, fix report and dispute, in order).
 

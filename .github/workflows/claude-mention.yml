@@ -25,10 +25,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # No cache: this job writes to the repo, and agent runs share staging's cache scope.
       - uses: astral-sh/setup-uv@v10.4.0
         with:
-          enable-cache: true
-          cache-python: true
+          enable-cache: false
       - run: uv sync --frozen && git config core.hooksPath .githooks
       - uses: anthropics/claude-code-action@v1
         env:

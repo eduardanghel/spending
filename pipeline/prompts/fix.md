@@ -22,12 +22,13 @@ after this PR was started. It binds like his feedback: bring the whole PR in lin
 not just the lines it names, and don't dispute it.
 
 **Put each fix where it belongs.** A fix to something a commit on this branch introduced
-is a `git commit --fixup=<that sha>`. When all fixes are in, fold them once and push, as
-in CLAUDE.md "No fixup commits" (keep the branch's base, check the diff is empty). Only
+is a `git commit --fixup=<that sha>`. When all fixes are in, fold them once, as in
+CLAUDE.md "No fixup commits" (keep the branch's base, check the diff is empty). The
+workflow force-pushes the folded branch after you finish. Only
 genuinely new work, such as an acceptance test the plan asked for that's missing, is a
 new commit. If the review flagged the history itself, fix it the same way. After the
 fold, run `make check` again.
 
-Verify with fresh command output, push, and return `done`. Give a summary that lists each
+Verify with fresh command output and return `done`. Give a summary that lists each
 finding as **fixed** (with evidence, and which commit the fix went into) or **disputed**
 (with reasoning).

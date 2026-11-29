@@ -44,7 +44,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: staging
-          sparse-checkout: .github/workflows/scripts
+          sparse-checkout: |
+            pipeline
+            .github/workflows/scripts
 
       # Eddie commented on an agent PR: label it so the next pass fixes what he asked for.
       - name: Owner event
@@ -89,9 +91,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: staging
-          sparse-checkout: .github/workflows/scripts
+          sparse-checkout: |
+            pipeline
+            .github/workflows/scripts
 
-      - run: .github/workflows/scripts/orchestrate-loop.sh
+      - run: pipeline/scripts/orchestrate-loop.sh
         env:
           AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
           FINISHED_RUN: ${{ inputs.finished_run }}

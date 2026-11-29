@@ -129,7 +129,7 @@ def main(path: str) -> None:
         gh("issue", "comment", str(n), "-R", R, "--body", note)
 
     for tr in plan.get("trackers", []):
-        n = str(tr["issue"])
+        num = str(tr["issue"])
         rows = ["| Follow-up | Decision | Where / why |", "| --- | --- | --- |"]
         for t in tr.get("triage", []):
             where = t.get("where") or ""
@@ -137,26 +137,26 @@ def main(path: str) -> None:
             item = t["item"].replace("|", "\\|")
             rows.append(f"| {item} | {t['decision']} | {why} |")
         note = f"Triaged by the {milestone} plan:\n\n" + "\n".join(rows)
-        gh("issue", "comment", n, "-R", R, "--body", note)
-        gh("issue", "close", n, "-R", R, "--reason", "completed")
-        print(f"#{n} tracker triaged")
+        gh("issue", "comment", num, "-R", R, "--body", note)
+        gh("issue", "close", num, "-R", R, "--reason", "completed")
+        print(f"#{num} tracker triaged")
 
     plan_issue = os.environ.get("PLAN_ISSUE", "")
     for r in plan.get("retire", []):
-        n = str(r["issue"])
-        if n == plan_issue:
+        num = str(r["issue"])
+        if num == plan_issue:
             continue  # the plan issue is closed as completed by the orchestrator
         gh(
             "issue",
             "comment",
-            n,
+            num,
             "-R",
             R,
             "--body",
             f"Retired by the {milestone} plan: {r['reason']}",
         )
-        gh("issue", "close", n, "-R", R, "--reason", "not planned")
-        print(f"#{n} retired")
+        gh("issue", "close", num, "-R", R, "--reason", "not planned")
+        print(f"#{num} retired")
 
 
 if __name__ == "__main__":

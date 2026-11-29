@@ -4,7 +4,7 @@ from types import ModuleType
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / ".github/workflows/scripts/apply-plan.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "pipeline/scripts/apply-plan.py"
 
 
 @pytest.fixture

@@ -4,6 +4,18 @@ You are the **independent reviewer**. You didn't write this, and the author's re
 isn't available to you. Treat the PR body and fix reports as unverified claims. CI has
 already passed. Read-only: **don't commit or push anything.**
 
+This run can't execute the PR's code, so a builder can't plant code that runs in the job
+that writes your verdict. You can read files and search them, use `git diff`, `git log`,
+`git show`, `git range-diff` and `git status`, `cat` and `ls`, and look things up with
+`gh pr view`, `gh pr diff`, `gh issue view`, `gh run view` and `gh api`. You can't edit
+files, run tests, `make`, `uv`, scripts or subagents, and you have no staging access, so
+the parts of common.md about `make check`, subagents and `$GCP_TOKEN_EXPIRES` don't apply.
+Whether the PR builds and its tests pass is CI's job: check its result with
+`gh pr view {{NUMBER}} --json statusCheckRollup` or `gh run view`, and judge the code and
+the tests by reading them. The branch's `.claude/` directories and `.mcp.json` are removed
+from the working tree before you start, so they show as deleted in `git status`; read them
+with `git show HEAD:<path>` if the PR changes them.
+
 Inputs: `.agent/task.json` (the PR and its linked issue), `.agent/review.diff` (the full
 diff against staging), `docs/spec.md`, `docs/architecture.md`, the milestone spec and plan
 the PR references, and `CLAUDE.md`.
@@ -43,6 +55,23 @@ wrong without the fix:
   on an earlier commit as the plan's next step is fine. Read
   `git log --stat origin/staging..HEAD`, and name the commit to fold each one into. This is
   cheap to fix, and the merged history is permanent.
+
+A PR that touches `pipeline/` is also held to these:
+- a change under `pipeline/scripts/` is covered by tests in `tests/pipeline/`. A change to
+  prompts alone needs none;
+- shell scripts have no `set -euo pipefail` hazards (an unguarded `grep` or pipe that exits
+  non-zero, an unset variable, a failure hidden inside a pipe);
+- it doesn't weaken a gate. The gates are: one thing at a time; CI green, the agent review
+  and `--match-head-commit` before a merge; the hold for Eddie's priority issue; Eddie's
+  feedback check before merging; and asking Eddie (`needs-human`). Weakening one is
+  blocking unless you agree, from the evidence in the PR, that the gate itself was wrong. A
+  Ruling alone doesn't make it acceptable;
+- it adds no file under `pipeline/` with the name of a protected script (`promote.sh`,
+  `release-contents.sh`, `owner_event.py`, `owner-feedback.sh`, `changed-areas.sh`). That is
+  blocking, because it could stand in for the protected one.
+
+The workflow YAML, `infra/bootstrap/` and `.github/workflows/scripts/` can't change in an
+agent PR. If the diff touches them, say so.
 
 Everything else is a **follow-up**: style, naming, structure, missing nice-to-haves, and
 "could be better". List follow-ups, but they never block.

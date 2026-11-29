@@ -50,6 +50,9 @@ def decide(ev: Event) -> list[Action]:
     # comments and line comments whose body contains "@claude", but never on reviews.
     if ev.kind in ("comment", "review_comment") and "@claude" in ev.body.lower():
         return []
+    # A reply on a task only Eddie can do: an agent reads it against the task's steps.
+    if ev.state == "open" and not ev.is_pr and "human-task" in ev.labels:
+        return [("add_label", "human-reply")]
     if ev.state == "open":
         if ev.is_pr and "agent-pr" in ev.labels:
             return [("add_label", "eddie"), ("add_label", "eddie-new")]
@@ -127,6 +130,8 @@ def run(ev: Event, action: Action, repo: str) -> None:
         label, _, pr = arg.partition("@")
         target = pr or str(ev.number)
         sub = "pr" if pr or ev.is_pr else "issue"
+        if label == "human-reply":
+            gh("label", "create", label, "-R", repo, "--color", "FBCA04", "--force")
         flag = "--add-label" if verb == "add_label" else "--remove-label"
         gh(sub, "edit", target, "-R", repo, flag, label)
     elif verb == "create_priority_issue":

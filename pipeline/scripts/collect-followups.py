@@ -47,7 +47,11 @@ def main(pr: str) -> None:
     if reviews:
         found += section_items(reviews[-1])
     seen: set[str] = set()
-    items = [i for i in found if not (i.lower() in seen or seen.add(i.lower()))]
+    items: list[str] = []
+    for i in found:
+        if i.lower() not in seen:
+            seen.add(i.lower())
+            items.append(i)
     if not items:
         return
 

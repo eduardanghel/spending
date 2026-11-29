@@ -200,3 +200,20 @@ def test_build_event_maps_payloads(
         assert getattr(ev, field) == value, field
     assert ev.author_is_owner
     assert ev.url == "u"
+
+
+def test_comment_on_a_human_task_asks_for_a_reading() -> None:
+    task = replace(ISSUE, labels=frozenset({"human-task", "needs-human"}))
+    assert oe.decide(task) == [("add_label", "human-reply")]
+
+
+def test_human_task_reply_beats_the_open_pr_feedback_rule() -> None:
+    task = replace(ISSUE, labels=frozenset({"human-task"}), open_pr=12)
+    assert oe.decide(task) == [("add_label", "human-reply")]
+
+
+def test_closed_human_task_or_non_owner_is_ignored() -> None:
+    task = replace(ISSUE, labels=frozenset({"human-task"}))
+    assert oe.decide(replace(task, state="closed")) == []
+    assert oe.decide(replace(task, author_is_owner=False)) == []
+    assert oe.decide(replace(task, body="@claude hello")) == []

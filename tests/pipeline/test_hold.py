@@ -8,7 +8,7 @@ from types import ModuleType
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "scripts" / "hold.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "pipeline" / "scripts" / "hold.py"
 
 
 def _load() -> ModuleType:
@@ -261,3 +261,40 @@ def test_gather_finds_unapplied_corrections(monkeypatch: pytest.MonkeyPatch) -> 
     assert hold.gather("o/r").priority[0].unapplied_pr is None
     monkeypatch.setattr(hold, "gh", FakeGh(applied=False, files=["src/x.py"]))
     assert hold.gather("o/r").priority[0].unapplied_pr is None
+
+
+def test_pipeline_bug_is_not_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A pipeline bug's PR is never held, and one held earlier is let go.
+    fix = hold.Pr(number=41, labels=frozenset({"agent-pr", "pipeline"}), issue=40)
+    was_held = hold.Pr(number=42, labels=frozenset({"agent-pr", "pipeline", "held"}), issue=43)
+    state = hold.HoldState(priority=[PRIORITY], prs=[fix, was_held], partial=[])
+    assert hold.plan_hold(state) == [("remove_label", "pr/42", "held")]
+
+    # Its PR inherits the issue's label, and its partial build isn't held either.
+    pipeline = [{"name": "pipeline"}, {"name": "bug"}, {"name": "ready"}]
+
+    def fake_gh(*args: str) -> str:
+        a = list(args)
+        if a[:2] == ["pr", "list"]:
+            pr = {"number": 44, "headRefName": "claude/issue-45", "state": "OPEN"}
+            return json.dumps([pr | {"mergedAt": None, "labels": [{"name": "agent-pr"}]}])
+        if a[:2] == ["issue", "list"] and "priority" in a:
+            labels = [{"name": "priority"}, {"name": "ready"}]
+            return json.dumps([{"number": 91, "labels": labels, "state": "OPEN"}])
+        if a[:2] == ["issue", "list"]:
+            return json.dumps(
+                [
+                    {"number": 91, "labels": [{"name": "priority"}, {"name": "ready"}]},
+                    {"number": 40, "labels": pipeline},
+                    {"number": 45, "labels": pipeline},
+                    {"number": 16, "labels": [{"name": "ready"}]},
+                ]
+            )
+        if a[0] == "api" and a[1].endswith("/branches"):
+            return "claude/issue-40\nclaude/issue-16"
+        raise AssertionError(f"unexpected gh call {a}")
+
+    monkeypatch.setattr(hold, "gh", fake_gh)
+    gathered = hold.gather("o/r")
+    assert gathered.partial == [16]
+    assert hold.plan_hold(gathered) == [("add_label", "issue/16", "held")]

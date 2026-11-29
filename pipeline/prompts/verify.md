@@ -16,6 +16,20 @@ Evidence sources:
 If the issue has no acceptance criteria of its own (an issue Eddie wrote, say), use the
 **Acceptance criteria** in the merged PR's summary, `pr_body` in `.agent/task.json`.
 
+A `pipeline` bug has no staging behaviour to curl. Its evidence is the log of the next real
+run of the step that failed, after the fix merged:
+- for `orchestrate`, `corrections-apply`, `collect-followups` and `release-email`, the
+  orchestrator runs (`gh run list --workflow orchestrator.yml`, then `gh run view <id> --log`);
+- for `agent-<mode>` bugs, the next agent run on the issue or PR named under "Related" in
+  the bug (`gh run list --workflow agent.yml`, titled `Agent <mode> #<n>`).
+
+Don't rely on a `DRY_RUN` of `orchestrate.sh` from here: while this verify run is in flight,
+it stops at step 1 and never reaches the step. If the step hasn't run again since the merge
+and nothing you saw is wrong, return `wait`, with a `retry_after` that leaves room for the
+next real run. For `agent-*` and `collect-followups` bugs, that's at least 6 hours out: the
+next run may wait for a busy lane or for the next merge. For the other steps it's at least
+an hour. If it ran and failed the same way, that's a `fail`.
+
 Comments from Eddie that ask for something or change what's wanted are criteria too. Ignore thanks, questions and chat. If a later comment supersedes an earlier one, use the later.
 
 Go through every criterion: **met** (cite the evidence), **not met** (what you observed),

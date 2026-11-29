@@ -1,10 +1,25 @@
 #!/usr/bin/env bash
 # Act on an agent run's structured result (GITHUB_TOKEN). Env: MODE, NUMBER,
-# BRANCH, SHA, RESULT (JSON), OUTCOME (step outcome), RUN_URL, OWNER, GH_TOKEN.
+# BRANCH, SHA, RESULT (JSON) or RESULT_FILE (a file holding it), OUTCOME (step outcome),
+# EXECUTION_FILE, RUN_URL, OWNER, GH_TOKEN. Runs in agent.yml's publish job, after the
+# workflow has pushed the agent's branch.
+# The brief's markers come as env from agent-context.sh's outputs, never from .agent/ files,
+# which the agent can rewrite: EDDIE_GATHERED, EDDIE_CUTOFF, HAS_EDDIE_SECTION,
+# HAS_CORRECTION_SECTION, CORRECTION_NONE, CORRECTION_ERROR ("true" or empty).
 set -euo pipefail
 R="$GITHUB_REPOSITORY"
 # agent.yml hands control back to the orchestrator after this, however it ends.
-json="${RESULT:-}"; [ -n "$json" ] || json='{}'
+json="${RESULT:-}"
+if [ -z "$json" ] && [ -n "${RESULT_FILE:-}" ] && [ -f "$RESULT_FILE" ]; then json=$(cat "$RESULT_FILE"); fi
+[ -n "$json" ] || json='{}'
+# A review or arbitrate agent can write its own step's outputs (through $GITHUB_OUTPUT), so
+# a verdict from a Claude step that didn't succeed may be forged. It counts as no result.
+# The transcript is still read for a usage limit: agent.yml copies it from the action's
+# fixed path, not from the step's output, and limit_reset caps how far off a reset can be.
+case "$MODE" in
+  review|arbitrate)
+    if [ "${OUTCOME:-}" != success ]; then json='{}'; fi ;;
+esac
 field() { jq -r --arg k "$1" '.[$k] // empty' <<<"$json"; }
 status=$(field status); title=$(field title); summary=$(field summary)
 question=$(field question); why=$(field why)
@@ -27,6 +42,12 @@ clear_waits() {  # verify "not yet" rounds on this issue
 }
 
 ask_owner() {  # $1 = issue/PR number, $2 = heading, $3 = text
+  # An agent can leave `question` empty and explain in `summary` instead. Never send Eddie
+  # a bare heading: fall back to the summary, then to a pointer at the run.
+  local text="$3"
+  [ -n "${text//[[:space:]]/}" ] || text="$summary"
+  [ -n "${text//[[:space:]]/}" ] || text="The agent gave no details. Its run log is linked above."
+  set -- "$1" "$2" "$text"
   gh issue edit "$1" -R "$R" --add-label needs-human >/dev/null
   gh issue comment "$1" -R "$R" --body "@$OWNER **$2** · $run
 
@@ -46,15 +67,23 @@ limit_reset() {  # prints the reset epoch if this run died on a usage limit, els
   local epoch
   epoch=$(grep -oE 'limit reached\|[0-9]{10}' <<<"$final" | grep -oE '[0-9]{10}' | head -1 || true)
   [ -n "$epoch" ] || epoch=$(( $(date +%s) + 3600 ))   # unknown reset time: look again in an hour
+  # Usage limits reset within hours. A later time is wrong or forged, and would park the
+  # pipeline indefinitely.
+  local cap=$(( $(date +%s) + 6 * 3600 ))
+  [ "$epoch" -le "$cap" ] || epoch=$cap
   echo "$epoch"
 }
 
 if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
   when=$(date -u -d "@$reset" '+%H:%M UTC on %a %d %b')
   # This run doesn't count as an attempt.
-  if [ "$MODE" = plan ] || [ "$MODE" = build ] || [ "$MODE" = verify ]; then
+  if [ "$MODE" = plan ] || [ "$MODE" = build ] || [ "$MODE" = verify ] || [ "$MODE" = human ]; then
     last=$(gh issue view "$NUMBER" -R "$R" --json labels --jq '[.labels[].name | select(startswith("attempt-") or startswith("try-"))] | sort | last // empty')
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress ${last:+--remove-label "$last"} >/dev/null || true
+    if [ "$MODE" = human ]; then   # his reply is still unread
+      gh label create human-reply -R "$R" --color FBCA04 --force >/dev/null || true
+      gh issue edit "$NUMBER" -R "$R" --add-label human-reply >/dev/null || true
+    fi
   else
     case "$MODE" in rebase) prefix=rebase- ;; fix) prefix=fix- ;; *) prefix=try- ;; esac
     labels=$(gh pr view "$NUMBER" -R "$R" --json labels)
@@ -62,12 +91,12 @@ if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
     if [ "$MODE" = fix ] && has_correction <<<"$labels"; then prefix=try-; fi
     last=$(jq -r --arg p "$prefix" '[.labels[].name | select(startswith($p))] | sort | last // empty' <<<"$labels")
     # A round for Eddie's feedback never added a fix-N label, so there is none to give back.
-    if [ "$MODE" = fix ] && [ -f .agent/failures.md ] && grep -qxF "## Eddie's feedback (do all of it; not up for dispute)" .agent/failures.md; then last=""; fi
+    if [ "$MODE" = fix ] && [ "${HAS_EDDIE_SECTION:-}" = true ]; then last=""; fi
     [ -n "$last" ] && gh pr edit "$NUMBER" -R "$R" --remove-label "$last" >/dev/null || true
   fi
   gh label create cooldown -R "$R" --color FBCA04 --description "Pipeline paused until a usage limit resets" --force >/dev/null
   existing=$(gh issue list -R "$R" --label cooldown --state open --json number --jq '.[0].number // empty')
-  body="The pipeline hit the Claude usage limit during the $MODE run for #$NUMBER ($run). Nothing is lost: work is pushed after every task and the run will be retried.
+  body="The pipeline hit the Claude usage limit during the $MODE run for #$NUMBER ($run). Nothing is lost: the workflow pushed the branch as it stood, and the run will be retried.
 
 It resumes on its own after **$when** (the next orchestrator pass after that; at most 3 hours later). Nothing for you to do unless you want to resume earlier, in which case close this issue.
 
@@ -79,6 +108,14 @@ It resumes on its own after **$when** (the next orchestrator pass after that; at
     gh issue comment "$n" -R "$R" --body "@$OWNER Paused until $when because of the Claude usage limit. It will resume by itself." >/dev/null
   fi
   exit 0
+fi
+
+if [ -z "$status" ] && [ "$MODE" = human ]; then
+  # His reply is still unread: put the label back so the next pass retries (try-N caps it).
+  gh label create human-reply -R "$R" --color FBCA04 --force >/dev/null || true
+  gh issue edit "$NUMBER" -R "$R" --add-label human-reply >/dev/null || true
+  gh issue comment "$NUMBER" -R "$R" --body "Agent (human) ended without a result ($OUTCOME) · $run. Your reply is still unread, and it will be read again on the next pass." >/dev/null || true
+  exit 1
 fi
 
 if [ -z "$status" ]; then
@@ -93,7 +130,7 @@ case "$MODE:$status" in
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
     # A partial build brought in line with a correction is now done with it, unless its brief
     # couldn't be gathered.
-    [ "$MODE" = build ] && [ ! -f .agent/correction-error ] && { gh issue edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true; }
+    [ "$MODE" = build ] && [ "${CORRECTION_ERROR:-}" != true ] && { gh issue edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true; }
     gh api "repos/$R/branches/$BRANCH" --silent || { echo "::error::agent said done but $BRANCH was not pushed"; exit 1; }
     body="$summary
 
@@ -134,7 +171,7 @@ Back to verification on staging." >/dev/null ;;
   plan:incomplete|build:incomplete)
     # Progress is pushed; the orchestrator re-dispatches it (attempt cap still applies).
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
-    [ "$MODE" = build ] && [ ! -f .agent/correction-error ] && { gh issue edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true; }
+    [ "$MODE" = build ] && [ "${CORRECTION_ERROR:-}" != true ] && { gh issue edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true; }
     gh issue comment "$NUMBER" -R "$R" --body "Partial progress pushed to \`$BRANCH\`; the next run resumes it · $run
 
 $summary" >/dev/null ;;
@@ -188,7 +225,7 @@ $summary" >/dev/null ;;
   review:approve|review:changes)
     clear_tries pr
     # When this review read Eddie's feedback; anything of his newer than it blocks the merge.
-    gathered=$(cat .agent/eddie-gathered 2>/dev/null || true)
+    gathered="${EDDIE_GATHERED:-}"
     state=success; [ "$status" = approve ] || state=failure
     gh api "repos/$R/statuses/$SHA" -f state="$state" -f context=agent-review \
       -f description="Independent agent review: $status" -f target_url="$RUN_URL" >/dev/null
@@ -233,19 +270,19 @@ _Parked from #$NUMBER by the arbiter ($run)._" >/dev/null
   fix:done)
     # The marker tells later runs which of Eddie's comments this round already handled.
     marker=""
-    if [ -f .agent/failures.md ] && grep -qxF "## Eddie's feedback (do all of it; not up for dispute)" .agent/failures.md; then
+    if [ "${HAS_EDDIE_SECTION:-}" = true ]; then
       marker="
-<!-- eddie-done: $(cat .agent/eddie-cutoff 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ) -->"
+<!-- eddie-done: ${EDDIE_CUTOFF:-$(date -u +%Y-%m-%dT%H:%M:%SZ)} -->"
     fi
     # The correction is handled if this round's brief carried it, and the next review checks
     # the whole PR against it. It's also done when the brief found no correction merged after
     # the hold, or the round would be dispatched forever.
     corrected=false
-    if [ -f .agent/failures.md ] && grep -qxF '## Correction (bring this PR in line with it)' .agent/failures.md; then
+    if [ "${HAS_CORRECTION_SECTION:-}" = true ]; then
       corrected=true
       marker="$marker
 <!-- correction-done -->"
-    elif [ -f .agent/correction-none ]; then
+    elif [ "${CORRECTION_NONE:-}" = true ]; then
       corrected=true
     fi
     gh pr comment "$NUMBER" -R "$R" --body "**Fix round** · $run
@@ -310,6 +347,26 @@ $summary
 
 It will be verified again after $(date -u -d "@$after" '+%H:%M UTC on %a %d %b').
 <!-- verify-after: $after -->" >/dev/null ;;
+
+  human:done)
+    clear_tries issue
+    gh issue comment "$NUMBER" -R "$R" --body "### Done, going by your replies · $run
+
+$summary" >/dev/null
+    gh issue edit "$NUMBER" -R "$R" --remove-label needs-human >/dev/null || true
+    gh issue close "$NUMBER" -R "$R" --reason completed >/dev/null || true ;;
+
+  human:incomplete)
+    # The issue already carries needs-human, so this only asks him again, with an email.
+    clear_tries issue
+    text="$summary"
+    [ -n "${text//[[:space:]]/}" ] || text="$question"
+    [ -n "${text//[[:space:]]/}" ] || text="The agent gave no details. Its run log is linked above."
+    gh issue comment "$NUMBER" -R "$R" --body "@$OWNER **Not done yet** · $run
+
+$text
+
+_Reply here when it's sorted. Your reply is read again._" >/dev/null ;;
 
   *)
     echo "::error::unexpected result '$status' for mode $MODE"; exit 1 ;;
