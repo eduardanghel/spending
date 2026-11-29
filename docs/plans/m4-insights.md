@@ -717,8 +717,8 @@ the Apple sign-in settings, then clear the first inbox.
 - Consumes: `month_summary` (7.2).
 - Produces: `GET /api/v1/summary?month=YYYY-MM` (default current; a bad month gives 400) returning spend, income, the moved kinds, previous spend to date, top 5 categories `{id, name, spend}`, budgets, `unconverted`, `pending_excluded` and `review_count`. `GET /api/v1/widget` returns `{month_spend, budget_percent, top_categories[3]}`, where `budget_percent` is total spend over the sum of limits, rounded down, or null.
 
-- [ ] **Step 1: Write failing tests**: `test_summary_equals_selector`, `test_summary_bad_month_400`, `test_widget_top_three`. Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Commit** "Serve the month summary and widget".
+- [x] **Step 1: Write failing tests**: `test_summary_equals_selector`, `test_summary_bad_month_400`, `test_widget_top_three`. Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Commit** "Serve the month summary and widget".
 
 ### Task 11.3: Transactions list and connections
 

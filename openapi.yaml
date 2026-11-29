@@ -97,6 +97,40 @@ paths:
               schema:
                 $ref: '#/components/schemas/Refusal'
           description: ''
+  /api/v1/summary:
+    get:
+      operationId: summary
+      parameters:
+      - in: query
+        name: month
+        schema:
+          type: string
+        description: YYYY-MM. Defaults to the current month.
+      tags:
+      - summary
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Summary'
+          description: ''
+  /api/v1/widget:
+    get:
+      operationId: widget
+      tags:
+      - widget
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Widget'
+          description: ''
 components:
   schemas:
     AppleSignInBody:
@@ -109,6 +143,43 @@ components:
       required:
       - identity_token
       - nonce
+    Budget:
+      type: object
+      properties:
+        category:
+          $ref: '#/components/schemas/CategoryRef'
+        limit:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        spent:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        percent:
+          type: integer
+          nullable: true
+        status:
+          $ref: '#/components/schemas/StatusEnum'
+      required:
+      - category
+      - limit
+      - percent
+      - spent
+      - status
+    CategoryRef:
+      type: object
+      properties:
+        id:
+          type: integer
+          nullable: true
+        name:
+          type: string
+      required:
+      - id
+      - name
     Me:
       type: object
       properties:
@@ -116,6 +187,23 @@ components:
           type: integer
       required:
       - user
+    Money:
+      type: object
+      description: 'Money on the wire: integer minor units and an ISO 4217 currency,
+        never a float.'
+      properties:
+        amount:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
+        currency:
+          type: string
+          maxLength: 3
+          minLength: 3
+      required:
+      - amount
+      - currency
     RefreshBody:
       type: object
       properties:
@@ -130,6 +218,71 @@ components:
           type: string
       required:
       - detail
+    StatusEnum:
+      enum:
+      - ok
+      - currency_mismatch
+      type: string
+      description: |-
+        * `ok` - ok
+        * `currency_mismatch` - currency_mismatch
+    Summary:
+      type: object
+      properties:
+        month:
+          type: string
+          readOnly: true
+        currency:
+          type: string
+        spend:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        income:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        previous_spend_to_date:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        moved:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/Money'
+          readOnly: true
+        top_categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/TopCategory'
+        budgets:
+          type: array
+          items:
+            $ref: '#/components/schemas/Budget'
+        unconverted:
+          type: integer
+        pending_excluded:
+          type: integer
+        uncategorised:
+          type: integer
+        review_count:
+          type: integer
+      required:
+      - budgets
+      - currency
+      - income
+      - month
+      - moved
+      - pending_excluded
+      - previous_spend_to_date
+      - review_count
+      - spend
+      - top_categories
+      - uncategorised
+      - unconverted
     TokenPair:
       type: object
       properties:
@@ -143,6 +296,42 @@ components:
       - access
       - access_expires_in
       - refresh
+    TopCategory:
+      type: object
+      properties:
+        id:
+          type: integer
+          nullable: true
+        name:
+          type: string
+        spend:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+      required:
+      - id
+      - name
+      - spend
+    Widget:
+      type: object
+      properties:
+        month_spend:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        budget_percent:
+          type: integer
+          nullable: true
+        top_categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/TopCategory'
+      required:
+      - budget_percent
+      - month_spend
+      - top_categories
   securitySchemes:
     bearerAuth:
       type: http

@@ -11,7 +11,7 @@ from django.db.models import Max, Q
 
 from connections.models import Account, BalanceSnapshot
 from insights.domain import debt, subscriptions
-from insights.domain.budgets import BudgetLine, budget_lines
+from insights.domain.budgets import BudgetLine, budget_lines, percent
 from insights.domain.debt import Projection, Terms
 from insights.domain.networth import GROUP_OF, AccountMeta, NetWorthDay, SnapshotPoint, series
 from insights.models import Budget, Subscription
@@ -316,4 +316,127 @@ def review_count() -> int:
     return (
         ledger_selectors.review_row_count()
         + Subscription.objects.filter(WAITING_SUBSCRIPTIONS).count()
+    )
+
+
+UNCATEGORISED = "Uncategorised"
+WIDGET_CATEGORY_COUNT = 3
+
+
+@dataclass(frozen=True, slots=True)
+class NamedCategory:
+    id: int | None
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class TopCategory:
+    id: int | None
+    name: str
+    spend: int
+    currency: str
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetItem:
+    category: NamedCategory
+    limit: int
+    limit_currency: str
+    spent: int
+    spent_currency: str
+    percent: int | None
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
+class Amount:
+    amount: int
+    currency: str
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryReport:
+    month: date
+    currency: str
+    spend: int
+    income: int
+    previous_spend_to_date: int
+    moved: dict[str, Amount]
+    top_categories: list[TopCategory]
+    budgets: list[BudgetItem]
+    unconverted: int
+    pending_excluded: int
+    uncategorised: int
+    review_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class Widget:
+    month_spend: int
+    currency: str
+    budget_percent: int | None
+    top_categories: list[TopCategory]
+
+
+def _names(ids: Collection[int | None]) -> dict[int | None, str]:
+    names: dict[int | None, str] = {None: UNCATEGORISED}
+    names.update(
+        Category.objects.filter(id__in=[i for i in ids if i is not None]).values_list("id", "name")
+    )
+    return names
+
+
+def _top(summary: MonthSummary, count: int) -> list[TopCategory]:
+    ranked = summary.top_categories[:count]
+    names = _names([cid for cid, _ in ranked])
+    return [TopCategory(cid, names[cid], spend, summary.currency) for cid, spend in ranked]
+
+
+def summary_report(month: date, *, today: date) -> SummaryReport:
+    """`month_summary` with category names and the review count, ready to serialise."""
+    s = month_summary(month, today=today)
+    names = _names([line.category_id for line in s.budgets])
+    return SummaryReport(
+        month=s.month,
+        currency=s.currency,
+        spend=s.totals.spend,
+        income=s.totals.income,
+        previous_spend_to_date=s.previous_spend_to_date,
+        moved={kind: Amount(v, s.currency) for kind, v in s.totals.moved.items()},
+        top_categories=_top(s, TOP_CATEGORY_COUNT),
+        budgets=[
+            BudgetItem(
+                NamedCategory(line.category_id, names[line.category_id]),
+                line.limit,
+                line.currency,
+                line.spent,
+                s.currency,
+                line.percent,
+                line.status,
+            )
+            for line in s.budgets
+        ],
+        unconverted=s.totals.unconverted,
+        pending_excluded=s.totals.pending_excluded,
+        uncategorised=s.uncategorised,
+        review_count=review_count(),
+    )
+
+
+def widget(today: date) -> Widget:
+    """This month's spend, its share of the budget, and the top three categories."""
+    s = month_summary(today.replace(day=1), today=today)
+    parents = dict(Category.objects.values_list("id", "parent_id"))
+    budgeted = {line.category_id for line in s.budgets if line.status == "ok"}
+    # A child's budget sits inside its parent's, so counting both would count it twice.
+    limit_sum = sum(
+        line.limit
+        for line in s.budgets
+        if line.status == "ok" and parents.get(line.category_id) not in budgeted
+    )
+    return Widget(
+        month_spend=s.totals.spend,
+        currency=s.currency,
+        budget_percent=percent(s.totals.spend, limit_sum) if limit_sum > 0 else None,
+        top_categories=_top(s, WIDGET_CATEGORY_COUNT),
     )
