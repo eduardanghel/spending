@@ -268,10 +268,19 @@ def test_header_only_resave_has_no_accounts() -> None:
     assert refusal(b"\xef\xbb\xbf" + text.replace("\n", "\r\n").encode()) == "no_accounts"
 
 
-def test_a_file_where_every_row_is_rejected_has_no_accounts() -> None:
+def test_a_file_where_every_row_is_rejected_has_no_valid_rows() -> None:
+    assert refusal(fixture("all_rejected.csv")) == "no_valid_rows"
     lines = fixture().decode("latin-1").split("\n")
     head = "\n".join(lines[:3]).replace(";20.00;;", ";;;") + "\n"
-    assert refusal(head.encode("latin-1")) == "no_accounts"
+    assert refusal(head.encode("latin-1")) == "no_valid_rows"
+
+
+def test_an_account_whose_rows_are_all_rejected_is_dropped_when_another_imports() -> None:
+    lines = fixture().decode("latin-1").split("\n")
+    other = lines[2].replace("1234 5678 9012", "9999 8888 7777").replace(";20.00;;", ";;;")
+    data = "\n".join([*lines[:2], other, *lines[2:]]).encode("latin-1")
+    [account] = UBS_CARD_CSV_IMPORTER.parse(data).accounts
+    assert account.name == "Account …9012"
 
 
 def test_unreadable_bytes_are_bad_file() -> None:

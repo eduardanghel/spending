@@ -8,6 +8,7 @@ Everything here is synthetic. The account number is `1234 5678 9012`, the card i
 | --- | --- |
 | `card.csv` | Five CHF rows, then a blank line, a `Total` line and a sums line (see below) |
 | `empty.csv` | The `sep=;` line and the header, no rows |
+| `all_rejected.csv` | Two rows that are both rejected (one has neither debit nor credit, the other has both), then the blank line, `Total` and sums. Refused as `no_valid_rows` |
 | `layout_changed.csv` | As `card.csv`, but the column `Purchase date` is called `Date of purchase`, so the importer must refuse it |
 
 `card.csv` rows (purchase date, booked date, booking text, amount and original currency,

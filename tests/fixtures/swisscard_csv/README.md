@@ -8,6 +8,7 @@ column headers on its first line, UTF-8, with every field quoted.
 | `card.csv` | Three posted rows and one pending row (see below) |
 | `card_bom_crlf.csv` | The same rows saved the way Excel does it: a UTF-8 BOM and CRLF line ends. It must import exactly like `card.csv` |
 | `empty.csv` | The header and no rows |
+| `all_rejected.csv` | Two posted rows that are both rejected (a `Sideways` direction, and a debit with a minus sign) and the pending row. Refused as `no_valid_rows` |
 | `layout_changed.csv` | As `card.csv`, but `Transaction date` is called `Date of transaction`, so the importer must refuse it |
 
 `card.csv` rows (all dates dd.mm.yyyy; `Amount` is in CHF; the foreign column is the

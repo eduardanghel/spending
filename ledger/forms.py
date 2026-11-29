@@ -13,6 +13,9 @@ IMPORT_ERRORS = {
     "bad_file": "This file couldn't be read as a statement.",
     "balance_mismatch": "The balances in this file don't add up, so nothing was imported.",
     "no_accounts": "This file has no accounts in it.",
+    "no_valid_rows": (
+        "Every row in this file was rejected or is still pending, so nothing was imported."
+    ),
     "unknown_account": "This file names an account we don't know, and there is nowhere to put it.",
     "account_conflict": "This file can't go into that connection.",
 }

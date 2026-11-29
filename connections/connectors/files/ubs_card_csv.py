@@ -159,7 +159,8 @@ class UbsCardCsvImporter:
             self._account(number, account) for number, account in accounts.items() if account.rows
         ]
         if not result:
-            raise StatementError("no_accounts")
+            rejected = any(account.rejected for account in accounts.values())
+            raise StatementError("no_valid_rows" if rejected else "no_accounts")
         return Statement(format=FORMAT, accounts=result)
 
     @staticmethod

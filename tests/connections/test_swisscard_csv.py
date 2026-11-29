@@ -103,6 +103,14 @@ def test_a_file_of_only_pending_rows_has_no_accounts() -> None:
     assert refusal("".join([lines[0], lines[4]]).encode()) == "no_accounts"
 
 
+def test_a_file_where_every_row_is_rejected_has_no_valid_rows() -> None:
+    # One pending row and two rejected ones: nothing to import, and the reason is the rows.
+    assert refusal(fixture("all_rejected.csv")) == "no_valid_rows"
+    lines = fixture().decode().splitlines(keepends=True)
+    bad = lines[2].replace('"Debit","Posted"', '"Debit","Booked"')
+    assert refusal("".join([lines[0], bad]).encode()) == "no_valid_rows"
+
+
 def test_unreadable_bytes_are_bad_file() -> None:
     assert refusal(b"\xff\xfe\x00\x00") == "bad_file"
 

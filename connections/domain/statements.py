@@ -61,7 +61,10 @@ class Statement:
 
 class StatementError(SafeError):
     """A file was refused. The code is one of: unknown_format, ambiguous_format, too_large,
-    bad_file, balance_mismatch, no_accounts, unknown_account, account_conflict.
+    bad_file, balance_mismatch, no_accounts, no_valid_rows, unknown_account, account_conflict.
+
+    `no_valid_rows` is a file that has rows, at least one of them rejected, and none that
+    import. `no_accounts` is a file with nothing to import and nothing rejected either.
 
     An `account_conflict` also carries the reason the file can't go where it was sent:
     other_connection, two_homes, no_connection, not_file, revoked, name_taken or

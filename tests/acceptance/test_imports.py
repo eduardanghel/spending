@@ -5,6 +5,7 @@ The rows go into a throwaway file institution that is deleted afterwards. The fi
 synthetic, so failures may print their values.
 """
 
+import hashlib
 import os
 from datetime import date
 from typing import Any
@@ -214,6 +215,33 @@ def test_card_csvs_on_staging(db_connection: BaseDatabaseWrapper) -> None:
         assert txns.count() == before
 
     assert throwaway.leftovers() == {}
+
+
+def test_card_file_with_every_row_rejected_is_refused_on_staging(
+    db_connection: BaseDatabaseWrapper,
+) -> None:
+    from connections.domain.statements import StatementError
+    from connections.models import RawRecord
+    from ledger.services.imports import import_statement
+
+    if os.environ.get("ENVIRONMENT") == "prod":
+        pytest.skip("the import check would write rows if it failed, so it never runs on prod")
+    # The UBS card fixture with neither a debit nor a credit on any row: every row is bad.
+    lines = (STATEMENTS_DIR / "ubs_card.csv").read_bytes().decode("latin-1").split("\n")
+    rows = [line for line in lines[2:] if line[:1].isdigit()]
+    assert rows, "the fixture has no rows to break, so the check is vacuous"
+    broken = [";".join([*cells[:10], "", "", cells[12]]) for cells in (r.split(";") for r in rows)]
+    data = "\n".join([*lines[:2], *broken, ""]).encode("latin-1")
+    digest = hashlib.sha256(data).hexdigest()
+
+    with throwaway_import([]) as throwaway:
+        with pytest.raises(StatementError) as refused:
+            import_statement(
+                filename="ubs_card.csv", data=data, new_institution=throwaway.institution, now=NOW
+            )
+        assert refused.value.code == "no_valid_rows"
+        assert throwaway.leftovers() == {}
+        assert not RawRecord.objects.filter(content_hash=digest).exists()
 
 
 def test_pdf_imports_on_staging(db_connection: BaseDatabaseWrapper) -> None:

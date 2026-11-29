@@ -1,0 +1,4 @@
+"Transaction date","Description","Merchant","Card number","Currency","Amount","Foreign Currency","Amount in foreign currency","Debit/Credit","Status","Merchant Category","Registered Category"
+"03.10.2026","Cafe Uno, LONDON","Cafe Uno","3700 00**** *0002","CHF","3.00","GBP","2.60","Sideways","Posted","Restaurants","Eating places"
+"05.10.2026","Corner Shop Bern","Corner Shop","3700 00**** *0002","CHF","-12.40","","","Debit","Posted","Groceries","Grocery stores"
+"09.10.2026","Pending Cafe Due","Cafe Due","3700 00**** *0002","","","GBP","5.00","Debit","Pending","Restaurants","Eating places"

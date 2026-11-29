@@ -1,0 +1,7 @@
+sep=;
+Account number;Card number;Account/Cardholder;Purchase date;Booking text;Sector;Amount;Original currency;Rate;Currency;Debit;Credit;Booked
+1234 5678 9012;5100 00XX XXXX 0001;Anna Muster;08.10.2026;Kiosk Bern;Newsagents;4.50;CHF;;CHF;;;09.10.2026
+1234 5678 9012;5100 00XX XXXX 0001;Anna Muster;10.10.2026;Bakery Thun;Food;6.20;CHF;;CHF;6.20;6.20;10.10.2026
+
+Total;;;;;;;;;;;;
+;;;;;;;;;;10.70;0.00;
