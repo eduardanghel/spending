@@ -782,7 +782,8 @@ def test_pr_whose_ci_run_is_not_listed_is_looked_up(tmp_path: Path) -> None:
     # The snapshot lists only the latest CI runs; an older head's run is fetched on its own.
     state = _state([], prs=[_pr(20, 1, "agent-pr")])
     result, calls = _run(tmp_path, state)
-    assert result.returncode == 11, result.stderr
+    # No run for the head at all, so CI starts. Its wake job brings us back: no polling.
+    assert result.returncode == 0, result.stderr
     assert any(c.startswith("run list") and "--commit sha20" in c for c in calls), calls
     assert "gh workflow run ci.yml -R o/r --ref claude/issue-1" in _acts(result)
 
@@ -1826,3 +1827,155 @@ def test_skipped_deploy_does_not_redeploy_forever(tmp_path: Path) -> None:
     state["runs"]["deploy-staging.yml"].insert(0, skipped)
     result, _ = _run(tmp_path, state)
     assert DEPLOY not in _acts(result), result.stdout
+
+
+# --- wake-ups instead of polling ----------------------------------------------------------
+
+
+def test_ci_running_exits_zero_not_poll(tmp_path: Path) -> None:
+    # CI on a branch wakes the orchestrator when it finishes (ci.yml's wake job), so a pass
+    # that only waits on CI ends instead of polling the shared API budget away.
+    state = _state([], prs=[_pr(20, 1, "agent-pr")])
+    running = {**_green("sha20"), "status": "in_progress", "conclusion": None}
+    running["startedAt"] = _now_iso()
+    state["runs"]["ci.yml"] = [running]
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert "PR #20: CI running" in result.stdout
+
+    # Starting CI, or re-running a cancelled one, gets the same wake-up.
+    state["runs"]["ci.yml"] = []
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 0, result.stderr
+    assert "gh workflow run ci.yml -R o/r --ref claude/issue-1" in _acts(result)
+    state["runs"]["ci.yml"] = [{**_green("sha20"), "conclusion": "cancelled"}]
+    result, _ = _run(tmp_path / "c", state)
+    assert result.returncode == 0, result.stderr
+    assert "gh run rerun 70 -R o/r" in _acts(result)
+
+
+def test_run_in_hand_back_not_counted(tmp_path: Path) -> None:
+    # #1's build has published (pushed and reported) and is only handing back. Its PR can
+    # take its next step, but the run still counts towards the cap until it completes.
+    green = _green_prs((20, 1))
+    state = _state([_issue(1, "kind:chunk")], prs=green["prs"])
+    state["runs"]["ci.yml"] = green["ci"]
+    _in_flight(state, ("build", 1))
+    state["run_jobs"] = {
+        "900": [
+            {"databaseId": 1, "name": "work", "status": "completed", "conclusion": "success"},
+            {"databaseId": 2, "name": "publish", "status": "completed", "conclusion": "success"},
+            {"databaseId": 3, "name": "hand-back", "status": "in_progress", "conclusion": None},
+        ]
+    }
+    # Two runs at most for ordinary work: the review is the second.
+    result, _ = _run(tmp_path, state, MAX_RUNS="4")
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["review #20"]
+    assert "2 in flight" in result.stdout
+
+    # With room for one, the run in hand-back still fills it.
+    result, _ = _run(tmp_path / "b", state, MAX_RUNS="3")
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == []
+
+    # Still publishing: it may push a new head, so the PR waits for it.
+    state["run_jobs"]["900"][1]["status"] = "in_progress"
+    result, _ = _run(tmp_path / "c", state, MAX_RUNS="4")
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == []
+    assert "PR #20 has an agent run in flight" in result.stdout
+
+
+def test_item_whose_run_has_published_is_not_fresh(tmp_path: Path) -> None:
+    # #1's build opened PR #20 a moment ago and is handing back. Its run is listed, so the
+    # PR's fresh change is that run's, not a run that may be starting: no poll for it.
+    green = _green_prs((20, 1))
+    green["prs"][0]["updatedAt"] = _now_iso()
+    state = _state([_issue(1, "kind:chunk")], prs=green["prs"])
+    state["runs"]["ci.yml"] = green["ci"]
+    _in_flight(state, ("build", 1), ("review", 21))
+    state["run_jobs"] = {
+        str(900 + i): [{"databaseId": 1, "name": "publish", "status": "completed"}] for i in (0, 1)
+    }
+    state["issues"][0]["updatedAt"] = _now_iso()
+    # The run last changed after the PR did: its publish made that change.
+    for run in state["runs"]["agent.yml"]:
+        run["updatedAt"] = _now_iso(5)
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stdout
+    assert "changed in the last 2 minutes" not in result.stdout
+    assert _started(result) == ["review #20"]
+
+    # The PR changed after the run's publish finished, so a newer run may be starting for
+    # it (one an earlier pass dispatched, not listed yet): wait it out.
+    for run in state["runs"]["agent.yml"]:
+        run["updatedAt"] = _now_iso(-60)
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 11, result.stdout
+    assert _started(result) == []
+
+
+def test_reported_held_pr_is_not_fresh(tmp_path: Path) -> None:
+    # The pipeline's own note to Eddie touched it. An approved PR a gate holds has no run
+    # an earlier pass could have started, so there's nothing to wait for.
+    pr = _pr(40, 4, "agent-pr", "gate-held")
+    pr["updatedAt"] = _now_iso()
+    state = _state([_issue(6, "ready", "bug", "deploy-failure")], prs=[pr])
+    state["runs"]["ci.yml"] = [_green("sha40")]
+    state["statuses"] = {"sha40": [{"context": "agent-review", "state": "success"}]}
+    failed = {"status": "completed", "conclusion": "failure", "headSha": "t", "databaseId": 2}
+    state["runs"]["deploy-staging.yml"].insert(0, failed)
+    result, _ = _run(tmp_path, state)
+    assert "PR #40 changed in the last 2 minutes" not in result.stdout, result.stdout
+
+    # Eddie commented since (eddie-new): a fix run may be starting, so it's fresh again.
+    pr["labels"].append({"name": "eddie-new"})
+    result, _ = _run(tmp_path / "b", state)
+    assert "PR #40 changed in the last 2 minutes" in result.stdout, result.stdout
+
+
+def test_parked_pr_is_not_fresh(tmp_path: Path) -> None:
+    # Asking Eddie touched the PR a moment ago. A parked PR starts nothing, so there's no
+    # run to wait for.
+    for label in ("needs-human", "held", "hold", "blocked-by-pipeline"):
+        pr = _pr(20, 1, "agent-pr", label)
+        pr["updatedAt"] = _now_iso()
+        result, _ = _run(tmp_path / label, _state([], prs=[pr]))
+        assert result.returncode == 0, (label, result.stdout)
+
+
+def test_stuck_ci_asks_eddie(tmp_path: Path) -> None:
+    # CI that has run for over an hour won't wake anyone soon, so Eddie is asked.
+    state = _state([], prs=[_pr(20, 1, "agent-pr")])
+    stuck = {**_green("sha20"), "status": "in_progress", "conclusion": None}
+    stuck["startedAt"] = _now_iso(-7200)
+    state["runs"]["ci.yml"] = [stuck]
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 10, result.stderr
+    assert "gh pr edit 20 -R o/r --add-label needs-human" in _acts(result)
+    assert any("running for over an hour" in a for a in _acts(result))
+
+
+def test_fresh_item_says_how_long_to_wait(tmp_path: Path) -> None:
+    # The loop can't poll a fresh item away in a few quick passes, so the pass says when
+    # the youngest fresh item stops being fresh.
+    old = _issue(7, "verifying", "try-1")
+    old["updatedAt"] = _now_iso(-90)
+    young = _issue(8, "verifying", "try-1")
+    young["updatedAt"] = _now_iso(-30)
+    wait = tmp_path / "fresh-wait"
+    result, _ = _run(tmp_path / "a", _state([old, young]), FRESH_WAIT_FILE=str(wait))
+    assert result.returncode == 11, result.stderr
+    assert 80 <= int(wait.read_text()) <= 91
+
+    # Waiting only on mergeability writes nothing.
+    pr = _pr(20, 1, "agent-pr")
+    pr["mergeable"] = "UNKNOWN"
+    state = _state([], prs=[pr])
+    state["runs"]["ci.yml"] = [_green("sha20")]
+    state["statuses"] = {"sha20": [{"context": "agent-review", "state": "success"}]}
+    wait.write_text("")
+    result, _ = _run(tmp_path / "b", state, FRESH_WAIT_FILE=str(wait))
+    assert result.returncode == 11, result.stderr
+    assert wait.read_text() == ""

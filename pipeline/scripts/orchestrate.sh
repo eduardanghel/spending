@@ -6,7 +6,9 @@
 # orchestrate-loop.sh runs passes until one exits 0. Exit codes:
 #   0 = something in flight will wake us (or Eddie was asked, or nothing to do),
 #   10 = state changed and nothing else will notice: look again now,
-#   11 = waiting on something short that can't wake us: look again soon.
+#   11 = waiting on something short that can't wake us (GitHub computing mergeability, or a
+#        run that may be starting): look again soon. CI on a branch isn't one: its wake job
+#        starts the orchestrator when it finishes.
 #
 # Serial steps, in order (each may end the pass, as noted):
 #   1. A staging deploy running or queued                       -> no merge, verify or bug filing
@@ -371,15 +373,21 @@ holding=$(cat "$hold_file")
 # A dry run changed nothing, so its snapshot still holds.
 if [ "$stale" = true ] && [ "$DRY_RUN" != true ]; then take_snapshot; guard_budget; fi
 # Agent runs in flight, from the snapshot, keyed by issue or PR number (the value is the
-# mode). Until a run in its hand-back job is told apart, every listed run counts.
-# Set when the pass is waiting on CI, on GitHub computing mergeability, or on a run that
-# may be starting.
+# mode). A run whose publish job has finished has pushed and reported all it will, so it
+# no longer blocks its item. It still counts towards the cap (n_runs) until it completes.
+# Set when the pass is waiting on GitHub computing mergeability, or on a run that may be
+# starting.
 waiting=false
 running=()
-while read -r n m; do
+# Items whose listed run has finished publishing, with when that run last changed (epoch
+# seconds). A change to the item up to then is the run's own hand-back. A later one may be
+# a new run an earlier pass started that isn't listed yet, so it still counts as fresh.
+listed_at=()
+while read -r n m published at; do
   [ -n "$n" ] || continue
-  running[$n]=$m
-done < <(snap '.runs[] | select(.number != null) | "\(.number) \(.mode)"')
+  if [ "$published" = true ]; then listed_at[$n]=$at; else running[$n]=$m; fi
+done < <(snap '.runs[] | select(.number != null)
+           | "\(.number) \(.mode) \(.publish_done) \(.updatedAt // "1970-01-01T00:00:00Z" | fromdateiso8601)"')
 n_runs=$(snap '.runs | length')
 # A full page of runs may hide more. Then the count, and which items have a run, can't be
 # trusted: nothing starts, and no item loses its in-progress label for want of a listed run.
@@ -405,14 +413,34 @@ snap -r --argjson cut "$((pass_start - 120))" '
   | def fresh($nums): (.updatedAt | t) as $u
       | $u > $cut and ([$done[] | select(.number as $r | $nums | index($r)) | .updatedAt | t | select(. >= $u)] | length == 0);
     (.issues[] | select([.labels[].name] | (index("in-progress") or index("verifying")))
-       | select(fresh([.number])) | "issue \(.number)"),
+       | select(fresh([.number])) | "issue \(.number) \(.updatedAt | t) \(.number)"),
     (.prs[] | select([.labels[].name] | index("agent-pr"))
+       # A parked PR starts nothing, so a fresh change there (asking Eddie, a hold) is no run.
+       | select([.labels[].name] | (index("needs-human") or index("held") or index("hold") or index("blocked-by-pipeline")) | not)
+       # Nor does an approved PR a gate holds that Eddie was told about (gate-held): its
+       # fresh change is that note. A comment from Eddie (eddie-new), a correction, a reset
+       # review or a failed clean rebase would start a run, so any of those keeps it fresh.
+       | select(([.labels[].name] | index("gate-held") and (index("eddie-new") or index("correction") | not))
+                and .statuses != null and .statuses["agent-review"] == "success"
+                and ((.statuses["rebase-clean"] // "") | IN("failure", "error") | not) | not)
        | ([.number] + [.headRefName | capture("^claude/issue-(?<n>[0-9]+)$").n | tonumber]) as $nums
-       | select(fresh($nums)) | "pr \(.number)")' > "$fresh_file"
-while read -r what n; do
+       | select(fresh($nums)) | "pr \(.number) \(.updatedAt | t) \($nums | map(tostring) | join(" "))")' > "$fresh_file"
+# When the youngest fresh item stops being fresh. A few quick polls can end inside its 2
+# minutes, so the loop is told how long to wait (FRESH_WAIT_FILE) instead.
+fresh_until=0
+while read -r what n at nums; do
   [ -n "$n" ] || continue
-  if [ -n "${running[$n]:-}" ]; then continue; fi
+  # Its run, or its issue's, is listed: the change is that run's, if the run is still
+  # publishing or changed since.
+  skip=false
+  for m in $nums; do
+    if [ -n "${running[$m]:-}" ]; then skip=true
+    elif [ -n "${listed_at[$m]:-}" ] && [ "$at" -le "${listed_at[$m]}" ]; then skip=true
+    fi
+  done
+  if [ "$skip" = true ]; then continue; fi
   running[$n]=fresh; waiting=true
+  [ "$((at + 120))" -le "$fresh_until" ] || fresh_until=$((at + 120))
   if [ "$what" = issue ]; then
     log "#$n changed in the last 2 minutes; taking it as having a run that's starting"
     n_runs=$((n_runs + 1))
@@ -1053,18 +1081,17 @@ start_pr() {  # $1 = PR, $2 = urgent|ordinary
       dispatch_capped fix "$pr" pr ;;
     ci-start)
       log "PR #$pr: no CI run for ${sha:0:7}; starting one"
-      act gh workflow run ci.yml -R "$R" --ref "$(jq -r .headRefName <<<"$info")"
-      waiting=true ;;
+      # CI's wake job brings us back when it finishes, as it does for a re-run below.
+      act gh workflow run ci.yml -R "$R" --ref "$(jq -r .headRefName <<<"$info")" ;;
     ci-running)
-      age=$(( $(date +%s) - $(date -d "$(jq -r .startedAt <<<"$ci")" +%s) ))   # a rerun resets startedAt
+      age=$(jq -r '(now - (.startedAt | fromdateiso8601)) | floor' <<<"$ci")   # a rerun resets startedAt
       if [ "$age" -gt 3600 ]; then
         ask_pr "$pr" "CI on ${sha:0:7} has been running for over an hour, so it looks stuck. Cancel or re-run it."
       else
-        log "PR #$pr: CI running"; waiting=true
+        log "PR #$pr: CI running"
       fi ;;
     ci-rerun)
-      act gh run rerun "$(jq -r .databaseId <<<"$ci")" -R "$R"
-      waiting=true ;;
+      act gh run rerun "$(jq -r .databaseId <<<"$ci")" -R "$R" ;;
     review)
       log "PR #$pr: CI green, dispatching independent review"
       dispatch_capped review "$pr" pr ;;
@@ -1255,9 +1282,15 @@ fi
 # own wake-up, when it does run, or the cron looks again.
 if [ "$await_timed_out" = true ]; then exit 0; fi
 # A pipeline bug filed or a question to Eddie changed the state, and only a new pass starts
-# the bug's fix. CI and mergeability are short waits that nothing else wakes us for. Runs
-# that started wake us when they finish.
+# the bug's fix. Mergeability and a run that may be starting are short waits that nothing
+# else wakes us for. CI and runs that started wake us when they finish.
 if [ "$asked" = true ]; then exit $AGAIN; fi
-if [ "$waiting" = true ]; then exit $POLL; fi
+if [ "$waiting" = true ]; then
+  if [ "$fresh_until" -gt 0 ] && [ -n "${FRESH_WAIT_FILE:-}" ]; then
+    left=$((fresh_until - $(date +%s))); [ "$left" -ge 1 ] || left=1
+    echo "$left" > "$FRESH_WAIT_FILE"
+  fi
+  exit $POLL
+fi
 if [ "$n_started" -gt 0 ]; then exit 0; fi
 if [ "$n_runs" -gt 0 ]; then log "nothing to do; $n_runs run(s) in flight"; else log "nothing to do"; fi

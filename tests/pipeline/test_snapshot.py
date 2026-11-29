@@ -338,6 +338,7 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
             "number": 11,
             "status": "queued",
             "event": "workflow_dispatch",
+            "updatedAt": None,
             "publish_done": False,
         },
         {
@@ -347,6 +348,7 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
             "number": 21,
             "status": "in_progress",
             "event": "workflow_dispatch",
+            "updatedAt": None,
             "publish_done": True,
         },
     ]

@@ -166,6 +166,8 @@ def shape_run(run: dict[str, Any], jobs: list[dict[str, Any]]) -> dict[str, Any]
         "number": int(m.group(2)) if m else None,
         "status": run.get("status"),
         "event": run.get("event"),
+        # When the run last changed. A change to its item after this isn't the run's own.
+        "updatedAt": run.get("updatedAt"),
         # A run in its hand-back job has pushed everything it will push.
         "publish_done": any(j["name"] == "publish" and j["status"] == "completed" for j in jobs),
     }
