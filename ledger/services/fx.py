@@ -58,10 +58,9 @@ class _Table:
         return self.model._default_manager.all()
 
 
-_TABLES = (
-    _Table(Transaction, "booked_on", has_rate=True),
-    _Table(BalanceSnapshot, "as_of", has_rate=False),
-)
+_TRANSACTIONS = _Table(Transaction, "booked_on", has_rate=True)
+_SNAPSHOTS = _Table(BalanceSnapshot, "as_of", has_rate=False)
+_TABLES = (_TRANSACTIONS, _SNAPSHOTS)
 
 
 def _weekdays(start: date, end: date) -> list[date]:
@@ -132,10 +131,14 @@ def _convert_same(table: _Table, ctx: StageContext) -> int:
 
 
 def _convert_card(ctx: StageContext) -> int:
-    """Rows whose own card amount is in the reporting currency take it, with no rate."""
+    """Rows whose own card amount is in the reporting currency take it, with no rate.
+
+    Returns the rows it changed. A window brings converted rows back into scope, and
+    those that already hold the same values aren't rewritten or counted.
+    """
     reporting = settings.REPORTING_CURRENCY
     rows = (
-        _scope(_TABLES[0], ctx)
+        _scope(_TRANSACTIONS, ctx)
         .filter(original_currency=reporting)
         .exclude(currency=reporting)
         .order_by("id")
@@ -146,9 +149,11 @@ def _convert_card(ctx: StageContext) -> int:
         result = card_amount(Money(row.amount, row.currency), original, reporting)
         if result is None:
             continue
+        before = _state(_TRANSACTIONS, row)
         row.amount_reporting, row.fx_rate = result
         row.reporting_currency, row.fx_source = reporting, _CARD
-        changed.append(row)
+        if _state(_TRANSACTIONS, row) != before:
+            changed.append(row)
     fields = ["amount_reporting", "reporting_currency", "fx_rate", "fx_source"]
     Transaction.objects.bulk_update(changed, fields, batch_size=_BATCH)
     return len(changed)

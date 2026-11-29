@@ -243,10 +243,44 @@ def test_excel_blank_line_made_of_separators_also_stops() -> None:
     assert (len(account.rows), account.rejected) == (5, [])
 
 
-def test_total_line_without_a_blank_line_before_it_is_skipped() -> None:
-    data = edited("\n\nTotal", "\nTotal")
+@pytest.mark.parametrize("label", ["Total", "TOTAL", "Total CHF"])
+def test_total_line_without_a_blank_line_before_it_is_skipped(label: str) -> None:
+    data = edited("\n\nTotal", f"\n{label}")
     [account] = UBS_CARD_CSV_IMPORTER.parse(data).accounts
     assert (len(account.rows), account.rejected) == (5, [])
+
+
+@pytest.mark.parametrize("cell", ["1234-5678", "", "Anna Muster"])
+def test_a_row_with_a_malformed_account_number_is_rejected(cell: str) -> None:
+    data = edited("1234 5678 9012;5100 00XX XXXX 0001;Anna Muster;06.10", f"{cell};x;y;06.10")
+    [account] = UBS_CARD_CSV_IMPORTER.parse(data).accounts
+    assert account.rejected == [Rejected(1, "bad_row")]
+    assert [r.amount for r in account.rows] == [-2000, -450, -450, 30000]
+
+
+def test_rejection_index_counts_a_malformed_account_row_before_it() -> None:
+    data = edited("1234 5678 9012;5100 00XX XXXX 0001;Anna Muster;03.10", "??;x;y;03.10")
+    data = data.replace(b";CHF;;300.00;", b";EUR;;300.00;")
+    [account] = UBS_CARD_CSV_IMPORTER.parse(data).accounts
+    assert account.rejected == [Rejected(0, "bad_row"), Rejected(4, "bad_currency")]
+    assert [r.amount for r in account.rows] == [-5000, -450, -450]
+
+
+def test_a_malformed_account_row_goes_to_the_first_account_of_two() -> None:
+    data = edited(
+        "1234 5678 9012;5100 00XX XXXX 0001;Anna Muster;11.10",
+        "9999 8888 7777;5100 00XX XXXX 0002;Anna Muster;11.10",
+    )
+    data = data.replace(b"1234 5678 9012;5100 00XX XXXX 0001;Anna Muster;06.10", b"x;y;z;06.10")
+    first, second = UBS_CARD_CSV_IMPORTER.parse(data).accounts
+    assert first.rejected == [Rejected(1, "bad_row")]
+    assert second.rejected == []
+
+
+def test_a_file_of_only_malformed_account_rows_has_no_valid_rows() -> None:
+    lines = fixture().decode("latin-1").split("\n")
+    broken = [line.replace("1234 5678 9012", "n/a") for line in lines[2:7]]
+    assert refusal("\n".join([*lines[:2], *broken, ""]).encode("latin-1")) == "no_valid_rows"
 
 
 def test_two_accounts_in_one_file() -> None:
@@ -268,10 +302,19 @@ def test_header_only_resave_has_no_accounts() -> None:
     assert refusal(b"\xef\xbb\xbf" + text.replace("\n", "\r\n").encode()) == "no_accounts"
 
 
-def test_a_file_where_every_row_is_rejected_has_no_accounts() -> None:
+def test_a_file_where_every_row_is_rejected_has_no_valid_rows() -> None:
+    assert refusal(fixture("all_rejected.csv")) == "no_valid_rows"
     lines = fixture().decode("latin-1").split("\n")
     head = "\n".join(lines[:3]).replace(";20.00;;", ";;;") + "\n"
-    assert refusal(head.encode("latin-1")) == "no_accounts"
+    assert refusal(head.encode("latin-1")) == "no_valid_rows"
+
+
+def test_an_account_whose_rows_are_all_rejected_is_dropped_when_another_imports() -> None:
+    lines = fixture().decode("latin-1").split("\n")
+    other = lines[2].replace("1234 5678 9012", "9999 8888 7777").replace(";20.00;;", ";;;")
+    data = "\n".join([*lines[:2], other, *lines[2:]]).encode("latin-1")
+    [account] = UBS_CARD_CSV_IMPORTER.parse(data).accounts
+    assert account.name == "Account …9012"
 
 
 def test_unreadable_bytes_are_bad_file() -> None:

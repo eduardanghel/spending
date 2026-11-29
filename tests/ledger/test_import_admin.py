@@ -10,7 +10,7 @@ from django.utils.html import escape
 
 from connections.domain.statements import StatementError
 from connections.models import Connection, ConnectorType, Institution, RawRecord
-from ledger.forms import GENERIC_IMPORT_ERROR
+from ledger.forms import GENERIC_IMPORT_ERROR, IMPORT_ERRORS
 from ledger.models import Transaction
 from ledger.services.imports import ImportResult
 
@@ -183,6 +183,16 @@ def test_unknown_error_code_uses_generic_sentence(
     monkeypatch.setattr("ledger.forms.import_statement", boom)
     body = staff.post(URL, {"file": _upload("statement.mt940"), "new_institution": "A"})
     assert escape(GENERIC_IMPORT_ERROR) in body.content.decode()
+
+
+def test_a_card_file_with_every_row_rejected_says_so_and_stores_nothing(staff: Client) -> None:
+    data = (FIXTURES.parent / "ubs_card_csv" / "all_rejected.csv").read_bytes()
+    upload = SimpleUploadedFile("card.csv", data)
+    body = staff.post(URL, {"file": upload, "new_institution": "Card Bank"}).content.decode()
+    assert escape(IMPORT_ERRORS["no_valid_rows"]) in body
+    assert IMPORT_ERRORS["no_valid_rows"] != GENERIC_IMPORT_ERROR
+    assert not Institution.objects.filter(name="Card Bank").exists()
+    assert not RawRecord.objects.exists()
 
 
 def test_staff_without_add_permission_is_403(client: Client) -> None:
