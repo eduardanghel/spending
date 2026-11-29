@@ -111,6 +111,9 @@ type = "forbidden"
 # as packages, which would exempt base from all of `connections`. Checking module by
 # module and listing every app module keeps the exemption down to the two sources.
 source_modules = ["connections.connectors.base", "spending.errors"]
+# Trap: with as_packages = false only the module itself is checked. If either source became a
+# package, its submodules would go unchecked. tests/test_import_contracts.py fails if that
+# happens, or if an app is missing from root_packages or from this forbidden list.
 as_packages = false
 forbidden_modules = [
     "django",
