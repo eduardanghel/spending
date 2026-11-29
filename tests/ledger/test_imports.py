@@ -596,3 +596,114 @@ def test_normalise_failure_is_flagged_failed(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_clean_import_is_not_flagged_failed() -> None:
     assert _first_import().failed is False
+
+
+# A bank reference unique in one file can repeat in a longer export of the same account,
+# where the bank reused it for an earlier booking. Each booking must stay one row.
+REUSED_MONTHLY = (FIXTURES / "reused_monthly.mt940").read_bytes()
+REUSED_EXPORT = (FIXTURES / "reused_export.mt940").read_bytes()
+SALARY = ("2610021002", "C", 250000, "REF0001", "Example Employer Ltd")
+BAKERY = ("2610051005", "D", 4550, "REF0003", "Corner Bakery Sampleton")
+BOOKSHOP = ("2609200920", "D", 1200, "REF0003", "Village Bookshop Sampleton")
+PHARMACY = ("2610201020", "D", 3000, "REF0007", "Riverside Pharmacy Sampleton")
+FLORIST = ("2611021102", "D", 2500, "REF0003", "Meadow Florist Sampleton")
+
+
+def _mt940(*entries: tuple[str, str, int, str, str]) -> bytes:
+    """One synthetic statement for account CH4431999123000889012 holding `entries`."""
+    opening = 100000
+    lines = [":20:STMTX", ":25:CH4431999123000889012", ":28C:1/1", ":60F:C260901CHF1000,00"]
+    for dates, mark, cents, reference, text in entries:
+        opening += cents if mark == "C" else -cents
+        lines += [f":61:{dates}{mark}{cents // 100},{cents % 100:02d}NMSC//{reference}", "X"]
+        lines.append(f":86:{text}")
+    lines.append(f":62F:C261130CHF{opening // 100},{opening % 100:02d}")
+    return ("\n".join(lines) + "\n").encode()
+
+
+def _bookings() -> list[tuple[date, int, str | None]]:
+    rows = Transaction.objects.order_by("booked_on", "amount")
+    return [(t.booked_on, t.amount, t.external_id) for t in rows]
+
+
+def test_monthly_then_longer_export_with_the_reference_twice_books_it_once() -> None:
+    first = import_statement(filename="m.sta", data=REUSED_MONTHLY, new_institution="H", now=NOW)
+    assert (first.counts["new"], first.counts["duplicates"]) == (2, 0)
+
+    second = import_statement(filename="e.sta", data=REUSED_EXPORT, now=NOW)
+
+    assert (second.counts["rows"], second.counts["new"], second.counts["duplicates"]) == (4, 2, 2)
+    assert _bookings() == [
+        (date(2026, 9, 20), -1200, None),  # the reused reference keys by occurrence
+        (date(2026, 10, 2), 250000, "REF0001"),
+        (date(2026, 10, 5), -4550, "REF0003"),  # still the row stored by the monthly file
+        (date(2026, 10, 20), -3000, "REF0007"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "export",
+    [
+        _mt940(BOOKSHOP, SALARY, BAKERY, PHARMACY),  # the reused one first
+        _mt940(SALARY, BAKERY, PHARMACY, BOOKSHOP),  # the stored one first
+    ],
+)
+def test_the_stored_row_keeps_its_reference_wherever_the_reuse_sits(export: bytes) -> None:
+    import_statement(filename="m.sta", data=_mt940(SALARY, BAKERY), new_institution="H", now=NOW)
+    import_statement(filename="e.sta", data=export, now=NOW)
+
+    assert Transaction.objects.count() == 4
+    keyed = Transaction.objects.get(external_id="REF0003")
+    assert (keyed.booked_on, keyed.amount) == (date(2026, 10, 5), -4550)
+
+
+def test_longer_export_then_monthly_books_the_shared_row_once() -> None:
+    import_statement(filename="e.sta", data=REUSED_EXPORT, new_institution="H", now=NOW)
+
+    monthly = import_statement(filename="m.sta", data=REUSED_MONTHLY, now=NOW)
+
+    assert (monthly.counts["new"], monthly.counts["duplicates"]) == (0, 2)
+    assert _bookings() == [
+        (date(2026, 9, 20), -1200, None),
+        (date(2026, 10, 2), 250000, "REF0001"),
+        (date(2026, 10, 5), -4550, None),  # stays on the key the export gave it
+        (date(2026, 10, 20), -3000, "REF0007"),
+    ]
+
+
+def test_reference_repeated_in_both_files() -> None:
+    import_statement(filename="a.sta", data=_mt940(BOOKSHOP, BAKERY), new_institution="H", now=NOW)
+
+    later = import_statement(filename="b.sta", data=_mt940(BAKERY, FLORIST), now=NOW)
+
+    assert (later.counts["new"], later.counts["duplicates"]) == (1, 1)
+    assert [(b, a) for b, a, _ in _bookings()] == [
+        (date(2026, 9, 20), -1200),
+        (date(2026, 10, 5), -4550),
+        (date(2026, 11, 2), -2500),
+    ]
+
+
+def test_a_corrected_booking_under_its_reference_is_updated_in_place() -> None:
+    import_statement(filename="a.sta", data=_mt940(BAKERY), new_institution="H", now=NOW)
+    corrected = ("2610061006", "D", 4500, "REF0003", "Corner Bakery Sampleton")
+
+    later = import_statement(filename="b.sta", data=_mt940(corrected), now=NOW)
+
+    assert (later.counts["new"], later.counts["duplicates"]) == (0, 1)
+    assert _bookings() == [(date(2026, 10, 6), -4500, "REF0003")]
+
+
+def test_more_imports_and_a_renormalise_keep_the_same_bookings() -> None:
+    files = [REUSED_MONTHLY, REUSED_EXPORT, REUSED_MONTHLY + b"\n", REUSED_EXPORT + b"\n"]
+    import_statement(filename="0.sta", data=files[0], new_institution="H", now=NOW)
+    for n, data in enumerate(files[1:], start=1):
+        import_statement(filename=f"{n}.sta", data=data, now=NOW)
+    assert Transaction.objects.count() == 4
+    before = list(Transaction.objects.order_by("id").values_list("id", "dedupe_hash", "amount"))
+
+    normalise(StageContext(since=date(2026, 9, 1)), today=NOW.date())
+
+    assert list(Transaction.objects.order_by("id").values_list("id", "dedupe_hash", "amount")) == (
+        before
+    )

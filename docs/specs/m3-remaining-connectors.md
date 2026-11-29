@@ -198,6 +198,14 @@ has one (MT940's bank reference after `//`), else `None`. Without one,
 `dedupe_hash(..., occurrence=n)` uses the row's 0-based position among rows in the same
 statement account with the same date, amount, currency and normalised description, in
 file order. Re-importing the same export, or an overlapping one, gives the same keys.
+An MT940 reference keys its row only when no other row of the account in that file shares
+it, so one booking can come keyed by reference from one file and by occurrence from
+another. Normalise therefore keys every row that has a reference against the account's
+stored rows (`keyed_by_reference`). A row whose reference repeats in its file takes the
+stored reference key when the row there has its date, amount and currency (a matching
+description wins a tie), else its occurrence key. A row whose reference is unique in its
+file keeps an occurrence key it already has, else takes the reference key, so a corrected
+booking (a parser fix re-normalised from the stored file) updates in place.
 `ImportResult.duplicates` counts rows whose key already existed before the upsert.
 
 **Admin.** A page at `/admin/ledger/transaction/import/` (next to Reconciliation) with a
@@ -386,6 +394,8 @@ def queue_valuation_reminders(*, today: date) -> int: ...
 | Two identical coffees on one day | occurrences 0 and 1: two rows, both kept on re-import |
 | An export with one of those coffees missing on a later download | the remaining one keeps occurrence 0; no change. Recorded as a risk (R2) |
 | A row the bank edits between exports (description) | a new key: a duplicate row. Visible in reconciliation; Eddie deletes it in the admin. Risk R2 |
+| An MT940 reference unique in a monthly file but repeated in a longer export (the bank reused it), in either import order | each booking stays on the key it was first stored under; the reused one gets an occurrence key. One row per booking. Risk R2 |
+| An MT940 reference that a later, non-overlapping file gives to a different booking | the reference key is trusted, so it overwrites the stored row and one booking is lost. Not seen in practice; it can't be told apart from a corrected booking. Risk R2 |
 | MT940 entry dated across New Year | `mt-940` guesses the entry year from the value date; covered by a fixture |
 | Full-history MT940 with a "brought forward" credit | older than 12 months, so skipped as `too_old`. If one ever lands inside the window, Eddie locks its flow kind in the admin |
 | MT940 account with balances but no movements (alone, or beside other accounts in the file) | kept, even at a zero balance, because the bank listed the account in the file: the account is created and its closing balance written. Its window is the statements' own period. (This replaces the earlier `no_accounts` refusal of a file with no movements; a file with no statements at all is still refused.) |
@@ -502,7 +512,7 @@ V = verifier check with read-only credentials.
 | # | Risk | Mitigation |
 | --- | --- | --- |
 | R1 | BankSync's broker `amount` is cash, not total value | M3-H1 asks Eddie to compare; a follow-up adds `/holdings` if so |
-| R2 | CSV rows have no id, so a bank edit or a dropped duplicate in a later export causes a stray or missing row | occurrence keys; reconciliation shows it; documented |
+| R2 | CSV rows have no id, so a bank edit or a dropped duplicate in a later export causes a stray or missing row. MT940 references are unique per file, not forever: a reference unique in a monthly file can repeat in a longer export, so the same booking would come keyed by reference once and by occurrence once, and be counted twice | occurrence keys; reconciliation shows it; documented. A row with a reference is keyed against the stored rows first, so it keeps the key it already has (#127). A reference-keyed row the bank edits or a parser fix corrects keeps its key. A reference reused across two non-overlapping files is taken for a correction and overwrites the older booking. After a parser fix that changes such a row's date or amount, re-normalise from before the file that stored it, or the repeat in a later export won't find it |
 | R3 | A PDF layout change | balance checks refuse the file; a fixture per layout; parser fix + `--since` re-normalise from the stored file |
 | R4 | `pdfplumber` brings native wheels (`pypdfium2`, Pillow) into the image | AT runs the PDF import inside the deployed image |
 | R5 | Trading 212 card spend doesn't come through BankSync | M3-H1 asks; a T212 CSV importer is a small chunk on this framework |

@@ -25,12 +25,13 @@ from connections.domain.statements import (
     StatementAccount,
     StatementBalance,
     StatementError,
+    normalise_description,
     occurrences,
 )
 from connections.domain.windows import backfill_target
 from connections.models import Account, ConnectorType, RawRecord
 from ledger.domain.country import country_code
-from ledger.domain.dedupe import dedupe_hash
+from ledger.domain.dedupe import dedupe_hash, keyed_by_reference, reference_keys
 from ledger.domain.merchant import merchant_name
 from ledger.models import Transaction, TransferPair
 from ledger.pipeline import NormaliseError, StageContext, StageResult
@@ -202,16 +203,20 @@ def _file_units(record: RawRecord, counts: Counter[str]) -> list[_Unit]:
     return _statement_units(statement, record.fetched_at, counts)
 
 
-def statement_keys(
+def statement_rows(
     statement: Statement, fetched_at: datetime, counts: Counter[str]
-) -> dict[str, list[str]]:
-    """The dedupe keys normalise will give each statement account's rows, by the account's
-    external id, for a file fetched at `fetched_at`. Rows too old to keep are counted
-    `too_old` and have no key."""
+) -> dict[str, list[NormalisedTransaction]]:
+    """The rows normalise will apply for each statement account, by the account's external
+    id, for a file fetched at `fetched_at`. Rows too old to keep are counted `too_old`."""
     return {
-        unit.window.account_external_id: [row_key(row) for row in unit.window.rows]
+        unit.window.account_external_id: unit.window.rows
         for unit in _statement_units(statement, fetched_at, counts)
     }
+
+
+def account_keys(account: Account, rows: list[NormalisedTransaction]) -> list[str]:
+    """The dedupe keys normalise would give `rows` on `account` now."""
+    return [row_key(row) for row in _keyed(account, rows)]
 
 
 def _statement_units(
@@ -244,6 +249,7 @@ def _statement_unit(account: StatementAccount, target: date, counts: Counter[str
                 occurrence=occurrence,
                 original_amount=row.original_amount,
                 original_currency=row.original_currency,
+                reference=row.reference,
             )
         )
     window = ParsedWindow(account.external_id, account.since, account.until, rows, account.rejected)
@@ -255,8 +261,9 @@ def _apply(record: RawRecord, window: ParsedWindow, account: Account, counts: Co
     # Postgres can't upsert the same key twice in one statement.
     # Rows without an id (some statement files) can't repeat: `occurrence` keeps their
     # dedupe keys apart.
-    with_id = [row for row in window.rows if row.external_id]
-    without_id = [row for row in window.rows if not row.external_id]
+    keyed = _keyed(account, window.rows)
+    with_id = [row for row in keyed if row.external_id]
+    without_id = [row for row in keyed if not row.external_id]
     by_id = {row.external_id: row for row in with_id}
     if duplicates := len(with_id) - len(by_id):
         counts["duplicate_ids"] += duplicates
@@ -299,6 +306,22 @@ def _apply(record: RawRecord, window: ParsedWindow, account: Account, counts: Co
             external_id__in=by_id.keys()
         )
         counts["pending_swept"] += _delete(vanished)
+
+
+def _keyed(account: Account, rows: list[NormalisedTransaction]) -> list[NormalisedTransaction]:
+    """`rows` with each statement row that has a bank reference keyed as already stored, so
+    one booking keeps one key whichever file it comes from (`keyed_by_reference`)."""
+    candidates = reference_keys(rows)
+    if not candidates:
+        return rows
+    stored = Transaction.objects.filter(account=account, dedupe_hash__in=candidates)
+    bookings = {
+        key: (on, amount, currency, normalise_description(description))
+        for key, on, amount, currency, description in stored.values_list(
+            "dedupe_hash", "booked_on", "amount", "currency", "description"
+        )
+    }
+    return keyed_by_reference(rows, bookings)
 
 
 def row_key(row: NormalisedTransaction) -> str:

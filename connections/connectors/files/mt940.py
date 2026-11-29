@@ -24,6 +24,8 @@ from connections.domain.statements import (
     StatementError,
     StatementRow,
     check_running_total,
+    mt940_direction,
+    signed_amount,
     statement_account_id,
 )
 from spending.money import currency_code, minor_units
@@ -31,8 +33,6 @@ from spending.money import currency_code, minor_units
 FORMAT = "mt940"
 
 _BOM = b"\xef\xbb\xbf"
-_CREDIT = ("C", "RD")  # a reversed debit puts money back
-_DEBIT = ("D", "RC")  # a reversed credit takes it out again
 _NO_REFERENCE = "nonref"  # the SWIFT placeholder for "the bank gave none"
 _HINTS = {"NTRF": FlowHint.TRANSFER, "NCHG": FlowHint.FEE, "NINT": FlowHint.INTEREST}
 
@@ -70,12 +70,11 @@ def _plain(value: date) -> date:
 
 
 def _signed(magnitude: Decimal, status: object, currency: str) -> int:
-    amount = minor_units(abs(magnitude), currency)
-    if status in _CREDIT:
-        return amount
-    if status in _DEBIT:
-        return -amount
-    raise _Bad
+    # The package may sign the amount already, so the mark alone decides.
+    try:
+        return signed_amount(minor_units(abs(magnitude), currency), mt940_direction(status))
+    except ValueError:
+        raise _Bad from None
 
 
 class _Builder:
@@ -166,6 +165,8 @@ class _Builder:
         entry_date = entry.get("entry_date")
         description = " ".join(f"{entry.get('extra_details') or ''} {details}".split())
         reference = str(entry.get("bank_reference") or "").strip()
+        if reference.casefold() == _NO_REFERENCE:
+            reference = ""
         hint = _HINTS.get(str(entry.get("id") or "").strip())
         return StatementRow(
             booked_on=_plain(entry_date) if isinstance(entry_date, date) else value_on,
@@ -176,6 +177,7 @@ class _Builder:
             merchant_raw=description,
             external_id=reference or None,
             flow_hint=hint.value if hint else "",
+            reference=reference,
         )
 
     def _close(self, segment: _Segment, balance: object) -> None:
@@ -196,15 +198,12 @@ class _Builder:
     @staticmethod
     def _keyed(rows: list[StatementRow]) -> list[StatementRow]:
         """Normalise dedupes an account's rows by `external_id`, so a reference keys a row
-        only when it is real and no other row of the account in this file shares it.
-        The rest fall back to the occurrence key."""
-        counts = Counter(row.external_id for row in rows)
+        only when no other row of the account in this file shares it. The rest fall back
+        to the occurrence key, and keep their `reference` so normalise can find a row that
+        another file keyed by it."""
+        counts = Counter(row.reference for row in rows)
         return [
-            row
-            if row.external_id is not None
-            and row.external_id.casefold() != _NO_REFERENCE
-            and counts[row.external_id] == 1
-            else replace(row, external_id=None)
+            row if row.reference and counts[row.reference] == 1 else replace(row, external_id=None)
             for row in rows
         ]
 
