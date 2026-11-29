@@ -142,7 +142,7 @@ def test_mt940_import_on_staging(db_connection: BaseDatabaseWrapper) -> None:
 
 def test_revoked_file_connection_refused_on_staging(db_connection: BaseDatabaseWrapper) -> None:
     from connections.domain.statements import StatementError
-    from connections.models import Connection, ConnectorType, Institution
+    from connections.models import Connection, ConnectorType, Institution, RawRecord
     from ledger.forms import import_error_message
     from ledger.services.imports import import_statement
 
@@ -151,6 +151,14 @@ def test_revoked_file_connection_refused_on_staging(db_connection: BaseDatabaseW
     statement = (STATEMENTS_DIR / "statement.mt940").read_bytes()
 
     with throwaway_import(statement_account_ids("statement.mt940", statement)) as throwaway:
+        # A file seen before comes back already_imported before the revoked check runs.
+        digest = hashlib.sha256(statement).hexdigest()
+        others = RawRecord.objects.filter(kind=RawRecord.Kind.FILE, content_hash=digest)
+        assert not others.exists(), (
+            f"file records {list(others.values_list('id', 'connection_id'))} (id, connection) "
+            "already hold statement.mt940, so the upload would be reported already_imported "
+            "and never reach the revoked check; a test that imported it didn't clean up"
+        )
         institution = Institution.objects.create(
             name=throwaway.institution, connector_type=ConnectorType.FILE
         )
