@@ -170,6 +170,27 @@ class BankSyncClient:
         ref = source.get("referenceId", body.get("referenceId"))
         return _safe_token(raw_code), _safe_token(ref)
 
+    @staticmethod
+    def _conflict_signals(body: dict[str, Any]) -> tuple[set[str], set[str]]:
+        """Every `code` and `recovery.action` on a 409, top level and inside `error`.
+
+        BankSync puts these at either level, so looking at only one of them turns a
+        lapsed consent into a generic failure. These are only compared, never stored.
+        """
+        nested = body.get("error")
+        levels = [body, nested] if isinstance(nested, dict) else [body]
+        codes: set[str] = set()
+        actions: set[str] = set()
+        for level in levels:
+            code = level.get("code")
+            if isinstance(code, str):
+                codes.add(code)
+            recovery = level.get("recovery")
+            action = recovery.get("action") if isinstance(recovery, dict) else None
+            if isinstance(action, str):
+                actions.add(action)
+        return codes, actions
+
     def _handle(self, path: str, response: httpx.Response) -> BankSyncResponse:
         status = response.status_code
         if 200 <= status < 300:
@@ -179,13 +200,13 @@ class BankSyncClient:
         if status in (401, 403):
             raise ConnectorError("auth_failed", status=status, reference=ref, provider_code=pcode)
         if status == 409:
-            recovery = body.get("recovery")
-            action = recovery.get("action") if isinstance(recovery, dict) else None
-            if action == "reconnect" or pcode == "reauth_required":
+            codes, actions = self._conflict_signals(body)
+            # Reconnect beats restart: a fresh cursor can't fix a lapsed consent.
+            if "reconnect" in actions or "reauth_required" in codes:
                 raise ConnectorError(
                     "reauth_required", status=status, reference=ref, provider_code=pcode
                 )
-            if action == "restart_pagination" and _TRANSACTIONS.fullmatch(path):
+            if "restart_pagination" in actions and _TRANSACTIONS.fullmatch(path):
                 raise RestartPagination("restart_pagination")
             raise ConnectorError("bad_response", status=status, reference=ref, provider_code=pcode)
         if status == 423:

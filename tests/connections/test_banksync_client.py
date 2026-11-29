@@ -209,6 +209,108 @@ def test_nested_code_that_is_not_reauth_stays_a_bad_response() -> None:
     assert (err.value.code, err.value.status) == ("bad_response", 409)
 
 
+ALL_PATHS = (
+    "/v1/banks",
+    "/v1/banks/b1/accounts",
+    TRANSACTIONS,
+    "/v1/banks/b1/accounts/a1/balances",
+)
+
+
+def fixture(name: str) -> Any:
+    return json.loads((FIXTURES / f"{name}.json").read_text())
+
+
+@pytest.mark.parametrize(
+    ("name", "provider_code", "reference"),
+    [
+        # A top-level reauth code wins even when the nested code says something else.
+        ("error_409_reauth_toplevel_code", "consent_conflict", "ref_reauth_3"),
+        # A reconnect hint inside the `error` object counts as much as one at the top.
+        ("error_409_reconnect_nested", "consent_expired", "ref_reauth_4"),
+        # The levels disagree: a nested reconnect beats a top-level restart_pagination,
+        # because restarting the cursor cannot fix a lapsed consent.
+        ("error_409_levels_disagree", "consent_expired", "ref_reauth_5"),
+    ],
+)
+def test_reauth_signal_at_either_level_of_a_409_needs_a_reconnect(
+    name: str, provider_code: str, reference: str
+) -> None:
+    client, _, _ = make(lambda r: reply(409, fixture(name)))
+    for path in ALL_PATHS:
+        with pytest.raises(ConnectorError) as err:
+            client.get(path)
+        assert (err.value.code, err.value.status) == ("reauth_required", 409)
+        # The stored code stays the sanitised one `_error_ids` picks, nested first.
+        assert err.value.provider_code == provider_code
+        assert err.value.reference == reference
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # Top-level reconnect, nested restart: reconnect still wins.
+        {
+            "success": False,
+            "recovery": {"action": "reconnect"},
+            "error": {"code": "x", "recovery": {"action": "restart_pagination"}},
+        },
+        # Nested reauth code, top-level restart: reauth still wins.
+        {
+            "success": False,
+            "recovery": {"action": "restart_pagination"},
+            "error": {"code": "reauth_required"},
+        },
+        # Top-level reauth code, nested restart: reauth still wins.
+        {
+            "success": False,
+            "code": "reauth_required",
+            "error": {"code": "x", "recovery": {"action": "restart_pagination"}},
+        },
+    ],
+)
+def test_reauth_beats_restart_pagination_whichever_level_holds_it(body: Any) -> None:
+    client, _, _ = make(lambda r: reply(409, body))
+    with pytest.raises(ConnectorError) as err:
+        client.get(TRANSACTIONS)
+    assert (err.value.code, err.value.status) == ("reauth_required", 409)
+
+
+def test_nested_restart_pagination_restarts_only_on_transactions() -> None:
+    body = fixture("error_409_restart_nested")
+    client, _, _ = make(lambda r: reply(409, body))
+    with pytest.raises(RestartPagination):
+        client.get(TRANSACTIONS)
+    for path in ("/v1/banks", "/v1/banks/b1/accounts", "/v1/banks/b1/accounts/a1/balances"):
+        with pytest.raises(ConnectorError) as err:
+            client.get(path)
+        assert (err.value.code, err.value.status) == ("bad_response", 409)
+        assert err.value.provider_code == "pagination_restart"
+        assert err.value.reference == "ref_restart_2"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        fixture("error_409_no_signal"),
+        # Malformed recovery objects at either level are no signal at all.
+        {"success": False, "recovery": "reconnect", "error": {"recovery": ["reconnect"]}},
+        {"success": False, "recovery": {"action": None}, "error": {"recovery": {}}},
+        # A reauth code that is not a string, or only near-matches, is not a reauth.
+        {"success": False, "code": ["reauth_required"], "error": {"code": "conflict"}},
+        {"success": False, "code": "REAUTH_REQUIRED", "error": {"code": "reauth_required_x"}},
+        # A reconnect action under some other key is not a recovery hint.
+        {"success": False, "details": {"recovery": {"action": "reconnect"}}},
+    ],
+)
+def test_409_with_no_reauth_or_restart_signal_is_a_bad_response(body: Any) -> None:
+    client, _, _ = make(lambda r: reply(409, body))
+    for path in ALL_PATHS:
+        with pytest.raises(ConnectorError) as err:
+            client.get(path)
+        assert (err.value.code, err.value.status) == ("bad_response", 409)
+
+
 def test_restart_pagination_only_means_something_on_transactions() -> None:
     body = err_body(recovery={"action": "restart_pagination"})
     client, _, _ = make(lambda r: reply(409, body))
