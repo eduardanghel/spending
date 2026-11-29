@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
+from django.test import override_settings
 
 from connections.connectors.base import AccountInfo, ConnectorError, RawPayload, SkipAccount
 from connections.domain.raw import content_hash
@@ -141,6 +142,18 @@ def test_same_day_means_the_london_day_not_the_utc_day(connection: Connection) -
     assert not store_raw(connection, _raw(payload, datetime(2026, 7, 1, 0, 10, tzinfo=UTC)))
     # 22:50 UTC on 30 June is 23:50 London on 30 June: a different London day.
     assert store_raw(connection, _raw(payload, datetime(2026, 6, 30, 22, 50, tzinfo=UTC)))
+    assert RawRecord.objects.count() == 2
+
+
+def test_same_day_follows_the_configured_time_zone(connection: Connection) -> None:
+    payload = {"balances": [{"amount": "1.00"}]}
+    # 14:30 and 15:30 UTC on 30 June are one London day, but 15:30 UTC is already
+    # 1 July in Tokyo. If Eddie lives in Tokyo, the second read starts a new day.
+    first = datetime(2026, 6, 30, 14, 30, tzinfo=UTC)
+    second = datetime(2026, 6, 30, 15, 30, tzinfo=UTC)
+    with override_settings(TIME_ZONE="Asia/Tokyo"):
+        assert store_raw(connection, _raw(payload, first))
+        assert store_raw(connection, _raw(payload, second))
     assert RawRecord.objects.count() == 2
 
 

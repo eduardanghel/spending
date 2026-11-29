@@ -35,8 +35,11 @@ class IngestOutcome:
     error: ConnectorError | None
 
 
-def _london_day_bounds(moment: datetime) -> tuple[datetime, datetime]:
-    """Start and end of the London day `moment` falls on, so the index range-scans."""
+def _local_day_bounds(moment: datetime) -> tuple[datetime, datetime]:
+    """Start and end of the local day (`settings.TIME_ZONE`) that `moment` falls on.
+
+    Returned as bounds so the index range-scans.
+    """
     day = timezone.localtime(moment).date()
     start = timezone.make_aware(datetime.combine(day, time.min))
     end = timezone.make_aware(datetime.combine(day + timedelta(days=1), time.min))
@@ -53,11 +56,11 @@ def store_raw(connection: Connection, raw: RawPayload) -> bool:
     """Store a read unless it repeats the newest same-day read. True if stored.
 
     The comparison is with the newest record of the same kind and account (and, for
-    transactions, the same `from`/`to` window) fetched on the same London day. So an
+    transactions, the same `from`/`to` window) fetched on the same local day. So an
     unchanged read is kept once a day, and A, B, A stores three.
     """
     digest = content_hash(raw.payload)
-    day_start, day_end = _london_day_bounds(raw.fetched_at)
+    day_start, day_end = _local_day_bounds(raw.fetched_at)
     same_day = RawRecord.objects.filter(
         connection=connection,
         kind=raw.kind,

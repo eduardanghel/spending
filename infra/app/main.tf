@@ -28,6 +28,8 @@ locals {
     ENVIRONMENT          = var.env
     GOOGLE_CLOUD_PROJECT = var.project_id
     SECRET_STORE         = "connections.secrets.SecretManagerStore"
+    TIME_ZONE            = var.time_zone
+    REPORTING_CURRENCY   = var.reporting_currency
   }
 
   # The database is reached through the Cloud SQL Auth Proxy sidecar on

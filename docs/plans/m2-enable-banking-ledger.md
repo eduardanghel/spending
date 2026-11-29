@@ -3,8 +3,20 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Sync the 10 UK/EU banks through BankSync every 6 hours, backfill 12 months,
-and turn the raw data into GBP transactions with transfers cancelled out, so the month's
-spend can be held against a statement.
+and turn the raw data into transactions in the reporting currency (GBP today) with
+transfers cancelled out, so the month's spend can be held against a statement.
+
+> **Correction #101 (binding; overrides any task text below that disagrees).** Read
+> S "Correction #101" and architecture section 4a first. Nothing about the world or
+> about Eddie is hardcoded: no lists of cities, merchants, brands, descriptor prefixes,
+> countries or currency exponents in code; use `pycountry`, `iso4217`, `zoneinfo`. The
+> reporting currency is `settings.REPORTING_CURRENCY` and local dates use
+> `settings.TIME_ZONE`. Wherever a task below says `amount_gbp`, `rate_to_gbp`,
+> `to_gbp`, "GBP" (as the target) or "London", read `amount_reporting` +
+> `reporting_currency`, `FxRate.rate` + `quote_currency`, `convert(money, rate,
+> settings.REPORTING_CURRENCY)`, the reporting currency, and the local date. The schema
+> and `convert` are already on `staging`. Tests that pin a conversion also run one case
+> with a non-GBP reporting currency (`@override_settings(REPORTING_CURRENCY="EUR")`).
 
 **Architecture:** Six sync stages (`ingest, normalise, balances, fx, transfers,
 flow_kind`) run through the M1 runner. Only ingest and the FX rate fetch touch the
@@ -27,8 +39,8 @@ Each chunk is one PR and one issue (`m2-enable-banking-ledger.issues.json`). Run
 | --- | --- | --- | --- |
 | 1 | M2-1 (#16) | 1.1–1.6 | Log redaction, schema expand, connector contract, generic ingest with isolation, run lock |
 | 2 | M2-2 (#20) | 2.1–2.4 | BankSync client, connector, discovery, automatic backfill |
-| 3 | M2-3 (#17) | 3.1–3.5 | Parser, merchant and country cleaning, normalise and balances stages, the synthetic scenario |
-| 4 | M2-4 (#18) | 4.1–4.4 | `to_gbp` hardening, Frankfurter client, FX stage, daily rates |
+| 3 | M2-3 (#17) | 3.1–3.5 | Parser, merchant and country from provider fields, normalise and balances stages, the synthetic scenario |
+| 4 | M2-4 (#18) | 4.1–4.4 | `convert` same-currency check, Frankfurter client, FX stage into the reporting currency, daily rates |
 | 5 | M2-5 (#19) | 5.1–5.5 | Transfer matcher, transfers stage, flow-kind classifier and stage |
 | 6 | M2-6 (#21) | 6.1–6.4 | Totals, `reconcile()`, the admin Reconciliation page |
 
@@ -38,7 +50,8 @@ M2-H2 (the prod statement check, after M2-6 ships to prod).
 ## Global Constraints
 
 - Money is `int` minor units plus an ISO 4217 code. Never `float`. FX rates are `Decimal`.
-  Round once, converting to GBP, with `ROUND_HALF_EVEN`, in `spending.money.to_gbp` only.
+  Round once, converting to the reporting currency (`settings.REPORTING_CURRENCY`, GBP
+  today), with `ROUND_HALF_EVEN`, in `spending.money.convert` only.
 - Every provider JSON body is parsed with `json.loads(text, parse_float=Decimal)`. Stored
   payloads hold those numbers as exact strings (`str(decimal)`).
 - Read-only: the BankSync client may send only `GET` to `/v1/whoami`, `/v1/banks`,
@@ -62,7 +75,8 @@ M2-H2 (the prod statement check, after M2-6 ships to prod).
 - No edits under `.github/workflows/` or `infra/bootstrap/`. If a chunk needs one, return
   `needs_approval` with the exact diff.
 - Commits follow CLAUDE.md "Writing" (run `make hooks` first). Titles stay unique on a branch.
-- "Today" is `timezone.localdate()` in `Europe/London`.
+- "Today" is `timezone.localdate()`, in `settings.TIME_ZONE` (`Europe/London` today).
+- Nothing about the world or Eddie is hardcoded (architecture section 4a, #101).
 - Synthetic acceptance data lives under `tests/acceptance/fixtures/` (only `tests/acceptance/`
   ships in the image) and uses dates in March 2010, which no real row can have.
 
@@ -645,24 +659,36 @@ def parse_window(envelope: Mapping[str, Any]) -> ParsedWindow: ...
 - [ ] **Step 4: Run** `uv run pytest tests/test_money.py tests/connections/domain -v` — PASS.
 - [ ] **Step 5: Commit** — `Parse BankSync windows without trusting the amount's sign`
 
-### Task 3.2: Merchant and country cleaning
+### Task 3.2: Merchant and country from the provider's fields
+
+(Rewritten for correction #101. An earlier version of this task cleaned descriptors
+with hand-written prefix, brand and city lists and parsed country codes out of the
+descriptor; that is withdrawn.)
 
 **Files:**
-- Create: `ledger/domain/merchant.py`, `ledger/domain/country.py`, `tests/fixtures/merchants.json`
+- Create: `ledger/domain/merchant.py`, `ledger/domain/country.py`
+- Modify: `pyproject.toml` / `uv.lock` (add `pycountry`, with a Ruling), the import-linter
+  contract if needed (domain may import pure reference-data packages, architecture §3)
 - Test: `tests/ledger/domain/test_merchant.py`, `tests/ledger/domain/test_country.py`
 
 **Interfaces:**
-- `clean_merchant(raw: str) -> str` (S§4.4 "Merchant cleaning"). Never empty when `raw`
-  isn't blank.
-- `country_for(descriptor: str, fallback: str) -> str`: trailing alpha-2 or alpha-3 token
-  that's a real ISO 3166 code (a small hard-coded table in the module), else `fallback`.
-  Tokens that are also common words (`IT`, `IN`, `TO`, `BE`, `DE` at the end of a city
-  phrase) count only when they're the last token and the token before isn't a
-  preposition; pin the behaviour with cases.
+- `merchant_name(merchant_raw: str) -> str`: whitespace collapsed, nothing else changed,
+  truncated to the column length. `merchant_raw` is already `merchantName` or the
+  description (task 3.1). Never empty for non-blank input.
+- `country_code(value: str | None) -> str`: `pycountry.countries.lookup` on the
+  provider's location value (alpha-2, alpha-3, numeric or name), returning alpha-2; ""
+  for `None`, blank or unrecognised. A connector's parser passes a location only from a
+  field its provider documents. BankSync documents none (R§1), so BankSync rows get ""
+  and the function serves later connectors. Don't invent field names. No descriptor
+  parsing, no fallback to the institution's country.
 
-- [ ] **Step 1: Write the failing tests** — `merchants.json` holds at least 30 synthetic `(raw, expected)` pairs covering every prefix and suffix family in S§4.4, including `"CARD PAYMENT TO TESCO STORES 2041 LONDON GB" → "Tesco Stores"`, `"SQ *BLUE BOTTLE PARIS FR" → "Blue Bottle"`, `"PAYPAL *NETFLIX" → "Netflix"`, `"PAIEMENT CB 0503 CARREFOUR CITY" → "Carrefour City"`, `"PLATA LA MEGA IMAGE 0123" → "Mega Image"`, `"TFL TRAVEL CH" → "TFL Travel"`, `"1234" → "1234"`. Country: `("SQ *BLUE BOTTLE PARIS FR", "GB") → "FR"`, `("MEGA IMAGE ROU", "RO") → "RO"`, `("AMAZON.CO.UK", "GB") → "GB"`, `("PIZZA TO GO", "GB") → "GB"`.
+- [ ] **Step 1: Write the failing tests** — merchant: whitespace collapse; a long value
+  truncated; blank stays blank. Country: `"FR"`, `"FRA"`, `"250"` and `"France"` give
+  `"FR"`; `"gb"` gives `"GB"`; `"Atlantis"`, `""` and `None` give `""`. A test asserts
+  `ledger/domain/merchant.py` and `country.py` hold no list or set literal of
+  place, merchant or country names.
 - [ ] **Step 2–4:** fail, implement, pass (`uv run pytest tests/ledger/domain -v`).
-- [ ] **Step 5: Commit** — `Clean merchant names and infer the country`
+- [ ] **Step 5: Commit** — `Take merchant and country from the provider's own fields`
 
 ### Task 3.3: The normalise stage
 
@@ -682,7 +708,7 @@ def parse_window(envelope: Mapping[str, Any]) -> ParsedWindow: ...
   `record_connection_failure`; the stage's `ok` is then False.
 - Counts: `records`, `upserted`, `changed`, `pending_replaced`, `pending_swept`, `rejected_*`.
 
-- [ ] **Step 1: Write the failing tests** (DB): `test_upsert_is_idempotent` (normalise the same record twice, by resetting `normalised_at`: same rows, same ids); `test_changed_amount_clears_gbp_and_auto_pair` (and keeps a manual pair); `test_pending_replaced_by_posted_link`; `test_pending_without_link_is_swept`; `test_booked_rows_are_never_swept`; `test_rerun_with_since_in_fetch_order_ends_in_latest_state` (records A (pending) then B (posted): reprocessing both with `since` leaves only the posted row); `test_rejected_row_marks_connection_but_keeps_others`; `test_merchant_and_country_set_from_institution_fallback`; `test_flow_kind_and_review_fields_untouched`.
+- [ ] **Step 1: Write the failing tests** (DB): `test_upsert_is_idempotent` (normalise the same record twice, by resetting `normalised_at`: same rows, same ids); `test_changed_amount_clears_gbp_and_auto_pair` (and keeps a manual pair); `test_pending_replaced_by_posted_link`; `test_pending_without_link_is_swept`; `test_booked_rows_are_never_swept`; `test_rerun_with_since_in_fetch_order_ends_in_latest_state` (records A (pending) then B (posted): reprocessing both with `since` leaves only the posted row); `test_rejected_row_marks_connection_but_keeps_others`; `test_merchant_and_country_from_provider_fields` (no location field gives a blank country, never the institution's); `test_flow_kind_and_review_fields_untouched`.
 - [ ] **Step 2–4:** fail, implement, pass (`uv run pytest tests/ledger -v`).
 - [ ] **Step 5: Commit** — `Turn stored BankSync windows into transactions`
 
@@ -696,11 +722,13 @@ def parse_window(envelope: Mapping[str, Any]) -> ParsedWindow: ...
 **Interfaces:**
 - `parse_balance(envelope: Mapping[str, Any], *, fetched_at: datetime) -> ParsedBalance | None`
   with `ParsedBalance(account_external_id: str, as_of: date, amount: int, currency: str)`;
-  `as_of` is the London date of `balanceAsOf`, else `retrievedAt`, else `fetched_at`.
+  `as_of` is the local date (`settings.TIME_ZONE`) of `balanceAsOf`, else `retrievedAt`,
+  else `fetched_at`.
 - `snapshot_balances(ctx: StageContext) -> StageResult`: unprocessed (or windowed)
   balances records in `fetched_at` order, `update_or_create` on `(account, as_of)`;
-  `card`/`loan` store `−abs(amount)`; GBP sets `amount_gbp = amount`, other currencies
-  leave it NULL for the FX stage. Marks `normalised_at`.
+  `card`/`loan` store `−abs(amount)`; a snapshot already in the reporting currency sets
+  `amount_reporting = amount` and `reporting_currency`, other currencies leave both empty
+  for the FX stage. Marks `normalised_at`.
 
 - [ ] **Step 1: Write the failing tests** — `test_card_balance_is_negative`, `test_newest_record_of_the_day_wins`, `test_unchanged_balance_still_gets_a_daily_snapshot` (with task 1.4's store rule), `test_eur_snapshot_waits_for_fx`.
 - [ ] **Step 2–4:** fail, implement, pass.
@@ -775,10 +803,14 @@ def scenario(path: Path) -> Iterator[Scenario]: ...
   A 1,000.00, B owed 500.00, C 0.00, D 100.00 RON, E 1,000.00. Closing is opening plus
   the account's booked rows, except D, which reports 80.00 RON (true 85.00) so the
   drift check has something to find.
+- **Correction #101 for this table:** expected merchants are the descriptor (or
+  `merchantName`) as sent, whitespace collapsed, so row 2's merchant is the whole
+  descriptor, not "Tesco Stores". Expected countries are blank for every BankSync row,
+  row 5 included. Descriptors should be invented names, not real brands.
 - `expected.json` holds, per row, `amount`, `currency`, `status`, `merchant` (where the
   table names one) and `country` for chunk 3; chunks 4–6 add `amount_gbp`, kinds, pairs,
-  review reasons and totals. **Totals** (chunk 6): spend £302.38 (30,238 p), income
-  £2,616.23 (261,623 p), drift 0 on A, B, C and E, and −500 (RON minor) on D. These are
+  review reasons and totals. **Totals** (chunk 6): spend £302.38 (30,238 minor units with GBP as the reporting currency), income
+  £2,616.23 (261,623), drift 0 on A, B, C and E, and −500 (RON minor) on D. These are
   hand-computed from the table; if the builder's arithmetic disagrees, the PR must say
   which row and why before changing a number.
 
@@ -788,7 +820,7 @@ def scenario(path: Path) -> Iterator[Scenario]: ...
   - `test_scenario_rerun_changes_nothing`: snapshot all scenario rows, `rerun_stages()`, compare.
   - `test_live_rows_have_no_rejections` (`test_ledger_live.py`): after `sync`, the newest acceptance JobRun's normalise counts have no `rejected_*` key, and the live account has at least one `Transaction`.
   - `test_live_pending_rows_have_no_posted_twin`: no booked row's raw `pendingTransactionId` equals a still-pending row's `external_id` on the same account (join through the newest window record).
-  - `test_live_accounts_have_recent_snapshots`: each active live BankSync account has a `BalanceSnapshot` dated today or yesterday (London).
+  - `test_live_accounts_have_recent_snapshots`: each active live BankSync account has a `BalanceSnapshot` dated today or yesterday (local date, `settings.TIME_ZONE`).
 - [ ] **Step 3: Run** `uv run pytest tests/test_scenario_harness.py -v` — PASS; `make check` — PASS.
 - [ ] **Step 4: Commit** — `Add the synthetic month scenario and check normalise on staging`
 
@@ -796,17 +828,20 @@ def scenario(path: Path) -> Iterator[Scenario]: ...
 
 ## Chunk 4: FX (M2-4)
 
-### Task 4.1: Harden `to_gbp`
+### Task 4.1: Refuse a same-currency conversion at any rate but 1
+
+(Rewritten for correction #101: `to_gbp` is now `convert(money, rate, to)`, and it
+already multiplies in a context wide enough to be exact, so nothing rounds before the
+final `quantize`.)
 
 **Files:** Modify `spending/money.py`, `docs/architecture.md` §4 (the `Money` comparison text). Test: `tests/test_money.py`.
 
-**Interfaces:** `to_gbp(money, rate)` unchanged in signature. It multiplies in
-`localcontext(prec=60, traps=[Inexact, Overflow])`, then quantises outside the trap.
-`money.currency == "GBP"` with `rate != 1` raises `ValueError`.
+**Interfaces:** `convert(money, rate, to)` unchanged in signature. `money.currency == to`
+with `rate != 1` raises `ValueError`.
 
-- [ ] **Step 1: Failing tests** — `test_to_gbp_gbp_rate_must_be_one`, `test_to_gbp_never_rounds_before_quantize` (a 19-digit amount at a 10-decimal rate gives the exactly rounded result), `test_negative_half_pence_tie` (`Money(-1500, "RON")` at `Decimal("0.215")` → `-322`).
+- [ ] **Step 1: Failing tests** — `test_same_currency_rate_must_be_one` (for GBP and for EUR), `test_negative_half_unit_tie` (`Money(-1500, "RON")` at `Decimal("0.215")` into GBP → `-322`).
 - [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5:** Fix architecture §4 to match the code: `==` across currencies is False, ordering isn't defined, `+`/`-` raise `CurrencyMismatch` (M1 follow-up). Commit — `Make to_gbp refuse silent rounding and bad GBP rates`.
+- [ ] **Step 5:** Fix architecture §4 to match the code: `==` across currencies is False, ordering isn't defined, `+`/`-` raise `CurrencyMismatch` (M1 follow-up). Commit — `Refuse same-currency conversions at a rate other than 1`.
 
 ### Task 4.2: Frankfurter client and the pure FX rules
 
@@ -832,10 +867,14 @@ def fetch_ecb_quotes(http: httpx.Client, start: date, end: date) -> list[EcbQuot
 
 
 # ledger/domain/fx.py
-def rates_to_gbp(quotes: Sequence[EcbQuote]) -> dict[tuple[date, str], Decimal]: ...
+def rates_to(
+    quotes: Sequence[EcbQuote], quote_currency: str
+) -> dict[tuple[date, str], Decimal]: ...
 
 
-# EUR -> EURGBP; X -> EURGBP / EURX in a 50-digit context, quantised to 10 places half-even; GBP omitted; days without GBP skipped
+# quote_currency is settings.REPORTING_CURRENCY. With Q = quote_currency: EUR -> EURQ; X -> EURQ / EURX in a 50-digit
+# context, quantised to 10 places half-even; Q itself omitted; days without Q skipped. If Q is EUR, EUR -> 1 is omitted
+# and X -> 1 / EURX. Q must be an ECB currency; otherwise nothing converts and the stage counts no_rate.
 
 
 def pick_rate(
@@ -850,9 +889,9 @@ def pick_rate(
 # None unless latest_published >= booked_on and a rate dated in [booked_on - 7, booked_on] exists; returns the newest such
 ```
 
-- [ ] **Step 1: Failing tests** — `test_eur_rate_is_eurgbp`, `test_ron_rate_is_cross_rate_quantised` (EURGBP 0.83415, EURRON 5.3405 → `Decimal("0.1561932403")`), `test_weekend_uses_friday`, `test_today_before_publication_is_none`, `test_gap_over_7_days_is_none`, `test_quotes_parsed_as_decimal` (fixture `0.83415` never becomes a float), `test_http_error_is_provider_unavailable`.
+- [ ] **Step 1: Failing tests** — `test_eur_rate_is_eurgbp`, `test_ron_rate_is_cross_rate_quantised` (EURGBP 0.83415, EURRON 5.3405 → `Decimal("0.1561932403")`), `test_rates_quoted_in_eur_and_chf` (the same fixture with `quote_currency` EUR and CHF), `test_weekend_uses_friday`, `test_today_before_publication_is_none`, `test_gap_over_7_days_is_none`, `test_quotes_parsed_as_decimal` (fixture `0.83415` never becomes a float), `test_http_error_is_provider_unavailable`.
 - [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Fetch ECB rates and derive GBP rates exactly`
+- [ ] **Step 5: Commit** — `Fetch ECB rates and derive reporting-currency rates exactly`
 
 ### Task 4.3: The FX stage and the daily rates task
 
@@ -864,26 +903,27 @@ def pick_rate(
 **Interfaces:**
 - `ensure_rates(http: httpx.Client, start: date, end: date) -> int` (upserts `FxRate`, returns rows written; fetches only when a weekday in the range has no rows). The FX stage calls it for `[earliest unconverted date − 7 days, latest]`. A TARGET holiday inside that range triggers one cheap re-fetch per run, which is acceptable.
 - `convert(ctx: StageContext, *, http: httpx.Client) -> StageResult`: transactions and
-  balance snapshots with `amount_gbp IS NULL` (or, with `ctx.since`, every row in the
-  window), GBP first and at once, then the others per S§4.5. Counts `converted_gbp`,
+  balance snapshots with `amount_reporting IS NULL` or a `reporting_currency` other than
+  the setting (or, with `ctx.since`, every row in the window), rows already in the
+  reporting currency first and at once, then the others per S§4.5. Counts `converted_same`,
   `converted_ecb`, `no_rate`, `waiting`. A `ConnectorError` from the fetch logs ERROR and
   returns `ok=False` after converting what it can.
 - `FxStage(http_factory=make_frankfurter_client)`, `FxRatesTask` (name `fx_rates`) calls `ensure_rates(today − 14, today)`.
 
-- [ ] **Step 1: Failing tests** — `test_gbp_rows_convert_without_rates`, `test_saturday_row_waits_then_uses_friday`, `test_unknown_currency_counts_no_rate_and_stays_ok`, `test_converted_row_never_changes_on_rerun`, `test_fetch_only_missing_days`, `test_frankfurter_down_fails_stage_but_converts_gbp`, `test_snapshots_converted_too`.
+- [ ] **Step 1: Failing tests** — `test_reporting_currency_rows_convert_without_rates`, `test_changing_the_reporting_currency_reconverts` (`override_settings(REPORTING_CURRENCY="EUR")`), `test_saturday_row_waits_then_uses_friday`, `test_unknown_currency_counts_no_rate_and_stays_ok`, `test_converted_row_never_changes_on_rerun`, `test_fetch_only_missing_days`, `test_frankfurter_down_fails_stage_but_converts_same_currency_rows`, `test_snapshots_converted_too`.
 - [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Convert transactions and balances to GBP`
+- [ ] **Step 5: Commit** — `Convert transactions and balances to the reporting currency`
 
 ### Task 4.4: Acceptance tests for chunk 4
 
-**Files:** Create `tests/acceptance/test_fx.py`; extend `expected.json` (`amount_gbp`, `fx_rate`, `fx_source` per row) and `test_scenario.py`.
+**Files:** Create `tests/acceptance/test_fx.py`; extend `expected.json` (`amount_reporting`, `reporting_currency`, `fx_rate`, `fx_source` per row) and `test_scenario.py`.
 
 - [ ] **Step 1: Write the tests**
   - `test_daily_fetches_ecb_rates`: `call_command("daily", "--trigger", "acceptance", "--lock-wait", "600")`, then `FxRate` rows exist for EUR, RON, USD and CHF on each of the 5 business days before today that the ECB published (use the fetched quotes' dates, not a calendar).
-  - `test_scenario_amount_gbp`: every row's `amount_gbp`, `fx_rate`, `fx_source` match `expected.json`, including row 11 (−322) and row 9's +49,500.
-  - `test_live_rows_converted`: every booked live row older than 4 days in GBP or an ECB currency has `amount_gbp`.
+  - `test_scenario_amount_reporting`: every row's `amount_reporting`, `reporting_currency`, `fx_rate`, `fx_source` match `expected.json`, including row 11 (−322) and row 9's +49,500.
+  - `test_live_rows_converted`: every booked live row older than 4 days in the reporting currency or an ECB currency has `amount_reporting`.
 - [ ] **Step 2: Run** `uv run pytest tests/test_scenario_harness.py -v` — PASS.
-- [ ] **Step 3: Commit** — `Check GBP conversion on staging`
+- [ ] **Step 3: Commit** — `Check currency conversion on staging`
 
 ---
 
@@ -940,7 +980,7 @@ and "Who owns `review_reason`". Counts `pairs_created`, `pairs_kept`, `pairs_rem
 `RefundLink.clean()` raise `ValidationError` for a missing leg id instead of
 `RelatedObjectDoesNotExist`.
 
-- [ ] **Step 1: Failing tests** — `test_stage_creates_auto_pairs`, `test_manual_pair_is_never_touched`, `test_invalid_auto_pair_is_removed` (leg's `amount_gbp` set back to NULL), `test_rerun_is_idempotent`, `test_ambiguous_reason_set_and_cleared`, `test_pending_and_unconverted_legs_ignored`, `test_inactive_account_ignored`, `test_clean_dangling_leg_is_validation_error`.
+- [ ] **Step 1: Failing tests** — `test_stage_creates_auto_pairs`, `test_manual_pair_is_never_touched`, `test_invalid_auto_pair_is_removed` (leg's `amount_reporting` set back to NULL), `test_rerun_is_idempotent`, `test_ambiguous_reason_set_and_cleared`, `test_pending_and_unconverted_legs_ignored`, `test_inactive_account_ignored`, `test_clean_dangling_leg_is_validation_error`.
 - [ ] **Step 2–4:** fail, implement, pass.
 - [ ] **Step 5: Commit** — `Write transfer pairs and flag ambiguous legs`
 
@@ -1023,7 +1063,7 @@ Pending rows keep a blank kind.
 ```python
 @dataclass(frozen=True, slots=True)
 class TotalRow:
-    amount_gbp: int | None
+    amount_reporting: int | None
     amount: int
     flow_kind: str
     status: str
@@ -1032,9 +1072,10 @@ class TotalRow:
 
 @dataclass(frozen=True, slots=True)
 class Totals:
-    spend_gbp: int
-    income_gbp: int
-    moved_gbp: dict[str, int]
+    currency: str  # settings.REPORTING_CURRENCY
+    spend: int
+    income: int
+    moved: dict[str, int]
     unconverted: int
     pending_excluded: int
     needs_review: int
@@ -1043,9 +1084,9 @@ class Totals:
 def totals(rows: Iterable[TotalRow]) -> Totals: ...
 ```
 
-Rules in S§4.8. `moved_gbp` keys: `transfer`, `debt_repayment`, `saving_investing`.
+Rules in S§4.8. `moved` keys: `transfer`, `debt_repayment`, `saving_investing`.
 
-- [ ] **Step 1: Failing tests** — `test_refund_reduces_spend`, `test_negative_interest_is_spend_positive_is_income`, `test_fee_is_spend`, `test_transfers_never_in_spend`, `test_null_gbp_counted_not_zeroed` (a NULL row changes `unconverted`, not `spend_gbp`), `test_pending_excluded`, `test_review_rows_still_count`, `test_total_equals_sum_of_rows` (property-style over 200 random rows with a fixed seed).
+- [ ] **Step 1: Failing tests** — `test_refund_reduces_spend`, `test_negative_interest_is_spend_positive_is_income`, `test_fee_is_spend`, `test_transfers_never_in_spend`, `test_null_reporting_amount_counted_not_zeroed` (a NULL row, or one converted into an old reporting currency, changes `unconverted`, not `spend`), `test_pending_excluded`, `test_review_rows_still_count`, `test_total_equals_sum_of_rows` (property-style over 200 random rows with a fixed seed).
 - [ ] **Step 2–4:** fail, implement, pass.
 - [ ] **Step 5: Commit** — `Define spend, income and moved totals`
 

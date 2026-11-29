@@ -8,7 +8,7 @@ from django.db import models, transaction
 from django.db.models import F, Q
 
 from ledger.domain.links import Leg, refund_link_errors, transfer_pair_errors
-from spending.constraints import currency_check
+from spending.constraints import currency_check, reporting_amount_checks
 from spending.money import FX_RATE_DECIMALS, FX_RATE_DIGITS
 
 
@@ -93,22 +93,32 @@ class Trip(models.Model):
 
 
 class FxRate(models.Model):
-    """Daily ECB reference rate: 1 unit of `currency` = `rate_to_gbp` GBP."""
+    """Daily reference rate: one major unit of `currency` buys `rate` of `quote_currency`."""
 
     date = models.DateField()
     currency = models.CharField(max_length=3)
-    rate_to_gbp = models.DecimalField(max_digits=FX_RATE_DIGITS, decimal_places=FX_RATE_DECIMALS)
+    quote_currency = models.CharField(max_length=3)
+    # The column keeps its first name until a later contract migration renames it.
+    rate = models.DecimalField(
+        max_digits=FX_RATE_DIGITS, decimal_places=FX_RATE_DECIMALS, db_column="rate_to_gbp"
+    )
 
     class Meta:
         ordering = ["-date", "currency"]
         constraints = [
-            models.UniqueConstraint(fields=["date", "currency"], name="fxrate_one_per_day"),
-            models.CheckConstraint(condition=Q(rate_to_gbp__gt=0), name="fxrate_positive"),
+            models.UniqueConstraint(
+                fields=["date", "currency", "quote_currency"], name="fxrate_one_per_pair_per_day"
+            ),
+            models.CheckConstraint(condition=Q(rate__gt=0), name="fxrate_positive"),
+            models.CheckConstraint(
+                condition=~Q(currency=F("quote_currency")), name="fxrate_two_currencies"
+            ),
             currency_check("fxrate"),
+            currency_check("fxrate", "quote_currency"),
         ]
 
     def __str__(self) -> str:
-        return f"{self.currency} {self.date}: {self.rate_to_gbp}"
+        return f"{self.currency}/{self.quote_currency} {self.date}: {self.rate}"
 
 
 class Transaction(models.Model):
@@ -123,7 +133,7 @@ class Transaction(models.Model):
         TRANSFER_UNMATCHED = "transfer_unmatched", "Transfer unmatched"
 
     class FxSource(models.TextChoices):
-        NONE = "none", "Already GBP"
+        NONE = "none", "Already in the reporting currency"
         ECB = "ecb", "ECB reference rate"
         CARD = "card", "Card scheme rate"
 
@@ -139,7 +149,12 @@ class Transaction(models.Model):
     value_on = models.DateField(null=True, blank=True)
     amount = models.BigIntegerField(help_text="Signed minor units")
     currency = models.CharField(max_length=3)
-    amount_gbp = models.BigIntegerField(null=True, blank=True, help_text="Signed pence")
+    # The amount in `reporting_currency`, the setting's value when the FX stage ran. The
+    # column keeps its first name until a later contract migration renames it.
+    amount_reporting = models.BigIntegerField(
+        null=True, blank=True, db_column="amount_gbp", help_text="Signed minor units"
+    )
+    reporting_currency = models.CharField(max_length=3, blank=True, default="", db_default="")
     fx_rate = models.DecimalField(
         max_digits=FX_RATE_DIGITS, decimal_places=FX_RATE_DECIMALS, null=True, blank=True
     )
@@ -188,31 +203,37 @@ class Transaction(models.Model):
                 condition=Q(fx_rate__isnull=True) | Q(fx_rate__gt=0), name="txn_fx_rate_positive"
             ),
             currency_check("transaction"),
+            *reporting_amount_checks("txn"),
             models.CheckConstraint(
-                condition=~Q(currency="GBP")
+                condition=~Q(currency=F("reporting_currency"))
                 | (
-                    (Q(amount_gbp__isnull=True) | Q(amount_gbp=F("amount")))
+                    Q(amount_reporting=F("amount"))
                     & Q(fx_source__in=["", "none"])
                     & Q(fx_rate__isnull=True)
                 ),
-                name="txn_gbp_amount_matches",
+                name="txn_same_currency_not_converted",
             ),
             models.CheckConstraint(
-                condition=~Q(fx_source="none") | Q(currency="GBP"),
-                name="txn_fx_source_none_is_gbp",
+                condition=~Q(fx_source="none") | Q(currency=F("reporting_currency")),
+                name="txn_fx_source_none_is_same_currency",
             ),
             models.CheckConstraint(
-                condition=Q(currency="GBP")
-                | Q(amount_gbp__isnull=True)
+                condition=Q(amount_reporting__isnull=False)
+                | (Q(fx_rate__isnull=True) & Q(fx_source="")),
+                name="txn_unconverted_has_no_rate",
+            ),
+            models.CheckConstraint(
+                condition=Q(currency=F("reporting_currency"))
+                | Q(amount_reporting__isnull=True)
                 | (Q(fx_rate__isnull=False) & Q(fx_source__in=["ecb", "card"])),
                 name="txn_converted_has_rate",
             ),
             models.CheckConstraint(
-                condition=Q(amount_gbp__isnull=True)
-                | Q(amount_gbp=0)
-                | (Q(amount__gt=0) & Q(amount_gbp__gt=0))
-                | (Q(amount__lt=0) & Q(amount_gbp__lt=0)),
-                name="txn_gbp_sign_matches",
+                condition=Q(amount_reporting__isnull=True)
+                | Q(amount_reporting=0)
+                | (Q(amount__gt=0) & Q(amount_reporting__gt=0))
+                | (Q(amount__lt=0) & Q(amount_reporting__lt=0)),
+                name="txn_reporting_sign_matches",
             ),
             models.CheckConstraint(
                 condition=Q(country="") | Q(country__regex=r"^[A-Z]{2}$"),

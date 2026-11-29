@@ -13,14 +13,17 @@ class Budget(models.Model):
         "ledger.Category", on_delete=models.CASCADE, related_name="budgets"
     )
     month = models.DateField(help_text="First day of the month")
-    limit_gbp = models.BigIntegerField(help_text="Pence")
+    # The column keeps its first name until a later contract migration renames it.
+    limit = models.BigIntegerField(db_column="limit_gbp", help_text="Minor units of `currency`")
+    currency = models.CharField(max_length=3)
 
     class Meta:
         ordering = ["-month", "category__name"]
         constraints = [
             models.UniqueConstraint(fields=["category", "month"], name="budget_one_per_month"),
             models.CheckConstraint(condition=Q(month__day=1), name="budget_month_is_first"),
-            models.CheckConstraint(condition=Q(limit_gbp__gte=0), name="budget_limit_non_negative"),
+            models.CheckConstraint(condition=Q(limit__gte=0), name="budget_limit_non_negative"),
+            currency_check("budget"),
         ]
 
     def __str__(self) -> str:

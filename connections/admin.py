@@ -27,7 +27,14 @@ class AccountAdmin(admin.ModelAdmin[Account]):
 
 @admin.register(BalanceSnapshot)
 class BalanceSnapshotAdmin(admin.ModelAdmin[BalanceSnapshot]):
-    list_display = ("account", "as_of", "amount", "currency", "amount_gbp")
+    list_display = (
+        "account",
+        "as_of",
+        "amount",
+        "currency",
+        "amount_reporting",
+        "reporting_currency",
+    )
     list_filter = ("currency", "account")
     date_hierarchy = "as_of"
 
