@@ -36,12 +36,16 @@ Work lands on `staging`, the default branch, and staging deploys from it. `main`
   one final fix. Eddie is asked only if that fails.
 - **Conflicts.** If `staging` moves under an open PR and they conflict, a rebase run rebases the
   branch onto `staging`, keeping each commit's intent. The re-review then checks the result.
+- **Follow-ups** go on the `Follow-ups` tracker. When none are being built, a triage run
+  turns them into issues, which are built like any chunk.
 - **Verify.** After the staging deploy, a separate agent checks every acceptance criterion
   against evidence from staging. **An issue is done only when it's verified, not when it's
   merged.**
 - **Prod.** Eddie deploys prod by hand, about once per milestone, from a release-note email.
   GCP refuses the prod deployer to anything but his own manual run. Don't try to work around this.
-- **One thing at a time:** one agent run, one open agent PR, one deploy.
+- **Many things at once:** up to 10 agent runs, any number of open PRs. Merges and staging deploys are
+  one at a time, a PR merges only on top of the current `staging`, and at most 10 merged PRs wait
+  for a deploy.
 
 ## When to ask Eddie, and when not to
 

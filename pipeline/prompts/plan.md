@@ -41,13 +41,9 @@ You own this milestone's design. Produce three committed artefacts on `{{BRANCH}
    - Human tasks are `"human": true`. Make their steps exact and minimal, and say what they unblock.
    - Every open issue in the milestone must be either kept (`existing`) or retired with a reason.
    - Use `depends_on` only within this milestone (keys) or on existing issue numbers.
-   - **Triage the open follow-up trackers** in `.agent/followups.json`. These are
-     non-blocking notes from earlier milestones' reviews and PRs. For every item, decide:
-     **promoted** (it becomes, or is part of, one of your issues), **folded** (it's already
-     covered by planned work), or **dropped** (with a one-line reason: obsolete, not worth
-     it, superseded). Anything that matters to Eddie, such as cost or scope, goes in a
-     chunk or in your summary. Add a top-level key:
-     `"trackers": [{"issue": 70, "triage": [{"item": "...", "decision": "promoted", "where": "M2-3", "reason": "..."}]}]`
+   - List only real dependencies in `depends_on`. Independent chunks can be built at the same time.
+   - Open follow-up issues are in `.agent/followup-issues.json`. Don't plan the same work.
+     If a chunk covers one, list it under `retire` with the reason.
 
 Commit the three artefacts, plus any spec amendments. Return `done` with a PR title
 like "Plan {{MSLUG}}". The summary should list the chunks, spec amendments, retired issues and all Rulings.

@@ -88,12 +88,12 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      # A full clone: the merge step reads staging's history (behind.sh, the deploy queue,
+      # a PR's migrations) and fetches PR heads with this job's token.
       - uses: actions/checkout@v7
         with:
           ref: staging
-          sparse-checkout: |
-            pipeline
-            .github/workflows/scripts
+          fetch-depth: 0
 
       - run: pipeline/scripts/orchestrate-loop.sh
         env:

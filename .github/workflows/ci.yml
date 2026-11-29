@@ -322,3 +322,25 @@ jobs:
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
           exit $code
+
+  # Wakes the orchestrator when an agent branch's CI is done, so it doesn't poll for CI and
+  # spend the shared API budget. CI runs that agent.yml dispatches with the workflow token
+  # don't fire the orchestrator's workflow_run trigger reliably, so it's dispatched by hand,
+  # as agent.yml's hand-back does. It runs no code from the branch: no checkout, one fixed
+  # command, and only actions: write. finished_run makes the orchestrator wait for this
+  # run to complete before it reads CI's result. A failed wake mustn't turn CI red, which
+  # would start a fix round for nothing, so it can fail: the orchestrator's cron catches up.
+  wake:
+    needs: [changes, history, python, docker, terraform-token, terraform, terraform-token-cleanup, terraform-comment, terraform-prod]
+    if: always() && startsWith(github.ref, 'refs/heads/claude/issue-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          wake() { gh workflow run orchestrator.yml --ref staging -R "$GITHUB_REPOSITORY" -f finished_run="$GITHUB_RUN_ID"; }
+          wake || { sleep 15; wake; }

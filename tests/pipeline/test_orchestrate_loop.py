@@ -2,7 +2,9 @@
 
 The loop runs with a fake orchestrate.sh that always fails, a fake pipeline_bug.py that
 files bug #77, and a fake gh that logs what it's asked and answers from env vars.
-FAKE_CI_PENDING=N makes CI on the fix PR unfinished for the first N looks.
+FAKE_CI_PENDING=N makes CI on the fix PR unfinished for the first N looks. FAKE_RC makes
+every pass exit with that code instead, and FAKE_RCS="a b ..." makes pass N exit with the
+Nth (the last repeats). FAKE_FRESH is what the first pass writes as its fresh wait.
 """
 
 import os
@@ -55,6 +57,17 @@ sys.exit(int(__import__("os").environ.get("FAKE_BUG_RC", "0")))
 """
 
 FAKE_ORCHESTRATE = """#!/usr/bin/env bash
+if [ -n "${FAKE_RC:-}${FAKE_RCS:-}" ]; then
+  echo "pass" >> "$FAKE_LOG"
+  passes=$(grep -c '^pass$' "$FAKE_LOG")
+  if [ "$passes" = 1 ] && [ -n "${FAKE_FRESH:-}" ]; then echo "$FAKE_FRESH" > "$FRESH_WAIT_FILE"; fi
+  if [ -n "${FAKE_RCS:-}" ]; then
+    read -ra rcs <<<"$FAKE_RCS"; i=$((passes - 1))
+    [ "$i" -lt "${#rcs[@]}" ] || i=$((${#rcs[@]} - 1))
+    exit "${rcs[$i]}"
+  fi
+  exit "$FAKE_RC"
+fi
 if [ -n "${FAKE_LONG:-}" ]; then
   for i in $(seq 200); do printf '%s %0900d\\n' "$i" 0; done
 fi
@@ -296,3 +309,32 @@ def test_reviewed_fix_pr_asks_eddie_to_merge_once(tmp_path: Path) -> None:
     again, calls = _run(tmp_path / "second", **env, FAKE_COMMENTS="1")
     assert again.returncode == 0, again.stderr
     assert not any(c.startswith("pr comment") for c in calls)
+
+
+def test_mergeability_poll_capped_at_three(tmp_path: Path) -> None:
+    # Each poll is a whole pass against the shared API budget. GitHub computes mergeability
+    # in seconds, so three looks are plenty; after that the next wake-up or the cron looks.
+    result, calls = _run(tmp_path, FAKE_RC="11")
+    assert result.returncode == 0, result.stderr
+    assert calls.count("pass") == 4  # the first pass, then three polls
+    assert "polled 3 times" in result.stdout
+    # No handover to a fresh run, which would only poll again.
+    assert not any(c.startswith("workflow run orchestrator.yml") for c in calls), calls
+
+
+def test_fresh_item_waits_out_its_window(tmp_path: Path) -> None:
+    # A fresh item stays fresh for up to 2 minutes, longer than three quick polls. The loop
+    # sleeps until it expires, once, and then runs a final pass, instead of giving up early.
+    import time
+
+    start = time.monotonic()
+    result, calls = _run(tmp_path, FAKE_RCS="11 0", FAKE_FRESH="2", FRESH_MARGIN_SECONDS="0")
+    assert result.returncode == 0, result.stderr
+    assert calls.count("pass") == 2
+    assert "looking again in 2s" in result.stdout
+    assert time.monotonic() - start >= 2
+
+    # Still waiting after that, on mergeability: it falls back to the capped polls.
+    result, calls = _run(tmp_path / "b", FAKE_RC="11", FAKE_FRESH="1", FRESH_MARGIN_SECONDS="0")
+    assert result.returncode == 0, result.stderr
+    assert calls.count("pass") == 5  # the first, the fresh wait's, then three polls

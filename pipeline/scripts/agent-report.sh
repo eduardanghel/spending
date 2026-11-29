@@ -8,6 +8,7 @@
 # HAS_CORRECTION_SECTION, CORRECTION_NONE, CORRECTION_ERROR ("true" or empty).
 set -euo pipefail
 R="$GITHUB_REPOSITORY"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 # agent.yml hands control back to the orchestrator after this, however it ends.
 json="${RESULT:-}"
 if [ -z "$json" ] && [ -n "${RESULT_FILE:-}" ] && [ -f "$RESULT_FILE" ]; then json=$(cat "$RESULT_FILE"); fi
@@ -24,6 +25,8 @@ field() { jq -r --arg k "$1" '.[$k] // empty' <<<"$json"; }
 status=$(field status); title=$(field title); summary=$(field summary)
 question=$(field question); why=$(field why)
 run="[run]($RUN_URL)"
+# Failed verifications of one issue before Eddie is asked (vfail-N, cleared when it passes).
+MAX_VFAILS=3
 
 clear_tries() {  # $1 = pr|issue: a completed review/verify resets its retry counter
   local l
@@ -33,6 +36,17 @@ clear_tries() {  # $1 = pr|issue: a completed review/verify resets its retry cou
 }
 
 has_correction() { jq -e '[.labels[].name] | index("correction") != null' >/dev/null; }
+
+# The attempt cap counts plan and build runs that ended without a result. A build that
+# opened or updated a PR, or found nothing to change, did its job, so a later build of the
+# same issue (after a failed verify, say) starts again from zero. An incomplete one still
+# counts, or a build that never finishes would never be capped.
+clear_attempts() {
+  local l
+  for l in $(gh issue view "$NUMBER" -R "$R" --json labels | jq -r '.labels[].name | select(startswith("attempt-"))'); do
+    gh issue edit "$NUMBER" -R "$R" --remove-label "$l" >/dev/null || true
+  done
+}
 
 clear_waits() {  # verify "not yet" rounds on this issue
   local l
@@ -74,11 +88,11 @@ limit_reset() {  # prints the reset epoch if this run died on a usage limit, els
   echo "$epoch"
 }
 
-if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
-  when=$(date -u -d "@$reset" '+%H:%M UTC on %a %d %b')
-  # This run doesn't count as an attempt.
-  if [ "$MODE" = plan ] || [ "$MODE" = build ] || [ "$MODE" = verify ] || [ "$MODE" = human ]; then
-    last=$(gh issue view "$NUMBER" -R "$R" --json labels --jq '[.labels[].name | select(startswith("attempt-") or startswith("try-"))] | sort | last // empty')
+# This run doesn't count as an attempt: take back the label its dispatch added.
+give_back_try() {
+  local last labels prefix
+  if [ "$MODE" = plan ] || [ "$MODE" = build ] || [ "$MODE" = verify ] || [ "$MODE" = human ] || [ "$MODE" = triage ]; then
+    last=$(gh issue view "$NUMBER" -R "$R" --json labels --jq '[.labels[].name | select(startswith("attempt-") or startswith("try-"))] | sort | last // empty') || last=""
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress ${last:+--remove-label "$last"} >/dev/null || true
     if [ "$MODE" = human ]; then   # his reply is still unread
       gh label create human-reply -R "$R" --color FBCA04 --force >/dev/null || true
@@ -86,7 +100,7 @@ if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
     fi
   else
     case "$MODE" in rebase) prefix=rebase- ;; fix) prefix=fix- ;; *) prefix=try- ;; esac
-    labels=$(gh pr view "$NUMBER" -R "$R" --json labels)
+    labels=$(gh pr view "$NUMBER" -R "$R" --json labels) || labels='{"labels":[]}'
     # A correction round was dispatched through the try-N cap, not as a fix-N round.
     if [ "$MODE" = fix ] && has_correction <<<"$labels"; then prefix=try-; fi
     last=$(jq -r --arg p "$prefix" '[.labels[].name | select(startswith($p))] | sort | last // empty' <<<"$labels")
@@ -94,6 +108,34 @@ if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
     if [ "$MODE" = fix ] && [ "${HAS_EDDIE_SECTION:-}" = true ]; then last=""; fi
     [ -n "$last" ] && gh pr edit "$NUMBER" -R "$R" --remove-label "$last" >/dev/null || true
   fi
+}
+
+# --- The shared API budget: too little left to report means retry, not a failed try ---
+# Every run shares the workflow token's budget of about 1,000 requests an hour. A report
+# that runs out part-way leaves half its changes and counts as a failed try, and three of
+# those pause a whole mode. So it checks first (reading the limit costs nothing). If the
+# budget resets within REPORT_WAIT seconds, which fits the publish job's timeout, it waits.
+# Otherwise it drops the result, gives the try back, and the item is simply run again
+# later. Unreadable limits change nothing.
+REPORT_BUDGET=40
+REPORT_WAIT=600
+if budget=$(gh api rate_limit 2>/dev/null | jq -r '[.resources.core, .resources.graphql] | min_by(.remaining) | "\(.remaining) \(.reset)"' 2>/dev/null) &&
+   read -r left reset_at <<<"$budget" && [[ "$left" =~ ^[0-9]+$ ]] && [[ "$reset_at" =~ ^[0-9]+$ ]] &&
+   [ "$left" -lt "$REPORT_BUDGET" ]; then
+  wait_s=$(( reset_at - $(date +%s) ))
+  if [ "$wait_s" -le "$REPORT_WAIT" ]; then
+    echo "::warning::API budget low ($left left); waiting ${wait_s}s for it to reset before reporting"
+    if [ "$wait_s" -gt 0 ]; then sleep $(( wait_s + 5 )); fi
+  else
+    echo "::warning::API budget low ($left left, resets in ${wait_s}s); this run's result is dropped and its item runs again later, without counting a try"
+    give_back_try
+    exit 0
+  fi
+fi
+
+if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
+  when=$(date -u -d "@$reset" '+%H:%M UTC on %a %d %b')
+  give_back_try
   gh label create cooldown -R "$R" --color FBCA04 --description "Pipeline paused until a usage limit resets" --force >/dev/null
   existing=$(gh issue list -R "$R" --label cooldown --state open --json number --jq '.[0].number // empty')
   body="The pipeline hit the Claude usage limit during the $MODE run for #$NUMBER ($run). Nothing is lost: the workflow pushed the branch as it stood, and the run will be retried.
@@ -151,17 +193,20 @@ Issue: #$NUMBER · $run
       gh pr create -R "$R" --base staging --head "$BRANCH" --title "$title" --body "$body" "${labels[@]}" >/dev/null
     fi
     if [ "$carry" = true ]; then gh issue edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true; fi
+    clear_attempts
     gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
 
   build:no_change)
     # Nothing to fix, so there's no PR. Check the issue again on staging instead; the
-    # orchestrator redeploys first for a failed deploy. The attempt cap still applies.
+    # orchestrator redeploys first for a failed deploy. The build did its job, so its
+    # attempts are given back; the vfail-N count caps the verify-fail cycle instead.
     if ! gh issue view "$NUMBER" -R "$R" --json labels | jq -e '[.labels[].name] | index("bug")' >/dev/null; then
       gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
       gh issue comment "$NUMBER" -R "$R" --body "The build said no change was needed, but that's only for bugs. Retrying · $run" >/dev/null
       exit 1
     fi
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress --remove-label ready --add-label verifying >/dev/null
+    clear_attempts
     gh issue comment "$NUMBER" -R "$R" --body "### No code change needed · $run
 
 $summary
@@ -214,11 +259,11 @@ $summary" >/dev/null
 
 $summary" >/dev/null ;;
 
-  plan:needs_approval|build:needs_approval|fix:needs_approval|rebase:needs_approval)
+  plan:needs_approval|build:needs_approval|fix:needs_approval|rebase:needs_approval|triage:needs_approval)
     [ "$MODE" = fix ] || [ "$MODE" = rebase ] || gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
     ask_owner "$NUMBER" "Needs your approval" "$question" ;;
 
-  plan:blocked|build:blocked|fix:blocked|rebase:blocked)
+  plan:blocked|build:blocked|fix:blocked|rebase:blocked|triage:blocked)
     [ "$MODE" = fix ] || [ "$MODE" = rebase ] || gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
     ask_owner "$NUMBER" "Blocked on something only you can do" "$question" ;;
 
@@ -248,13 +293,15 @@ $summary${gathered:+
 _Ruled on $SHA · ${run}_
 
 $summary" >/dev/null
-    # Parked findings worth doing later become issues in the same milestone.
-    issue=""; [[ "$BRANCH" =~ ^claude/issue-([0-9]+)$ ]] && issue="${BASH_REMATCH[1]}"
-    ms=""; [ -n "$issue" ] && ms=$(gh issue view "$issue" -R "$R" --json milestone --jq '.milestone.title // empty')
-    gh label create follow-up -R "$R" --color C5DEF5 --description "Parked by the arbiter; worth doing later" --force >/dev/null
+    # Parked findings worth doing later become follow-up issues, with no milestone, so they
+    # never hold up a milestone's release. The arbiter wrote them, so they're cleaned first:
+    # no mentions, and no HTML comments that could carry a marker the pipeline reads.
+    gh label create follow-up -R "$R" --color C5DEF5 --description "Worth doing; built like a chunk, with no milestone" --force >/dev/null
     jq -c '.followups // [] | .[]' <<<"$json" | while read -r f; do
-      gh issue create -R "$R" --title "$(jq -r .title <<<"$f")" --label follow-up --label ready --label kind:chunk \
-        ${ms:+--milestone "$ms"} --body "$(jq -r .body <<<"$f")
+      ftitle=$(jq -r .title <<<"$f" | python3 -I "$HERE/sanitize.py")
+      fbody=$(jq -r .body <<<"$f" | python3 -I "$HERE/sanitize.py")
+      gh issue create -R "$R" --title "$ftitle" --label follow-up --label ready --label kind:chunk \
+        --body "$fbody
 
 _Parked from #$NUMBER by the arbiter ($run)._" >/dev/null
     done
@@ -302,6 +349,9 @@ $summary$marker" >/dev/null
 
   verify:pass)
     clear_tries issue; clear_waits
+    for l in $(gh issue view "$NUMBER" -R "$R" --json labels | jq -r '.labels[].name | select(startswith("vfail-"))'); do
+      gh issue edit "$NUMBER" -R "$R" --remove-label "$l" >/dev/null || true
+    done
     gh issue comment "$NUMBER" -R "$R" --body "### Verified on staging ($SHA) · $run
 
 $summary" >/dev/null
@@ -309,13 +359,22 @@ $summary" >/dev/null
     gh issue close "$NUMBER" -R "$R" --reason completed >/dev/null ;;
 
   verify:fail)
+    # Builds that open a PR or find nothing to change give back their attempts, so this
+    # count is what stops verify-fail, build, verify-fail from going round for ever. From
+    # the third failure on, Eddie is asked each time; his reply lets the build go ahead.
     clear_tries issue; clear_waits
+    vfails=$(gh issue view "$NUMBER" -R "$R" --json labels | jq '[.labels[].name | select(startswith("vfail-"))] | length')
+    vfails=$((vfails + 1))
+    gh label create "vfail-$vfails" -R "$R" --color EDEDED --force >/dev/null || true
     gh issue comment "$NUMBER" -R "$R" --body "### Verification failed on staging ($SHA) · $run
 
 $summary
 
 Re-queued as a bug. The next build run reads this report." >/dev/null
-    gh issue edit "$NUMBER" -R "$R" --remove-label verifying --add-label bug --add-label ready >/dev/null ;;
+    gh issue edit "$NUMBER" -R "$R" --remove-label verifying --add-label bug --add-label ready --add-label "vfail-$vfails" >/dev/null
+    if [ "$vfails" -ge "$MAX_VFAILS" ]; then
+      ask_owner "$NUMBER" "Verification failed $vfails times" "The fix for this issue has failed verification on staging $vfails times, so it's parked before another build. The latest report is above. Reply with how to proceed, and the build goes ahead with your reply."
+    fi ;;
 
   verify:wait)
     # Not checkable yet (a scheduled job hasn't fired, say). Stay in verification and
@@ -347,6 +406,16 @@ $summary
 
 It will be verified again after $(date -u -d "@$after" '+%H:%M UTC on %a %d %b').
 <!-- verify-after: $after -->" >/dev/null ;;
+
+  triage:done)
+    # apply-triage.py checks the result against the items the brief gave (TRIAGE_ITEMS,
+    # from brief's outputs, passed through as it is: empty means none, and only unset means
+    # the tracker as it is now), creates the issues, ticks the tracker and comments the
+    # table. A rejected result is commented on the tracker and counts as a try.
+    result=$(mktemp)
+    printf '%s' "$json" > "$result"
+    python3 -I "$HERE/apply-triage.py" "$result" "$NUMBER" "$RUN_URL"
+    clear_tries issue ;;
 
   human:done)
     clear_tries issue

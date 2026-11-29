@@ -4,7 +4,7 @@
 #   agent-report.sh acts on: eddie_gathered, eddie_cutoff, has_eddie_section,
 #   has_correction_section, correction_none, correction_error. The markers are outputs, not
 #   only files, because the agent can rewrite files (and failures.md quotes CI logs).
-# Env: MODE (plan|build|review|fix|arbitrate|rebase|verify|human), NUMBER, GITHUB_REPOSITORY, GH_TOKEN
+# Env: MODE (plan|build|review|fix|arbitrate|rebase|verify|human|triage), NUMBER, GITHUB_REPOSITORY, GH_TOKEN
 # Runs from a staging checkout with full history (all branches fetched).
 set -euo pipefail
 R="$GITHUB_REPOSITORY"
@@ -82,8 +82,8 @@ case "$MODE" in
       gh issue list -R "$R" --milestone "$ms" --state open --limit 200 \
         --json number,title,body,labels \
         --jq '[.[] | select([.labels[].name] | (index("tracker") or index("kind:plan")) | not)]' > .agent/milestone-issues.json
-      gh issue list -R "$R" --label tracker --state open --limit 50 \
-        --json number,title,body,milestone > .agent/followups.json
+      gh issue list -R "$R" --label follow-up --state open --limit 200 \
+        --json number,title,body,labels > .agent/followup-issues.json
       out model claude-opus-5-5; out max_turns 400
     else
       out model claude-opus-5-5; out max_turns 600
@@ -215,6 +215,41 @@ case "$MODE" in
       fi
       out model claude-opus-5-5; out max_turns 400
     fi
+    ;;
+  triage)
+    # The Follow-ups tracker. Its unticked items are numbered by position among all its
+    # checklist lines, with the same pattern apply-triage.py uses, so change both together.
+    # The numbers go out as triage_items: the agent decides exactly these, and items
+    # appended during the run wait for the next triage. At most 30 unticked items go to one
+    # run, so a long backlog is worked through over several: the oldest that the last
+    # triage didn't leave for later first. Items left for later (apply-triage.py's newest
+    # triage-later marker) are offered again only a day after that triage, after the rest,
+    # so they can't crowd newer items out.
+    gh issue view "$NUMBER" -R "$R" --json number,title,body > .agent/task.json
+    marker=$(jq -r '.body // ""' .agent/task.json | grep -oE '<!-- triage-later: [0-9,]* at: [0-9]+ -->' | tail -n 1 || true)
+    later=$(sed -nE 's/^<!-- triage-later: ([0-9,]*) at: [0-9]+ -->$/\1/p' <<<"$marker" | tr ',' ' ')
+    at=$(sed -nE 's/^<!-- triage-later: [0-9,]* at: ([0-9]+) -->$/\1/p' <<<"$marker")
+    reoffer=false
+    if [ -z "$at" ] || [ $(( $(date +%s) - at )) -ge 86400 ]; then reoffer=true; fi
+    jq -r '.body // ""' .agent/task.json | awk -v later=" $later " -v reoffer="$reoffer" '
+      { sub(/\r$/, "") }
+      /^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]+/ {
+        n++
+        if ($0 !~ /^[ \t]*[-*+][ \t]+\[ \]/) next
+        sub(/^[ \t]*[-*+][ \t]+\[ \][ \t]+/, "")
+        if (index(later, " " n " ")) { if (reoffer == "true") deferred[++d] = n ". " $0 }
+        else if (++k <= 30) print n ". " $0
+      }
+      END { for (i = 1; i <= d && k < 30; i++) { print deferred[i]; k++ } }' > .agent/tracker.md
+    out triage_items "$(cut -d. -f1 .agent/tracker.md | tr '\n' ' ' | sed 's/ $//')"
+    gh issue list -R "$R" --label follow-up --state open --limit 200 \
+      --json number,title,body,labels > .agent/followup-issues.json
+    open_ms=$(gh api "repos/$R/milestones?state=open&per_page=100" --jq '[.[].title]')
+    gh issue list -R "$R" --state open --limit 500 --json number,title,body,labels,milestone |
+      jq --argjson ms "$open_ms" '[.[] | select(.milestone != null and (.milestone.title as $t | $ms | index($t)))
+        | select([.labels[].name] | index("tracker") | not)]' > .agent/milestone-issues.json
+    out branch staging; out checkout staging
+    out model claude-opus-5-5; out max_turns 150
     ;;
   verify)
     gh issue view "$NUMBER" -R "$R" --json number,title,body,labels,milestone,comments > .agent/task.json

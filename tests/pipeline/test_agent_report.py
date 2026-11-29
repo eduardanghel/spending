@@ -20,11 +20,22 @@ NEW_HEAD = "b" * 40
 FAKE_GH = r"""#!/usr/bin/env bash
 EMPTY_LABELS='{"labels":[]}'
 { printf '%s\x1f' "$@"; printf '\x1e'; } >> "$FAKE_LOG"
+# FAKE_BODY_FILE holds an issue body that "issue view" serves and "issue edit --body-file" writes.
+if [ -n "${FAKE_BODY_FILE:-}" ]; then
+  case "$*" in
+    "issue view"*"--json body"*) jq -n --rawfile b "$FAKE_BODY_FILE" '{body: $b}'; exit 0 ;;
+    "issue edit"*"--body-file"*)
+      prev=""
+      for a in "$@"; do [ "$prev" = --body-file ] && cp "$a" "$FAKE_BODY_FILE"; prev="$a"; done
+      exit 0 ;;
+  esac
+fi
 case "$*" in
   "api repos/"*"/branches/"*"--silent"*) ;;
   "api repos/"*"/branches/"*) echo "${FAKE_HEAD:-}" ;;
   "issue view"*) echo "${FAKE_VIEW:-$EMPTY_LABELS}" ;;
-  "pr view"*) echo "$EMPTY_LABELS" ;;
+  "pr view"*) echo "${FAKE_PR_VIEW:-$EMPTY_LABELS}" ;;
+  "api rate_limit"*) echo "${FAKE_RATE:-}" ;;
   "issue list"*|"issue create"*|"label create"*) ;;
   "pr list"*) ;;
   "pr create"*|"pr edit"*|"pr comment"*|"issue edit"*|"issue comment"*|"workflow run"*|"api"*) ;;
@@ -104,6 +115,194 @@ def test_build_done_from_result_file_opens_the_pr(tmp_path: Path) -> None:
     assert creates[0][creates[0].index("--title") + 1] == "Add the ledger"
     assert _body(creates[0]).startswith("It adds the ledger.")
     assert ["workflow", "run", "ci.yml", "-R", "o/r", "--ref", "claude/issue-42"] in calls
+
+
+ATTEMPTS = json.dumps({"labels": [{"name": "bug"}, {"name": "attempt-1"}, {"name": "attempt-2"}]})
+
+
+def _cleared(calls: list[list[str]]) -> list[str]:
+    """The attempt-N labels the report took off the issue."""
+    out = []
+    for c in calls:
+        if c[:2] == ["issue", "edit"]:
+            out += [c[i + 1] for i, a in enumerate(c) if a == "--remove-label"]
+    return [lb for lb in out if lb.startswith("attempt-")]
+
+
+def test_a_build_that_opened_a_pr_gives_back_its_attempts(tmp_path: Path) -> None:
+    # The attempt cap counts builds that ended without a result. One that opened a PR did
+    # its job, so a later build of the same issue (its verify failed) starts from zero.
+    result_file = _result_file(tmp_path, {"status": "done", "title": "t", "summary": "s"})
+    result, calls = _run(
+        tmp_path,
+        MODE="build",
+        NUMBER="42",
+        BRANCH="claude/issue-42",
+        RESULT_FILE=result_file,
+        FAKE_VIEW=ATTEMPTS,
+    )
+    assert result.returncode == 0, result.stderr
+    assert sorted(_cleared(calls)) == ["attempt-1", "attempt-2"]
+
+
+def test_a_build_with_no_change_gives_back_its_attempts(tmp_path: Path) -> None:
+    result, calls = _run(
+        tmp_path,
+        MODE="build",
+        NUMBER="42",
+        BRANCH="claude/issue-42",
+        RESULT=json.dumps({"status": "no_change", "summary": "Nothing to fix."}),
+        FAKE_VIEW=ATTEMPTS,
+    )
+    assert result.returncode == 0, result.stderr
+    assert sorted(_cleared(calls)) == ["attempt-1", "attempt-2"]
+
+
+def test_an_incomplete_build_keeps_its_attempts(tmp_path: Path) -> None:
+    # Partial progress still counts, or a build that never finishes would never be capped.
+    result, calls = _run(
+        tmp_path,
+        MODE="build",
+        NUMBER="42",
+        BRANCH="claude/issue-42",
+        RESULT=json.dumps({"status": "incomplete", "summary": "Half done."}),
+        FAKE_VIEW=ATTEMPTS,
+    )
+    assert result.returncode == 0, result.stderr
+    assert _cleared(calls) == []
+
+
+def _vfails(*n: int) -> str:
+    names = ["verifying", "bug", *[f"vfail-{i}" for i in n]]
+    return json.dumps({"labels": [{"name": x} for x in names]})
+
+
+def _labels_changed(calls: list[list[str]], flag: str) -> list[str]:
+    out = []
+    for c in calls:
+        if c[:2] == ["issue", "edit"]:
+            out += [c[i + 1] for i, a in enumerate(c) if a == flag]
+    return out
+
+
+def _verify_fail(
+    tmp_path: Path, view: str
+) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+    return _run(
+        tmp_path,
+        MODE="verify",
+        NUMBER="42",
+        RESULT=json.dumps({"status": "fail", "summary": "The total is wrong."}),
+        FAKE_VIEW=view,
+    )
+
+
+def test_a_failed_verify_is_counted_and_rebuilt(tmp_path: Path) -> None:
+    result, calls = _verify_fail(tmp_path, _vfails(1))
+    assert result.returncode == 0, result.stderr
+    added = _labels_changed(calls, "--add-label")
+    assert "vfail-2" in added and "ready" in added
+    assert "needs-human" not in added
+
+
+def test_the_third_failed_verify_asks_eddie(tmp_path: Path) -> None:
+    # Builds that open a PR or find nothing to change give back their attempts, so only
+    # this count stops verify-fail -> build -> verify-fail from going round for ever.
+    result, calls = _verify_fail(tmp_path, _vfails(1, 2))
+    assert result.returncode == 0, result.stderr
+    added = _labels_changed(calls, "--add-label")
+    assert "vfail-3" in added and "needs-human" in added
+    comments = [c for c in calls if c[:2] == ["issue", "comment"]]
+    assert any(_body(c).startswith("@owner") and "3 times" in _body(c) for c in comments)
+
+    # It keeps asking on every later failure, until a verify passes.
+    (tmp_path / "b").mkdir()
+    result, calls = _verify_fail(tmp_path / "b", _vfails(1, 2, 3))
+    assert result.returncode == 0, result.stderr
+    assert "needs-human" in _labels_changed(calls, "--add-label")
+
+
+def test_builds_keep_the_verify_fail_count(tmp_path: Path) -> None:
+    # Both cycles: a build that finds nothing to change, and one that opens another PR.
+    for status, extra in (("no_change", {}), ("done", {"title": "t"})):
+        (tmp_path / status).mkdir()
+        result, calls = _run(
+            tmp_path / status,
+            MODE="build",
+            NUMBER="42",
+            BRANCH="claude/issue-42",
+            RESULT=json.dumps({"status": status, "summary": "s", **extra}),
+            FAKE_VIEW=_vfails(1, 2),
+        )
+        assert result.returncode == 0, result.stderr
+        assert not [
+            lb for lb in _labels_changed(calls, "--remove-label") if lb.startswith("vfail-")
+        ]
+
+
+def test_a_passed_verify_clears_the_count(tmp_path: Path) -> None:
+    result, calls = _run(
+        tmp_path,
+        MODE="verify",
+        NUMBER="42",
+        RESULT=json.dumps({"status": "pass", "summary": "ok"}),
+        FAKE_VIEW=_vfails(1, 2),
+    )
+    assert result.returncode == 0, result.stderr
+    assert {"vfail-1", "vfail-2"} <= set(_labels_changed(calls, "--remove-label"))
+
+
+def _rate(left: int, reset_in: int) -> str:
+    reset = int(time.time()) + reset_in
+    bucket = {"limit": 1000, "remaining": left, "reset": reset}
+    return json.dumps({"resources": {"core": bucket, "graphql": {**bucket, "remaining": 900}}})
+
+
+def test_review_with_no_api_budget_left_gives_its_try_back(tmp_path: Path) -> None:
+    # The budget won't reset before the publish job times out. Reporting part-way would
+    # count a failed try (three pause every review), so the verdict is dropped, the try is
+    # given back, and the PR is simply reviewed again later.
+    result, calls = _run(
+        tmp_path,
+        MODE="review",
+        NUMBER="20",
+        RESULT=json.dumps({"status": "approve", "summary": "fine"}),
+        FAKE_RATE=_rate(12, 3000),
+        FAKE_PR_VIEW=json.dumps({"labels": [{"name": "agent-pr"}, {"name": "try-2"}]}),
+    )
+    assert result.returncode == 0, result.stderr
+    assert ["pr", "edit", "20", "-R", "o/r", "--remove-label", "try-2"] in calls
+    assert not [c for c in calls if c[:2] == ["api", "repos/o/r/statuses/" + SHA]]
+    assert not [c for c in calls if c[:2] == ["pr", "comment"]]
+    assert "result is dropped" in result.stdout
+
+
+def test_build_with_no_api_budget_left_runs_again_later(tmp_path: Path) -> None:
+    result, calls = _run(
+        tmp_path,
+        MODE="build",
+        NUMBER="42",
+        BRANCH="claude/issue-42",
+        RESULT=json.dumps({"status": "done", "title": "t", "summary": "s"}),
+        FAKE_RATE=_rate(0, 3000),
+    )
+    assert result.returncode == 0, result.stderr
+    edits = [c for c in calls if c[:2] == ["issue", "edit"]]
+    assert edits and "in-progress" in edits[0]
+    assert not [c for c in calls if c[:2] in (["pr", "create"], ["workflow", "run"])]
+
+
+def test_report_waits_for_a_budget_that_resets_now(tmp_path: Path) -> None:
+    # The reset is due (or passed), so the report goes ahead as normal.
+    result, calls = _run(
+        tmp_path,
+        MODE="review",
+        NUMBER="20",
+        RESULT=json.dumps({"status": "approve", "summary": "fine"}),
+        FAKE_RATE=_rate(5, -1),
+    )
+    assert result.returncode == 0, result.stderr
+    assert [c for c in calls if c[:2] == ["api", "repos/o/r/statuses/" + SHA]]
 
 
 def test_result_env_wins_over_result_file(tmp_path: Path) -> None:
@@ -377,3 +576,116 @@ def test_review_verdict_from_a_successful_step_sets_the_status(tmp_path: Path) -
     )
     assert result.returncode == 0, result.stderr
     assert any("context=agent-review" in c for c in _status_calls(calls))
+
+
+# --- triage ------------------------------------------------------------------------------
+
+TRACKER_BODY = "Intro\n\n- [ ] One (from #1)\n- [ ] Two (from #2)\n"
+
+
+def _tracker_file(tmp_path: Path) -> str:
+    path = tmp_path / "tracker.md"
+    path.write_text(TRACKER_BODY)
+    return str(path)
+
+
+def _triage(n: int, decision: str) -> dict[str, object]:
+    return {"item": n, "decision": decision, "where": "", "reason": "not worth it"}
+
+
+def test_triage_done_applies_the_result_to_the_tracker(tmp_path: Path) -> None:
+    result_file = tmp_path / "result.json"
+    result_file.write_text(
+        json.dumps(
+            {
+                "status": "done",
+                "summary": "s",
+                "triage": [_triage(1, "dropped"), _triage(2, "later")],
+            }
+        )
+    )
+    result, calls = _run(
+        tmp_path,
+        MODE="triage",
+        NUMBER="88",
+        BRANCH="staging",
+        RESULT_FILE=str(result_file),
+        TRIAGE_ITEMS="1 2",
+        FAKE_BODY_FILE=_tracker_file(tmp_path),
+    )
+    assert result.returncode == 0, result.stderr
+    assert any(c[:3] == ["issue", "edit", "88"] and "--body-file" in c for c in calls)
+    assert "- [x] One (from #1)\n- [ ] Two" in (tmp_path / "tracker.md").read_text()
+    assert any(c[:3] == ["issue", "comment", "88"] for c in calls)
+
+
+def test_triage_result_missing_an_item_fails_the_run(tmp_path: Path) -> None:
+    result_file = tmp_path / "result.json"
+    result_file.write_text(
+        json.dumps({"status": "done", "summary": "s", "triage": [_triage(1, "dropped")]})
+    )
+    result, calls = _run(
+        tmp_path,
+        MODE="triage",
+        NUMBER="88",
+        BRANCH="staging",
+        RESULT_FILE=str(result_file),
+        TRIAGE_ITEMS="1 2",
+        FAKE_BODY_FILE=_tracker_file(tmp_path),
+    )
+    assert result.returncode == 1
+    assert not any(c[:3] == ["issue", "edit", "88"] and "--body-file" in c for c in calls)
+    assert any(c[:3] == ["issue", "comment", "88"] for c in calls)
+
+
+def test_triage_needs_approval_asks_eddie_on_the_tracker(tmp_path: Path) -> None:
+    verdict = json.dumps({"status": "needs_approval", "summary": "s", "question": "Pay for it?"})
+    result, calls = _run(tmp_path, MODE="triage", NUMBER="88", BRANCH="staging", RESULT=verdict)
+    assert result.returncode == 0, result.stderr
+    assert ["issue", "edit", "88", "-R", "o/r", "--add-label", "needs-human"] in calls
+    assert any(c[:3] == ["issue", "comment", "88"] and "Pay for it?" in _body(c) for c in calls)
+
+
+def test_triage_stopped_by_the_usage_limit_treats_the_tracker_as_an_issue(
+    tmp_path: Path,
+) -> None:
+    execution = tmp_path / "execution.json"
+    execution.write_text(json.dumps([{"result": "Claude usage limit reached|4000000000"}]))
+    result, calls = _run(
+        tmp_path,
+        MODE="triage",
+        NUMBER="88",
+        BRANCH="staging",
+        EXECUTION_FILE=str(execution),
+        OUTCOME="failure",
+    )
+    assert result.returncode == 0, result.stderr
+    assert not any(c[:2] == ["pr", "view"] for c in calls)
+    assert any(c[:3] == ["issue", "edit", "88"] for c in calls)
+
+
+def test_arbiter_follow_ups_get_no_milestone(tmp_path: Path) -> None:
+    verdict = json.dumps(
+        {
+            "status": "merge",
+            "summary": "Park it.",
+            "followups": [
+                {
+                    "title": "Cache FX rates for @eduardanghel",
+                    "body": "Why and what. cc @org/team\n<!-- plan-key: M3-1 -->",
+                }
+            ],
+        }
+    )
+    result, calls = _run(
+        tmp_path, MODE="arbitrate", NUMBER="30", BRANCH="claude/issue-3", RESULT=verdict
+    )
+    assert result.returncode == 0, result.stderr
+    create = next(c for c in calls if c[:2] == ["issue", "create"])
+    assert "follow-up" in create
+    assert "--milestone" not in create
+    assert create[create.index("--title") + 1] == "Cache FX rates for eduardanghel"
+    body = _body(create)
+    assert "@" not in body
+    assert "<!--" not in body
+    assert "plan-key: M3-1" in body  # inert, not removed

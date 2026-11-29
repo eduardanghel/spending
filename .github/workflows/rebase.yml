@@ -1,0 +1,222 @@
+name: Rebase
+run-name: "Rebase #${{ inputs.pr }}"
+
+# Brings an approved agent PR that's behind staging up to the current staging, when the
+# rebase is clean, so it can merge. Dispatched by orchestrator.yml (request_rebase in
+# pipeline/scripts/orchestrate.sh); see CLAUDE.md "How work flows".
+#
+# It has write access and runs no code from the PR's branch. Its scripts come from the
+# staging checkout, and the rebase happens in a separate worktree with hooks off and the
+# branch's .gitattributes overridden. It only pushes claude/issue-<n>, for a PR from this
+# repo labelled agent-pr, and only the head the orchestrator approved (input `head`): the
+# push is leased against it. It never pushes a branch whose own commits change
+# .github/workflows/.
+#   rebased:  pushed. If every commit's own diff is unchanged (same-commits.sh), the PR's
+#             agent-review and agent-arbiter statuses carry over to the new head; otherwise
+#             nothing does and it's reviewed again. Then CI is dispatched on the branch.
+#   conflict: not clean (a conflict, merge commits, workflow files, or GitHub refused the
+#             push). The head is marked rebase-clean: failure, and the next pass hands it
+#             to the agent's rebase run instead, under the rebase-N cap.
+#   current:  already on top of staging; nothing to do.
+#   moved:    the branch isn't at `head` any more; the next pass looks at the new head.
+# Any other failure before the push marks `head` rebase-clean: error, which also goes to
+# the agent path, so a broken job can't loop. Either way the orchestrator gets control back.
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Agent PR to rebase onto staging
+        required: true
+      head:
+        description: The PR head the orchestrator approved; only this head is rebased
+        required: true
+
+permissions: {}   # each job asks for what it needs
+
+# An explicit bash runs with -eo pipefail, so a failing git in a pipe fails its step.
+defaults:
+  run:
+    shell: bash
+
+# One rebase per PR at a time. A second request waits, then finds the branch current.
+concurrency:
+  group: rebase-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  rebase:
+    # Only as dispatched from staging, so these steps are always staging's.
+    if: github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # push the rebased claude/issue-<n> branch
+      statuses: write   # carry the review, or mark rebase-clean
+      actions: write    # dispatch CI on the branch
+    outputs:
+      outcome: ${{ steps.rebase.outputs.outcome }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ inputs.pr }}
+      HEAD_SHA: ${{ inputs.head }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      # The rebase rewrites committers only; authors stay as they were.
+      GIT_COMMITTER_NAME: github-actions[bot]
+      GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: staging
+          fetch-depth: 0
+      - name: Control files from staging
+        run: |
+          # As in agent.yml: pipeline/ scripts, then the protected ones over them. Copied
+          # out first, so nothing the rebase checks out can stand in for them.
+          mkdir -p "$RUNNER_TEMP/ctl/scripts"
+          cp -R pipeline/scripts/. "$RUNNER_TEMP/ctl/scripts/"
+          cp -R .github/workflows/scripts/. "$RUNNER_TEMP/ctl/scripts/"
+
+      - name: Check the PR
+        id: pr
+        run: |
+          R="$GITHUB_REPOSITORY"
+          if [[ ! "$PR" =~ ^[1-9][0-9]*$ ]]; then echo "::error::'$PR' isn't a PR number"; exit 1; fi
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::'$HEAD_SHA' isn't a full commit SHA"; exit 1; fi
+          pr=$(gh pr view "$PR" -R "$R" --json state,isCrossRepository,headRefName,headRefOid,labels)
+          branch=$(jq -r .headRefName <<<"$pr")
+          head=$(jq -r .headRefOid <<<"$pr")
+          if [ "$(jq -r .state <<<"$pr")" != OPEN ]; then echo "::error::PR #$PR isn't open"; exit 1; fi
+          if [ "$(jq -r .isCrossRepository <<<"$pr")" != false ]; then
+            echo "::error::refusing to push: PR #$PR comes from a fork"; exit 1
+          fi
+          if ! jq -e '[.labels[].name] | index("agent-pr") != null' <<<"$pr" >/dev/null; then
+            echo "::error::refusing to push: PR #$PR isn't an agent PR"; exit 1
+          fi
+          # Only ever an agent's own branch.
+          if [[ ! "$branch" =~ ^claude/issue-[0-9]+$ ]]; then
+            echo "::error::refusing to push '$branch': this job only pushes claude/issue-<n>"; exit 1
+          fi
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          # Only the head CI and the review passed. Anything newer is the next pass's.
+          if [ "$head" != "$HEAD_SHA" ]; then
+            echo "PR #$PR is at $head now, not $HEAD_SHA, so there's nothing to do."
+            echo "moved=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Rebase onto staging and push
+        id: rebase
+        env:
+          BRANCH: ${{ steps.pr.outputs.branch }}
+          MOVED: ${{ steps.pr.outputs.moved }}
+        run: |
+          out() { echo "$1" >> "$GITHUB_OUTPUT"; }
+          conflict() { echo "$1"; out outcome=conflict; out "why=$1"; exit 0; }
+          if [ "$MOVED" = true ]; then out outcome=moved; exit 0; fi
+          work="$RUNNER_TEMP/rebase"
+          git -c core.hooksPath=/dev/null worktree add --quiet --detach "$work" HEAD
+          cd "$work"
+          if new=$("$RUNNER_TEMP/ctl/scripts/rebase-clean.sh" "$BRANCH" "$HEAD_SHA"); then rc=0; else rc=$?; fi
+          case "$rc" in
+            0) ;;
+            3) conflict "It doesn't rebase cleanly onto staging, so an agent rebase run will do it." ;;
+            4) echo "$BRANCH already contains staging."; out outcome=current; exit 0 ;;
+            5) conflict "Its own commits change workflow files, which this job can't push." ;;
+            6) echo "$BRANCH moved since PR #$PR was checked."; out outcome=moved; exit 0 ;;
+            *) echo "::error::rebase-clean.sh failed (exit $rc)"; exit 1 ;;
+          esac
+          if [[ ! "$new" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::rebase-clean.sh printed '$new', not a commit"; exit 1; fi
+          # rebase-clean.sh checks this too. It's checked again here, in a file agents can't
+          # change, because the token must never push workflow files. NUL-separated and
+          # unquoted, so an odd file name can't hide its directory.
+          changed=$(git -c core.quotePath=false diff -z --no-renames --name-only "refs/remotes/origin/staging...$new" | tr '\0' '\n')
+          if grep -q '^\.github/workflows/' <<<"$changed"; then
+            conflict "Its own commits change workflow files, which this job can't push."
+          fi
+          # Forced, because a rebase rewrites the branch. The lease is the approved head, so
+          # it refuses if anyone pushed since the orchestrator looked.
+          if ! err=$(git -c core.hooksPath=/dev/null push --force-with-lease="refs/heads/$BRANCH:$HEAD_SHA" \
+                       origin "$new:refs/heads/$BRANCH" 2>&1); then
+            echo "$err" >&2
+            # GitHub can refuse the token a tip that brings in staging's workflow changes.
+            # The agent path parks that for Eddie with a bundle he can push.
+            if grep -q 'refusing to allow' <<<"$err" && grep -qi workflow <<<"$err"; then
+              conflict "GitHub refused this job's push because the branch would bring in workflow changes."
+            fi
+            if grep -qE 'stale info|\[rejected\]' <<<"$err"; then
+              echo "$BRANCH moved since PR #$PR was checked."; out outcome=moved; exit 0
+            fi
+            exit 1
+          fi
+          # Recorded at once: from here on, a failure mustn't mark the old head for the agent.
+          out pushed=true
+          echo "Pushed $BRANCH: $HEAD_SHA -> $new"
+          out outcome=rebased; out "new=$new"
+
+      - name: Carry the review over a clean rebase
+        if: steps.rebase.outputs.outcome == 'rebased'
+        working-directory: ${{ runner.temp }}/rebase
+        env:
+          NEW: ${{ steps.rebase.outputs.new }}
+        run: |
+          R="$GITHUB_REPOSITORY"
+          if ! "$RUNNER_TEMP/ctl/scripts/same-commits.sh" "$HEAD_SHA" "$NEW"; then
+            echo "A commit's own diff changed in the rebase, so the review isn't carried and the PR is reviewed again."
+            exit 0
+          fi
+          # The latest status of each context, from one call.
+          statuses=$(gh api "repos/$R/commits/$HEAD_SHA/status?per_page=100" --jq '.statuses')
+          for ctx in agent-review agent-arbiter; do
+            s=$(jq -c --arg c "$ctx" '[.[] | select(.context == $c)][0] // empty' <<<"$statuses")
+            [ -n "$s" ] || continue
+            suffix=" (carried over a clean rebase)"
+            desc=$(jq -r '.description // "" | sub(" \\(carried over a (clean )?rebase\\)$"; "")' <<<"$s")
+            desc="${desc:0:$((140 - ${#suffix}))}$suffix"
+            url=$(jq -r '.target_url // empty' <<<"$s")
+            gh api "repos/$R/statuses/$NEW" -f state="$(jq -r .state <<<"$s")" -f context="$ctx" \
+              -f description="$desc" ${url:+-f target_url="$url"} >/dev/null
+            echo "Carried $ctx ($(jq -r .state <<<"$s")) to $NEW"
+          done
+
+      - name: Dispatch CI on the branch
+        if: steps.rebase.outputs.outcome == 'rebased'
+        env:
+          BRANCH: ${{ steps.pr.outputs.branch }}
+        # Pushes with the workflow token don't start workflows.
+        run: gh workflow run ci.yml -R "$GITHUB_REPOSITORY" --ref "$BRANCH"
+
+      - name: Mark the head for the agent rebase
+        if: steps.rebase.outputs.outcome == 'conflict'
+        env:
+          WHY: ${{ steps.rebase.outputs.why }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state=failure -f context=rebase-clean \
+            -f description="${WHY:0:140}" -f target_url="$RUN_URL" >/dev/null
+
+      # Whichever step failed, as long as nothing was pushed: the approved head is then still
+      # the PR's (or the next pass sees a new one), and the agent path takes it from here.
+      - name: Mark the head as errored
+        if: failure() && steps.rebase.outputs.pushed != 'true'
+        run: |
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::no valid head to mark"; exit 1; fi
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state=error -f context=rebase-clean \
+            -f description="The clean rebase job failed, so an agent rebase run will do it." \
+            -f target_url="$RUN_URL" >/dev/null
+
+  # Runs dispatched with the workflow token don't fire workflow_run reliably, so hand
+  # control back explicitly, however the rebase went. The outcome is on the PR's head:
+  # a new head, or a rebase-clean status the next pass acts on.
+  hand-back:
+    needs: [rebase]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - run: |
+          echo "Rebase of PR #$PR: ${OUTCOME:-failed}"
+          gh workflow run orchestrator.yml -R "$GITHUB_REPOSITORY" --ref staging -f finished_run="$GITHUB_RUN_ID"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          OUTCOME: ${{ needs.rebase.outputs.outcome }}

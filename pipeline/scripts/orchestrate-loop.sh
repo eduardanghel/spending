@@ -4,14 +4,20 @@
 #   0  done: an agent run or deploy is in flight (both hand back when they finish),
 #      Eddie was asked, or there's nothing to do
 #   10 again: this pass changed state and nothing else will notice, so look again now
-#   11 poll: waiting on something short that can't wake us (CI on a branch, which runs
-#      that branch's copy of ci.yml; GitHub computing mergeability), so look again soon
-# Out of time while still polling, it re-dispatches itself instead of dropping the thread.
+#   11 poll: waiting on something short that can't wake us, so look again soon. GitHub
+#      computing mergeability gets MAX_POLLS looks. An item that changed in the last 2
+#      minutes (a run may be starting) is waited out once: the pass writes how long it has
+#      left to FRESH_WAIT_FILE, and the loop sleeps that long before looking again
+# CI on a branch isn't polled for: ci.yml's wake job starts the orchestrator when it ends.
+# Every pass spends the workflow token's shared budget (about 1,000 requests an hour), so
+# polling stops after MAX_POLLS looks. The next wake-up, or the orchestrator's cron, takes
+# it from there. Out of time while changing state, it re-dispatches itself.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 deadline=$((SECONDS + ${LOOP_BUDGET:-1200}))
-again=0; errors=0
-passlog="$(mktemp)"; trap 'rm -f "$passlog"' EXIT
+again=0; errors=0; polls=0; fresh_waited=false
+passlog="$(mktemp)"; FRESH_WAIT_FILE="$(mktemp)"; export FRESH_WAIT_FILE
+trap 'rm -f "$passlog" "$FRESH_WAIT_FILE"' EXIT
 
 handover() {
   echo "orchestrator: $1; handing over to a fresh run"
@@ -137,19 +143,33 @@ self_fix() {
 }
 
 while :; do
+  : > "$FRESH_WAIT_FILE"
   "$HERE/orchestrate.sh" 2>&1 | tee "$passlog"; rc=${PIPESTATUS[0]}
   unset FINISHED_RUN   # only the first pass waits for the run that woke us
   # A dry run changes nothing, so a second pass would only repeat the first.
   if [ "${DRY_RUN:-false}" = true ]; then echo "orchestrator: dry run, pass ended with $rc"; exit 0; fi
   case $rc in
     0) exit 0 ;;
-    10) errors=0; again=$((again + 1))
+    10) errors=0; polls=0; fresh_waited=false; again=$((again + 1))   # a new state gets its own polls
         if [ "$again" -ge "${MAX_AGAIN:-25}" ]; then
           echo "::error::orchestrator changed state $again times in one run without settling; something is looping"
           exit 1
         fi
         echo "orchestrator: that pass changed state; looking again" ;;
     11) errors=0
+        fresh=$(cat "$FRESH_WAIT_FILE")
+        if [[ "$fresh" =~ ^[0-9]+$ ]] && [ "$fresh_waited" = false ]; then
+          fresh_waited=true; fresh=$((fresh + ${FRESH_MARGIN_SECONDS:-10}))
+          echo "orchestrator: an item changed in the last 2 minutes; looking again in ${fresh}s, once it's settled"
+          sleep "$fresh"
+          [ "$SECONDS" -ge "$deadline" ] && handover "out of time in this run"
+          continue
+        fi
+        polls=$((polls + 1))
+        if [ "$polls" -gt "${MAX_POLLS:-3}" ]; then
+          echo "orchestrator: still waiting after I polled $((polls - 1)) times; leaving it to the next wake-up or the cron"
+          exit 0
+        fi
         echo "orchestrator: waiting on something short; looking again in ${POLL_SECONDS:-20}s"
         sleep "${POLL_SECONDS:-20}" ;;
     *) errors=$((errors + 1))

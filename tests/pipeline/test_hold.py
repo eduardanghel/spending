@@ -298,3 +298,111 @@ def test_pipeline_bug_is_not_held(monkeypatch: pytest.MonkeyPatch) -> None:
     gathered = hold.gather("o/r")
     assert gathered.partial == [16]
     assert hold.plan_hold(gathered) == [("add_label", "issue/16", "held")]
+
+
+def _flight(**labels: tuple[str, ...]) -> dict[int, frozenset[str]]:
+    return {int(n.removeprefix("i")): frozenset(ls) for n, ls in labels.items()}
+
+
+def test_in_flight_items_are_held_when_priority_starts() -> None:
+    # Runs already going when Eddie's correction arrives finish, but their work is held, so
+    # at release it's brought in line like everything else. Only builds and agent PRs are:
+    # never the priority issue itself, a deploy fix, a pipeline bug, a plan or a verify.
+    issues = _flight(
+        i16=("ready", "in-progress"),
+        i17=("ready",),
+        i91=("ready", "eddie", "priority", "in-progress"),
+        i29=("bug", "ready", "in-progress", "deploy-failure"),
+        i40=("bug", "ready", "in-progress", "pipeline"),
+        i50=("kind:plan", "ready", "in-progress"),
+        i60=("verifying", "in-progress"),
+    )
+    state = hold.HoldState(
+        priority=[PRIORITY],
+        prs=[OTHER],
+        partial=[17],
+        open_issues=issues,
+        in_flight=[16, 17, 91, 29, 40, 50, 60, 20],
+    )
+    assert hold.plan_hold(state) == [
+        ("add_label", "pr/20", "held"),
+        _held_comment(91),
+        ("add_label", "issue/17", "held"),
+        ("add_label", "issue/16", "held"),
+    ]
+    # Already held: nothing more to do.
+    already = [hold.HeldIssue(16, HELD_AT), hold.HeldIssue(17, HELD_AT)]
+    assert hold.plan_hold(replace(state, prs=[HELD_OTHER], held_issues=already)) == []
+    # No priority issue active: in-flight work runs as usual.
+    assert hold.plan_hold(replace(state, priority=[])) == []
+
+
+def test_held_work_stays_held_until_its_run_ends() -> None:
+    # A build that finishes after `correction` went on would take it off without having
+    # seen the correction, and a review could approve over the failed status. So each is
+    # released once its run is done.
+    state = hold.HoldState(
+        priority=[MERGED],
+        prs=[HELD_OTHER],
+        partial=[],
+        held_issues=[hold.HeldIssue(17, HELD_AT)],
+        open_issues=_flight(i16=("ready",), i17=("ready", "in-progress", "held")),
+        in_flight=[17, 20],
+    )
+    assert hold.plan_hold(state) == []
+    assert hold.plan_hold(replace(state, in_flight=[20])) == [
+        ("add_label", "issue/17", "correction"),
+        ("remove_label", "issue/17", "held"),
+    ]
+
+
+def test_released_build_hands_its_correction_to_its_pr() -> None:
+    # Its run opened a PR after the hold ended, so only the issue was held. The PR is the
+    # work now, so the PR is what gets brought in line.
+    state = hold.HoldState(
+        priority=[MERGED],
+        prs=[OTHER],
+        partial=[],
+        held_issues=[hold.HeldIssue(16, HELD_AT)],
+    )
+    assert hold.plan_hold(state) == [
+        ("add_label", "pr/20", "correction"),
+        ("set_review_failure", "pr/20", "Bring in line with Eddie's correction #91"),
+        ("comment", "pr/20", "#91 (Eddie's correction) has merged. Bring this PR in line with it."),
+        ("remove_label", "issue/16", "held"),
+    ]
+    # Both held: the PR is released once, and the issue only loses `held`.
+    both = replace(state, prs=[HELD_OTHER])
+    assert hold.plan_hold(both) == [
+        ("add_label", "pr/20", "correction"),
+        ("set_review_failure", "pr/20", "Bring in line with Eddie's correction #91"),
+        ("comment", "pr/20", "#91 (Eddie's correction) has merged. Bring this PR in line with it."),
+        ("remove_label", "pr/20", "held"),
+        ("remove_label", "issue/16", "held"),
+    ]
+
+
+def test_held_build_waits_for_its_prs_run() -> None:
+    # Its PR has a run going (a review, say), so handing it the correction now could be
+    # undone by that run. Both wait until it ends.
+    state = hold.HoldState(
+        priority=[MERGED],
+        prs=[OTHER],
+        partial=[],
+        held_issues=[hold.HeldIssue(16, HELD_AT)],
+        in_flight=[20],
+    )
+    assert hold.plan_hold(state) == []
+
+
+def test_correction_handed_to_a_pr_is_not_handed_twice() -> None:
+    # A pass that died after the PR got `correction` but before the issue lost `held`:
+    # the next pass only finishes the release, with no second comment or failed status.
+    corrected = replace(OTHER, labels=OTHER.labels | {"correction"})
+    state = hold.HoldState(
+        priority=[MERGED],
+        prs=[corrected],
+        partial=[],
+        held_issues=[hold.HeldIssue(16, HELD_AT)],
+    )
+    assert hold.plan_hold(state) == [("remove_label", "issue/16", "held")]

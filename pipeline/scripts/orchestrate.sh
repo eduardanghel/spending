@@ -1,37 +1,89 @@
 #!/usr/bin/env bash
-# Stateless reconciler for the agent pipeline (CLAUDE.md "How work flows").
-# Each pass reads GitHub state and takes at most one step forward. Strictly one
-# thing at a time: one agent run, one deploy, one open agent PR.
-# orchestrate-loop.sh runs passes until one exits 0. Exit codes:
-#   0 = something in flight will wake us (or Eddie was asked, or nothing to do),
-#   10 = state changed and nothing else will notice: look again now,
-#   11 = waiting on something short that can't wake us: look again soon.
+# Stateless reconciler for the agent pipeline (CLAUDE.md "How work flows"). Many things run
+# at once: up to MAX_RUNS agent runs and any number of open PRs. Merges and staging deploys
+# stay one at a time, and one item (an issue or a PR) never has more than one run.
+# orchestrator.yml's concurrency group runs one pass at a time, so passes never race.
 #
-#   1. Something running (agent run or staging deploy)        -> wait
+# A pass, in order:
+#
+# The state, read once. Unless AGENTS_PAUSED is set, the pass first waits for the run that
+# woke it (FINISHED_RUN) to finish. snapshot.py then reads open PRs and issues, recently
+# merged PRs, milestones, agent runs in flight, the deploys and the API rate limit in a few
+# batch calls. The workflow token shares about 1,000 requests an hour across the repo, so
+# below MIN_BUDGET requests left the pass starts and merges nothing, and exits 0 with the
+# reset time. The 3-hourly cron and the next wake-up take it from there. A new run also
+# needs RUN_BUDGET (30) more per run in flight, so the runs already going can report. If
+# a page of the run listing comes back full, the count can't be trusted: nothing starts.
+#
+# The shared one-at-a-time steps. Each may end the pass, as noted.
+#   0. A usage-limit cooldown (the cooldown issue)                 -> stop until it ends
+#   1. A staging deploy running or queued       -> no merge, verify or bug filing this pass
+#      (a rebase of the next PR in line still goes out, so it's ready when the deploy ends)
 #   2. Release work blocked by a pipeline bug that has since closed, or whose fix merged.
-#      Agent PR: conflicts with staging -> rebase (twice at most, then Eddie)
-#                CI red -> fix | CI green, unreviewed -> review (scoped on re-review)
-#                review rejected -> fix | approved -> merge + deploy staging
-#      A PR labelled eddie-new (he commented) or correction gets a fix run first,
-#      outside the fix-N cap. While Eddie's priority issue is open, hold.py labels the
-#      other agent PRs and partial builds held, and held PRs take no steps.
-#      After 3 fix rounds: an arbiter parks open findings (merge) or orders one
-#      final fix. Eddie is asked only if that fails, or if CI won't go green.
-#      A review, fix or arbiter run that ends without a result 3 times files a pipeline
-#      bug (pipeline_bug.py) and the PR waits on it, labelled blocked-by-pipeline.
-#   3. Merged plan PR not yet applied                           -> create/rewrite issues
+#      Hold or release work around Eddie's priority issue (hold.py): held PRs and partial
+#      builds take no steps, and items whose run was in flight when the hold began are held
+#      too. Then each agent PR's next step is worked out, and at most one PR merges: the
+#      oldest approved one that's ready (merge_next). Ready means CI green on its head,
+#      agent-review success, mergeable, no unread feedback from Eddie, not held, staging not
+#      broken, fewer than MAX_UNDEPLOYED merged PRs waiting for a deploy (none at all for a
+#      migration, which deploys on its own), and on top of the current staging (behind.sh,
+#      which ignores staging commits that touch only .github/workflows/). Only the deploy
+#      fix and pipeline fixes merge while staging is broken, and only pipeline fixes while
+#      the deploy fix waits for verification. A PR a gate has held for over an hour is
+#      reported to Eddie once, so a gate that never opens can't stall things unnoticed. An
+#      approved PR that's behind is sent to rebase.yml, a trusted job that rebases it when
+#      that's clean, and nothing else merges that pass. If it couldn't, the agent's rebase
+#      run does it. A merge deploys staging and ends the pass. Merges wait out each deploy,
+#      so normally at most one merged PR waits for a deploy and merges go about as fast as
+#      deploys do. MAX_UNDEPLOYED is a ceiling for when that breaks down, not a working depth.
+#   3. A merged plan PR not yet applied                            -> create/rewrite issues
 #      (and Eddie's merged correction: its corrections file, if it has one)
-#   4. Last staging deploy failed                               -> file a bug
+#   4. The last decisive staging deploy failed      -> file a bug listing what it took
 #      (a deploy fix in verification: no deploy since -> redeploy; it failed again -> rebuild)
-#   5. Issue merged + deployed, awaiting verification           -> verify
-#      (unless its verifier said "not yet" and that time hasn't come)
-#   6. Milestone finished                                       -> release email
-#      Eddie's reply on a human-task issue (human-reply)            -> human (part of 7, below)
-#   7. Otherwise                                                -> next ready issue (plan or build)
-#      (a pipeline bug goes first after a deploy fix, even while parked or holding)
+#   5. A milestone finished                                        -> release email
+#   6. An issue whose PR Eddie merged by hand                      -> verification
+#   Then in-progress issues with no run in flight lose the label.
 #
-# Side steps (the corrections apply, follow-up collection, the release email) file a
-# pipeline bug when they fail, and are skipped while a pipeline bug for them is open.
+# The start list, in priority order:
+#   1. deploy-failure fixes   2. pipeline bugs   3. Eddie's priority issues
+#   4. agent PRs labelled eddie-new (he commented) or correction (released after his
+#      correction merged): a fix run outside the fix-N cap
+#   5. Eddie's replies on human-task issues (human-reply)
+#   6. the other agent PRs, oldest first: conflicts with staging -> rebase (twice at most,
+#      then Eddie) | no CI -> start it | CI red -> fix | CI green, unreviewed -> review |
+#      review rejected -> fix. After 3 fix rounds an arbiter parks open findings or orders
+#      one final fix. Eddie is asked only if that fails, or if CI won't go green.
+#   7. issues awaiting verification whose merge commit is in the last good deploy, while no
+#      deploy is in flight and staging is green (unless the verifier said "not yet")
+#   8. builds, then plans (just in time, once the previous milestone is finished), in the
+#      order bug, eddie, milestone, number. Last, follow-up triage on the Follow-ups tracker:
+#      when it has unticked items the last triage didn't leave for later (or that triage
+#      was a day ago), no unparked follow-up issue is ready or being built, and no triage,
+#      plan run or plan PR is in flight.
+# Runs start down the list until MAX_RUNS (10) are in flight, counting every agent.yml run
+# whatever its mode. Items 5-8 leave the last URGENT_RESERVE (2) of them free, so items 1-4
+# can always start. An item is skipped when it has a run in flight or one this pass started,
+# or when it's parked: held, needs-human, hold, blocked-by-pipeline, or a dependency still
+# open. While a priority issue holds the pipeline, or a deploy fix waits for verification,
+# only urgent work starts. A run takes a few seconds to be listed, so the pass remembers
+# what it started, and waits up to a minute for those runs to show up before it ends.
+# A review, fix, verify or build that ends without a result 3 times files a pipeline bug
+# (pipeline_bug.py), and the item waits on it, labelled blocked-by-pipeline. That bug is per
+# mode, not per item, and while it's open the mode starts nothing except pipeline work.
+# Side steps (the corrections apply, follow-up collection, the release email) also file a
+# pipeline bug when they fail, and are skipped while it's open.
+#
+# Exit codes, read by orchestrate-loop.sh, which runs passes until one exits 0:
+#   0  = something in flight will wake us (an agent run or a deploy), Eddie was asked,
+#        the pipeline is paused, cooling down or low on API budget, or there's nothing to do
+#   10 = state changed and nothing else will notice: look again now
+#   11 = waiting on something short that can't wake us: GitHub computing mergeability (the
+#        loop looks at most 3 times), or an item that changed in the last 2 minutes and may
+#        have a run starting (the loop waits that out once)
+#   other = an error, such as a state it couldn't read: the loop retries, and
+#        after three in a row it files a pipeline bug
+# Nothing polls for CI. ci.yml's wake job starts the orchestrator when an agent branch's CI
+# finishes, and agent runs, rebase.yml and deploys hand back the same way.
 #
 # Labels: ready, in-progress, verifying, agent-pr, kind:plan, kind:chunk, bug,
 #         deploy-failure, needs-human, human-task, human-reply (he replied on one), hold, draft, release, cooldown,
@@ -41,13 +93,15 @@
 #         fix-N (rounds on a PR), rebase-N (conflict rebases on a PR), attempt-N (runs on an issue),
 #         try-N (review/verify runs that ended without a result),
 #         wait-N (verify runs that said "not checkable yet"; the time is in a comment),
-#         arbitrated, final-fix, follow-up, tracker (per-milestone follow-up list),
+#         vfail-N (failed verifications; from the third, Eddie is asked before each rebuild),
+#         gate-held (Eddie was told a gate has held this approved PR for over an hour),
+#         arbitrated, final-fix, follow-up, tracker (the rolling Follow-ups list),
 #         pipeline (a bug in the pipeline itself), blocked-by-pipeline (waits on one).
 set -euo pipefail
 AGAIN=10
 POLL=11
-# Set by dispatch_capped and apply_plan when they filed a pipeline bug or asked Eddie
-# instead of acting. These functions are never called from if/||/&&, because bash turns off
+# Set by dispatch_capped, apply_plan, ask_pr and the start list when they filed a pipeline
+# bug or asked Eddie instead of acting. These functions are never called from if/||/&&, because bash turns off
 # set -e inside them there.
 asked=false
 
@@ -63,6 +117,14 @@ protected() {
 }
 MAX_FIX=3
 MAX_ATTEMPTS=3
+# Agent runs in flight at most, and how many of them only urgent work (start-list items 1-4)
+# may take. Tests may lower MAX_RUNS through env. Nothing can raise it past 10 or change the
+# reserve, and a value that isn't a whole number falls back to 10.
+URGENT_RESERVE=2
+MAX_RUNS="${MAX_RUNS:-10}"
+if ! [[ "$MAX_RUNS" =~ ^[0-9]+$ ]] || [ "$MAX_RUNS" -gt 10 ] || [ "$MAX_RUNS" -le "$URGENT_RESERVE" ]; then
+  MAX_RUNS=10
+fi
 DRY_RUN="${DRY_RUN:-false}"
 
 log() { echo "orchestrator: $*"; }
@@ -70,7 +132,7 @@ act() { log "→ $*"; [ "$DRY_RUN" = true ] || "$@"; }
 count_labels() { jq -r --arg p "$1" '[.labels[].name | select(startswith($p))] | length'; }
 has_label() { jq -e --arg l "$1" '[.labels[].name] | index($l) != null' >/dev/null; }
 # gh workflow run returns before the run is listed. Wait until it is, or an orchestrator
-# run queued behind this one would see nothing running and dispatch the same thing again.
+# run queued behind this one would see nothing running and deploy again.
 await_run() {  # $1 = workflow file
   [ "$DRY_RUN" = true ] && return 0
   for _ in $(seq 20); do
@@ -79,7 +141,12 @@ await_run() {  # $1 = workflow file
   done
   log "warning: the $1 run didn't show up within a minute"
 }
-dispatch() { act gh workflow run agent.yml -R "$R" --ref staging -f mode="$1" -f number="$2"; await_run agent.yml; }
+# What this pass started, keyed by issue or PR number (the value is the mode). A dispatched
+# run takes a few seconds to be listed, so the pass never relies on the listing for what it
+# has just started. agent.yml's per-number concurrency group is a second guard. Numbers are
+# small, so an indexed array works as the map (macOS's bash 3.2 has no associative arrays).
+started=()
+dispatch() { act gh workflow run agent.yml -R "$R" --ref staging -f mode="$1" -f number="$2"; started[$2]=$1; }
 deploy() { act gh workflow run deploy-staging.yml -R "$R" --ref staging; await_run deploy-staging.yml; }
 ensure_label() { act gh label create "$1" -R "$R" --color "${2:-EDEDED}" --force >/dev/null; }
 RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/$R/actions/runs/${GITHUB_RUN_ID:-local}"
@@ -107,8 +174,37 @@ if [ -n "${FINISHED_RUN:-}" ]; then
   done
 fi
 
+# --- The pass's state, read once ------------------------------------------------------
+# The workflow token shares about 1,000 requests an hour across every run in the repo, so
+# the state comes from a few batch calls (snapshot.py), not a call per PR or issue. Reads
+# that need data the snapshot doesn't carry (comments, timelines, files, closed items)
+# still go to gh. Below MIN_BUDGET requests left, the pass starts and merges nothing: the
+# 3-hourly cron and the next run's wake-up pick things up after the reset.
+MIN_BUDGET=200
+SNAP_FILE=$(mktemp)
+take_snapshot() {
+  python3 -I "$HERE/snapshot.py" --stop-below "$MIN_BUDGET" > "$SNAP_FILE" ||
+    { log "couldn't read the pipeline state"; exit 1; }
+}
+snap() { jq -r "$@" < "$SNAP_FILE"; }
+# The open issues carrying every label given, as a JSON array.
+issues_with() { snap --args '[.issues[] | select([.labels[].name] as $have | all($ARGS.positional[]; . as $l | $have | index($l)))]' "$@"; }
+guard_budget() {
+  local left reset at
+  left=$(snap .rate_remaining); reset=$(snap .rate_reset)
+  if [ "$left" -lt "$MIN_BUDGET" ]; then
+    at=$(date -u -d "@$reset" +%H:%MZ 2>/dev/null) || at="epoch $reset"
+    log "API budget low ($left left), resuming after $at"; exit 0
+  fi
+}
+# When this pass began (epoch seconds), after the wait for the run that woke us. Only runs
+# created since are the ones it started.
+pass_start=$(date +%s)
+take_snapshot
+guard_budget
+
 # --- 0. Usage-limit cooldown (set by agent-report.sh) ---------------------------------
-cool=$(gh issue list -R "$R" --label cooldown --state open --json number,body --jq '.[0] // empty')
+cool=$(issues_with cooldown | jq '.[0] // empty')
 if [ -n "$cool" ]; then
   until_ts=$(jq -r .body <<<"$cool" | sed -n 's/.*<!-- until: \([0-9]*\) -->.*/\1/p' | head -1)
   if [ -n "$until_ts" ] && [ "$(date +%s)" -lt "$until_ts" ]; then
@@ -120,10 +216,13 @@ fi
 # An agent run that keeps ending without a result may be the pipeline's fault or the
 # agent's. Either way it becomes a pipeline bug carrying the last runs' logs, and the item
 # waits on it (blocked-by-pipeline) instead of looping. The fix agent works out the cause.
-file_capped() {  # $1 = mode, $2 = issue or PR, $3 = runs so far
+# The signature names the mode but not the item: ten items failing the same way are one
+# fault, so they share one bug, and each later item adds itself to it. The mode pauses at
+# once, for the rest of this pass too.
+file_capped() {  # $1 = mode, $2 = issue or PR
   local err logs id url bug jobs jid jname
   err=$(mktemp); logs=$(mktemp)
-  echo "agent-$1 run ended without a result $3 times for #$2" > "$err"
+  echo "run ended without a result $MAX_ATTEMPTS times" > "$err"
   gh run list -R "$R" --workflow agent.yml --limit 100 --json databaseId,displayTitle,url |
     jq -r --arg t "Agent $1 #$2" '[.[] | select(.displayTitle == $t)][:3][] | "\(.databaseId) \(.url)"' |
     while read -r id url; do
@@ -142,7 +241,30 @@ file_capped() {  # $1 = mode, $2 = issue or PR, $3 = runs so far
       done <<<"$jobs"
     done > "$logs"
   bug=$(file_bug "agent-$1" "$err" "$logs" "$2")
-  log "#$2: the $1 agent ended without a result $3 times; it waits on pipeline bug #$bug"
+  log "#$2: the $1 agent ended without a result $MAX_ATTEMPTS times; it waits on pipeline bug #$bug"
+  open_steps=$(printf '%s\nagent-%s\n' "$open_steps" "$1" | sed '/^$/d' | sort -u)
+}
+
+# Whether an issue, or a PR's issue, is labelled pipeline, read from the snapshot.
+is_pipeline_item() {  # $1 = number, $2 = pr|issue
+  local n="$1"
+  if [ "$2" = pr ]; then
+    n=$(snap --argjson p "$1" '[.prs[] | select(.number == $p)][0].headRefName // ""
+          | capture("^claude/issue-(?<n>[0-9]+)$").n // empty')
+    [ -n "$n" ] || return 1
+  fi
+  [ "$(snap --argjson n "$n" '[.issues[] | select(.number == $n)][0].labels // [] | any(.name == "pipeline")')" = true ]
+}
+
+# An open pipeline bug for a mode (step agent-<mode>) pauses that mode for every item until
+# it's fixed: there's one bug, so there's one fix, and runs that would fail the same way
+# don't start. Pipeline work is exempt in every mode, or a paused build or review would
+# stop the pipeline from fixing itself. Call it before an item's labels change.
+mode_paused() {  # $1 = mode, $2 = number, $3 = pr|issue
+  grep -qxF "agent-$1" <<<"$open_steps" || return 1
+  if is_pipeline_item "$2" "$3"; then return 1; fi
+  if [ "$3" = pr ]; then log "PR #$2: $1 runs are paused until the agent-$1 pipeline bug is fixed"
+  else log "#$2: $1 runs are paused until the agent-$1 pipeline bug is fixed"; fi
 }
 
 # Whether an issue, or a PR's issue, is a pipeline bug. Its own runs hitting the cap go to
@@ -158,18 +280,21 @@ is_pipeline_work() {  # $1 = number, $2 = pr|issue
 
 # Review, verify and fix runs get the same retry cap as builds.
 dispatch_capped() {  # $1 = mode, $2 = number, $3 = pr|issue
-  local tries
-  tries=$(gh "$3" view "$2" -R "$R" --json labels --jq '[.labels[].name | select(startswith("try-"))] | length')
+  local tries item
+  item=$(snap --arg k "$3" --argjson n "$2" '[(if $k == "pr" then .prs else .issues end)[] | select(.number == $n)][0] // empty')
+  [ -n "$item" ] || item=$(gh "$3" view "$2" -R "$R" --json labels)
+  tries=$(count_labels try- <<<"$item")
   if [ "$tries" -ge "$MAX_ATTEMPTS" ]; then
     if is_pipeline_work "$2" "$3"; then
       act gh "$3" edit "$2" -R "$R" --add-label needs-human
       act gh "$3" comment "$2" -R "$R" --body "@$OWNER The $1 agent failed $MAX_ATTEMPTS times in a row without a result on this pipeline fix, so it's parked. The run logs are in the Actions tab. Reply here to retry."
     else
-      file_capped "$1" "$2" "$tries"
+      file_capped "$1" "$2"
     fi
     asked=true
     return
   fi
+  if mode_paused "$1" "$2" "$3"; then return; fi
   ensure_label "try-$((tries + 1))"
   act gh "$3" edit "$2" -R "$R" --add-label "try-$((tries + 1))"
   dispatch "$1" "$2"
@@ -178,16 +303,10 @@ dispatch_capped() {  # $1 = mode, $2 = number, $3 = pr|issue
 ask_pr() {  # $1 = PR, $2 = why Eddie is needed
   act gh pr edit "$1" -R "$R" --add-label needs-human
   act gh pr comment "$1" -R "$R" --body "@$OWNER $2 Reply here with how to proceed, and your reply re-queues it."
+  asked=true
 }
 
-active_runs() {
-  gh run list -R "$R" --workflow "$1" --limit 30 --json status,event \
-    --jq '[.[] | select(.status != "completed" and .event == "workflow_dispatch")] | length'
-}
-deploy_running() {
-  gh run list -R "$R" --workflow deploy-staging.yml --limit 10 --json status \
-    --jq '[.[] | select(.status != "completed")] | length'
-}
+deploy_running() { snap 'if .deploys.running or .deploys.pending then 1 else 0 end'; }
 
 # $1 = plan issue number, $2 = merged PR number, $3 = keep-open for Eddie's correction: it
 # applies docs/plans/corrections/*.issues.json, leaves the issue open for verification, and
@@ -222,9 +341,17 @@ apply_plan() {
   done
 }
 
-# --- 1. Anything in flight? ---------------------------------------------------
-if [ "$(active_runs agent.yml)" -gt 0 ]; then log "agent run in progress; waiting"; exit 0; fi
-if [ "$(deploy_running)" -gt 0 ]; then log "staging deploy in progress; waiting"; exit 0; fi
+# --- 1. A staging deploy in flight? ---------------------------------------------------
+# It doesn't stop the pass: PR steps and builds go on, and the deploy wakes us when it ends.
+# What reads how it ends waits for it. A verify would check a staging that's about to
+# change, and a failure may yet be fixed by the deploy that's queued. Merges wait too: a
+# merge's deploy would only queue behind this one, and while staging is in flux the safer
+# call is to merge nothing. The next PR in line may still be rebased meanwhile.
+deploy_busy=false
+if [ "$(deploy_running)" -gt 0 ]; then
+  deploy_busy=true
+  log "a staging deploy is in flight; verifies wait for it"
+fi
 
 # --- 2. Agent PRs ---------------------------------------------------------------
 # First, work that waited on a pipeline bug gets a fresh start once the bug is closed, or
@@ -240,17 +367,21 @@ release_blocked() {
       bug=$(gh api "repos/$R/issues/$n/comments" --paginate --jq '.[].body' |
         sed -n 's/.*Waiting on pipeline bug #\([0-9][0-9]*\)\..*/\1/p' | tail -1)
       if [ -z "$bug" ]; then log "#$n is blocked-by-pipeline, but no comment names the bug; leaving it"; continue; fi
-      landed=$(gh issue view "$bug" -R "$R" --json state,labels \
-                 --jq '.state == "CLOSED" or ([.labels[].name] | index("verifying") != null)')
+      # The snapshot has every open issue, so a bug that isn't in it has closed.
+      landed=$(snap --argjson b "$bug" '[.issues[] | select(.number == $b)][0] |
+                 . == null or ([.labels[].name] | index("verifying") != null)')
       [ "$landed" = true ] || continue
       args=(--remove-label blocked-by-pipeline)
       for l in ${labels//,/ }; do args+=(--remove-label "$l"); done
       log "#$n: pipeline bug #$bug is closed or its fix has merged; releasing it"
       act gh "$kind" edit "$n" -R "$R" "${args[@]}"
-    done < <(gh "$kind" list -R "$R" --label blocked-by-pipeline --state open --json number,labels \
-               --jq '.[] | "\(.number) \([.labels[].name | select(startswith("attempt-") or startswith("try-"))] | join(","))"')
+      stale=true
+    done < <(snap --arg k "$kind" '(if $k == "pr" then .prs else .issues end)[]
+               | select([.labels[].name] | index("blocked-by-pipeline"))
+               | "\(.number) \([.labels[].name | select(startswith("attempt-") or startswith("try-"))] | join(","))"')
   done
 }
+stale=false
 release_blocked
 # If the bug filer itself is broken, skip nothing: a side step that fails again only tries
 # to file its bug again. Stopping here would stop every pass, fix included.
@@ -260,183 +391,416 @@ if [ -n "$open_steps" ]; then log "open pipeline bugs for: $(tr '\n' ' ' <<<"$op
 
 # Hold or release work around Eddie's priority issue first, so the loop below sees the
 # labels it set. It prints what it does, and only prints in a dry run. It also writes the
-# priority issues holding the pipeline, which step 7 reads, and the merged corrections still
-# to apply, which step 3 reads.
+# priority issues holding the pipeline, which the start list reads, and the merged
+# corrections still to apply, which step 3 reads. It's given the items with runs in flight
+# (this pass hasn't started any yet): they're held too, and released once their runs end.
 hold_file=$(mktemp); corrections_file=$(mktemp)
-DRY_RUN="$DRY_RUN" HOLD_ACTIVE_FILE="$hold_file" HOLD_CORRECTIONS_FILE="$corrections_file" python3 -I "$HERE/hold.py"
+# tee streams what it does to the log as it goes, so a failure part-way still shows it.
+hold_log=$(mktemp)
+in_flight=$(snap '[.runs[] | select(.number != null) | .number] | unique | map(tostring) | join(" ")')
+DRY_RUN="$DRY_RUN" HOLD_ACTIVE_FILE="$hold_file" HOLD_CORRECTIONS_FILE="$corrections_file" HOLD_IN_FLIGHT="$in_flight" \
+  python3 -I "$HERE/hold.py" | tee "$hold_log"
+if grep -q "→ hold:" "$hold_log"; then stale=true; fi
 holding=$(cat "$hold_file")
-busy=false
-parked=false
-for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq '.[].number'); do
-  info=$(gh pr view "$pr" -R "$R" --json headRefOid,headRefName,mergeable,labels,title,body)
-  # Held for Eddie's correction: no steps, and it doesn't keep the priority issue waiting.
-  if has_label held <<<"$info"; then log "PR #$pr held for Eddie's priority issue"; continue; fi
-  if has_label needs-human <<<"$info" || has_label hold <<<"$info" || has_label blocked-by-pipeline <<<"$info"; then
-    log "PR #$pr parked (needs-human/hold/blocked-by-pipeline)"; parked=true; continue
-  fi
-  busy=true
-  sha=$(jq -r .headRefOid <<<"$info")
-
-  # Staging moved on and the PR conflicts: rebase it first. CI and review on a conflicting
-  # head would be wasted, because the rebase makes a new head that needs both again.
-  if [ "$(jq -r .mergeable <<<"$info")" = CONFLICTING ]; then
-    n=$(count_labels rebase- <<<"$info")
-    if [ "$n" -lt 2 ]; then
-      log "PR #$pr conflicts with staging; dispatching a rebase"
-      ensure_label "rebase-$((n + 1))" BFD4F2
-      act gh pr edit "$pr" -R "$R" --add-label "rebase-$((n + 1))"
-      dispatch rebase "$pr"
-      exit 0
+# Releases and holds change labels the steps below read, so read the state again after them.
+# A dry run changed nothing, so its snapshot still holds.
+if [ "$stale" = true ] && [ "$DRY_RUN" != true ]; then take_snapshot; guard_budget; fi
+# Agent runs in flight, from the snapshot, keyed by issue or PR number (the value is the
+# mode). A run whose publish job has finished has pushed and reported all it will, so it
+# no longer blocks its item. It still counts towards the cap (n_runs) until it completes.
+# Set when the pass is waiting on GitHub computing mergeability, or on a run that may be
+# starting.
+waiting=false
+running=()
+# Items whose listed run has finished publishing, with when that run last changed (epoch
+# seconds). A change to the item up to then is the run's own hand-back. A later one may be
+# a new run an earlier pass started that isn't listed yet, so it still counts as fresh.
+listed_at=()
+while read -r n m published at; do
+  [ -n "$n" ] || continue
+  if [ "$published" = true ]; then listed_at[$n]=$at; else running[$n]=$m; fi
+done < <(snap '.runs[] | select(.number != null)
+           | "\(.number) \(.mode) \(.publish_done) \(.updatedAt // "1970-01-01T00:00:00Z" | fromdateiso8601)"')
+n_runs=$(snap '.runs | length')
+# A full page of runs may hide more. Then the count, and which items have a run, can't be
+# trusted: nothing starts, and no item loses its in-progress label for want of a listed run.
+runs_complete=$(snap '.runs_complete')
+if [ "$runs_complete" != true ]; then
+  log "couldn't list every agent run in flight (a page came back full); starting nothing this pass"
+  [ "$n_runs" -ge "$MAX_RUNS" ] || n_runs=$MAX_RUNS
+fi
+# An item an earlier pass started may have a run that isn't listed yet. Its labels then
+# changed in the last 2 minutes: an in-progress issue (a build), a verifying one (try-N), or
+# any agent PR (try-N, fix-N, rebase-N). It counts as running, so it isn't freed, stepped or
+# started again. The snapshot's updatedAt stands in for the label's time, which costs no
+# calls. A change made before a run for the item (or a PR's issue) completed is that run's
+# own hand-back, not a new start, so it doesn't count. Any other change, such as Eddie's
+# comment, only delays the item by up to 2 minutes. The pass then polls, because a run that
+# died at once wakes nobody. A fresh build or verify counts towards the cap, as it's most
+# likely a real run; a fresh PR doesn't, as most are just a comment landing.
+# Written to a file from a top-level call, so set -e holds.
+fresh_file=$(mktemp)
+snap -r --argjson cut "$((pass_start - 120))" '
+  def t: (. // "1970-01-01T00:00:00Z") | fromdateiso8601;
+  (.recent_runs // []) as $done
+  | def fresh($nums): (.updatedAt | t) as $u
+      | $u > $cut and ([$done[] | select(.number as $r | $nums | index($r)) | .updatedAt | t | select(. >= $u)] | length == 0);
+    (.issues[] | select([.labels[].name] | (index("in-progress") or index("verifying")))
+       | select(fresh([.number])) | "issue \(.number) \(.updatedAt | t) \(.number)"),
+    (.prs[] | select([.labels[].name] | index("agent-pr"))
+       # A parked PR starts nothing, so a fresh change there (asking Eddie, a hold) is no run.
+       | select([.labels[].name] | (index("needs-human") or index("held") or index("hold") or index("blocked-by-pipeline")) | not)
+       # Nor does an approved PR a gate holds that Eddie was told about (gate-held): its
+       # fresh change is that note. A comment from Eddie (eddie-new), a correction, a reset
+       # review or a failed clean rebase would start a run, so any of those keeps it fresh.
+       | select(([.labels[].name] | index("gate-held") and (index("eddie-new") or index("correction") | not))
+                and .statuses != null and .statuses["agent-review"] == "success"
+                and ((.statuses["rebase-clean"] // "") | IN("failure", "error") | not) | not)
+       | ([.number] + [.headRefName | capture("^claude/issue-(?<n>[0-9]+)$").n | tonumber]) as $nums
+       | select(fresh($nums)) | "pr \(.number) \(.updatedAt | t) \($nums | map(tostring) | join(" "))")' > "$fresh_file"
+# When the youngest fresh item stops being fresh. A few quick polls can end inside its 2
+# minutes, so the loop is told how long to wait (FRESH_WAIT_FILE) instead.
+fresh_until=0
+while read -r what n at nums; do
+  [ -n "$n" ] || continue
+  # Its run, or its issue's, is listed: the change is that run's, if the run is still
+  # publishing or changed since.
+  skip=false
+  for m in $nums; do
+    if [ -n "${running[$m]:-}" ]; then skip=true
+    elif [ -n "${listed_at[$m]:-}" ] && [ "$at" -le "${listed_at[$m]}" ]; then skip=true
     fi
-    ask_pr "$pr" "This PR still conflicts with staging after two rebase runs in a row. Their summaries are above. It needs a manual rebase, or closing so the issue can be redone."
+  done
+  if [ "$skip" = true ]; then continue; fi
+  running[$n]=fresh; waiting=true
+  [ "$((at + 120))" -le "$fresh_until" ] || fresh_until=$((at + 120))
+  if [ "$what" = issue ]; then
+    log "#$n changed in the last 2 minutes; taking it as having a run that's starting"
+    n_runs=$((n_runs + 1))
+  fi
+done < "$fresh_file"
+# Whether an item has a run: one in flight, or one this pass started.
+has_run() { [ -n "${running[$1]:-}" ] || [ -n "${started[$1]:-}" ]; }
+# Whether another run may start. $1 = urgent (start-list items 1-4) or ordinary (5-8).
+# Every run in flight, this pass's starts included, needs about RUN_BUDGET calls of the
+# shared API budget to publish and hand back, so a new run starts only while that much is
+# left over above MIN_BUDGET for each of them. Merges and side steps keep the plain floor.
+RUN_BUDGET=30
+budget_logged=false
+room() {
+  local limit="$MAX_RUNS" live need
+  [ "$1" = urgent ] || limit=$((MAX_RUNS - URGENT_RESERVE))
+  live=$((n_runs + ${#started[@]}))
+  need=$((MIN_BUDGET + RUN_BUDGET * live))
+  if [ "$(snap .rate_remaining)" -lt "$need" ]; then
+    if [ "$budget_logged" = false ]; then
+      log "API budget: $(snap .rate_remaining) left, and new runs need $need ($MIN_BUDGET + $RUN_BUDGET per run in flight); none start"
+      budget_logged=true
+    fi
+    return 1
+  fi
+  [ "$live" -lt "$limit" ]
+}
+
+# An agent status on the PR's head. The snapshot has none when it couldn't tie the
+# branch's tip to the head, and then they're read for the exact head.
+head_status() {  # $1 = context; uses $info and $sha
+  if [ "$(jq '.statuses == null' <<<"$info")" = true ]; then
+    gh api "repos/$R/commits/$sha/statuses" --jq "[.[] | select(.context == \"$1\")][0].state // empty"
+  else
+    jq -r --arg c "$1" '.statuses[$c] // empty' <<<"$info"
+  fi
+}
+
+# The next step each agent PR needs, worked out once: the merge below takes at most one,
+# and the start list takes the rest. Parking is per PR, so one waiting on Eddie stops only
+# itself. pr_ci holds the PR's CI run.
+pr_step=(); pr_ci=()
+classify_pr() {  # $1 = PR
+  local pr="$1" info sha linked ci="" review s
+  info=$(snap --argjson n "$pr" '.prs[] | select(.number == $n)')
+  sha=$(jq -r .headRefOid <<<"$info")
+  linked=$(jq -r '.headRefName | capture("^claude/issue-(?<n>[0-9]+)$").n' <<<"$info")
+  if has_label held <<<"$info"; then
+    # Held for Eddie's correction: no steps, and it doesn't keep the priority issue waiting.
+    log "PR #$pr held for Eddie's priority issue"; s=held
+  elif has_label needs-human <<<"$info" || has_label hold <<<"$info" || has_label blocked-by-pipeline <<<"$info"; then
+    log "PR #$pr parked (needs-human/hold/blocked-by-pipeline)"; s=parked
+  elif [ "${running[$pr]:-}" = fresh ]; then
+    log "PR #$pr changed in the last 2 minutes; leaving it for now"; s=running
+  elif has_run "$pr" || { [ -n "$linked" ] && has_run "$linked"; }; then
+    # Its own run, or its issue's build still publishing: either may push a new head.
+    log "PR #$pr has an agent run in flight"; s=running
+  elif [ "$(jq -r .mergeable <<<"$info")" = CONFLICTING ]; then
+    # Staging moved on and the PR conflicts: rebase it first. CI and review on a conflicting
+    # head would be wasted, because the rebase makes a new head that needs both again.
+    s=rebase
+  elif has_label eddie-new <<<"$info"; then s=eddie-new
+  elif has_label correction <<<"$info"; then s=correction
+  else
+    # The snapshot lists the latest 100 CI runs. A head whose run is older than those is
+    # looked up on its own, so it isn't mistaken for a head with no run.
+    ci=$(jq '.ci // empty' <<<"$info")
+    if [ -z "$ci" ]; then
+      ci=$(gh run list -R "$R" --workflow ci.yml --commit "$sha" --json status,conclusion,event,databaseId,startedAt \
+            --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0] // empty')
+    fi
+    if [ -z "$ci" ]; then s="ci-start"
+    elif [ "$(jq -r .status <<<"$ci")" != completed ]; then s="ci-running"
+    else
+      case "$(jq -r .conclusion <<<"$ci")" in
+        success)
+          review=$(head_status agent-review)
+          case "$review" in
+            ""|pending) s=review ;;
+            failure) s=fix-review ;;
+            success) if [ "$(jq -r .mergeable <<<"$info")" = MERGEABLE ]; then s=merge; else s=mergeability; fi ;;
+            *) log "PR #$pr: review status '$review'"; s=none ;;
+          esac ;;
+        cancelled) s="ci-rerun" ;;
+        *) s=fix-ci ;;
+      esac
+    fi
+  fi
+  pr_step[$pr]=$s; pr_ci[$pr]=$ci
+}
+
+# The merge queue picked this PR. Unless Eddie left feedback no review has read, it merges
+# and deploys, and always ends the pass.
+merge_pr() {  # $1 = PR, $2 = the files it changes
+  local pr="$1" info sha seen linked unread title why err bug branch issue
+  info=$(snap --argjson n "$pr" '.prs[] | select(.number == $n)')
+  sha=$(jq -r .headRefOid <<<"$info")
+  # Feedback from Eddie that no review has read yet: it landed after the last review
+  # gathered his comments, before the owner job labelled it, or that job failed. Hand it
+  # to a fix round instead of merging. The labels' own events don't wake us. A comment in
+  # the same second as the review's stamp counts as unread: a spare fix round is cheap.
+  seen=$(gh api "repos/$R/issues/$pr/comments" --paginate --jq '.[].body | select(startswith("<!-- agent-review -->"))' |
+    sed -n 's/^<!-- eddie-gathered: \([^ ]*\) -->$/\1/p' | sort | tail -1)
+  linked=""; [[ "$(jq -r .headRefName <<<"$info")" =~ ^claude/issue-([0-9]+)$ ]] && linked="${BASH_REMATCH[1]}"
+  unread=$("$(protected owner-feedback.sh)" "$pr" "$linked" | jq --arg t "$seen" '[.[] | select(.at >= $t)] | length')
+  if [ "$unread" -gt 0 ]; then
+    log "PR #$pr: Eddie commented since the last review; not merging"
+    act gh pr edit "$pr" -R "$R" --add-label eddie --add-label eddie-new
     exit $AGAIN
   fi
-  # Eddie commented on the PR: do what he asked now, whatever CI or the review say. This
-  # isn't a numbered fix round, so it doesn't count towards the cap. The label is removed in
-  # the same pass, or the next pass would dispatch the same fix again.
-  if has_label eddie-new <<<"$info"; then
-    log "PR #$pr: Eddie commented; dispatching a fix for his feedback"
-    # Whatever the fix run does, this head needs a fresh review that reads his points. Without
-    # this, an approved head could merge if the fix run died without pushing.
-    act gh api "repos/$R/statuses/$sha" -f state=pending -f context=agent-review \
-      -f description="Eddie left feedback; re-review needed" --silent
-    dispatch fix "$pr"
-    act gh pr edit "$pr" -R "$R" --remove-label eddie-new
-    exit 0
-  fi
-  # Released after Eddie's correction merged: bring the PR in line with it, also outside the
-  # cap. agent-report.sh removes the label when the fix is done, because the run reads it.
-  # Until then a run that dies is retried here, so it goes through the try-N cap.
-  if has_label correction <<<"$info"; then
-    log "PR #$pr: Eddie's correction merged; dispatching a fix to bring it in line"
-    dispatch_capped fix "$pr" pr
-    [ "$asked" = true ] && exit $AGAIN
-    exit 0
-  fi
-  ci=$(gh run list -R "$R" --workflow ci.yml --commit "$sha" --json status,conclusion,event,databaseId,startedAt \
-        --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0] // empty')
-  if [ -z "$ci" ]; then
-    log "PR #$pr: no CI run for ${sha:0:7}; starting one"
-    act gh workflow run ci.yml -R "$R" --ref "$(jq -r .headRefName <<<"$info")"
-    exit $POLL
-  fi
-  if [ "$(jq -r .status <<<"$ci")" != completed ]; then
-    age=$(( $(date +%s) - $(date -d "$(jq -r .startedAt <<<"$ci")" +%s) ))   # a rerun resets startedAt
-    if [ "$age" -gt 3600 ]; then
-      ask_pr "$pr" "CI on ${sha:0:7} has been running for over an hour, so it looks stuck. Cancel or re-run it."
-      exit $AGAIN
+  title=$(jq -r .title <<<"$info")
+  why=$(jq -r .body <<<"$info" | sed -n 's/^<!-- why: \(.*\) -->$/\1/p' | head -1)
+  act gh pr merge "$pr" -R "$R" --merge --delete-branch --match-head-commit "$sha" \
+    --subject "$title (#$pr)" --body "${why:-Merged after CI and an independent agent review.}"
+  # The merge has happened, so nothing here may stop the pass before the deploy.
+  if ! side_step_ok collect-followups; then
+    log "not collecting follow-ups from #$pr while its pipeline bug is open"
+  elif [ "$DRY_RUN" != true ]; then
+    err=$(mktemp)
+    if ! python3 -I "$HERE/collect-followups.py" "$pr" 2>"$err"; then
+      cat "$err" >&2
+      { echo "collect-followups: collect-followups.py failed"; echo; cat "$err"; } > "$err.error"
+      bug=$(file_bug collect-followups "$err.error" "$err") || bug="(couldn't file one)"
+      log "couldn't collect follow-ups from #$pr; pipeline bug #$bug"
     fi
-    log "PR #$pr: CI running"; exit $POLL
   fi
-  conclusion=$(jq -r .conclusion <<<"$ci")
-  review=$(gh api "repos/$R/commits/$sha/statuses" --jq '[.[] | select(.context == "agent-review")][0].state // empty')
-
-  blocked_reason=""
-  case "$conclusion" in
-    success) ;;
-    cancelled) act gh run rerun "$(jq -r .databaseId <<<"$ci")" -R "$R"; exit $POLL ;;
-    *) blocked_reason="CI failed" ;;
-  esac
-  if [ -z "$blocked_reason" ]; then
-    case "$review" in
-      ""|pending) log "PR #$pr: CI green, dispatching independent review"; dispatch_capped review "$pr" pr; [ "$asked" = true ] && exit $AGAIN; exit 0 ;;
-      failure) blocked_reason="the independent review requested changes" ;;
-      success) ;;
-      *) log "PR #$pr: review status '$review'"; continue ;;
-    esac
-  fi
-
-  if [ -n "$blocked_reason" ]; then
-    n=$(count_labels fix- <<<"$info")
-    if [ "$n" -lt "$MAX_FIX" ]; then
-      ensure_label "fix-$((n + 1))" BFD4F2
-      act gh pr edit "$pr" -R "$R" --add-label "fix-$((n + 1))"
-      dispatch fix "$pr"
-    elif [ "$blocked_reason" = "CI failed" ]; then
-      ask_pr "$pr" "CI is still failing after $MAX_FIX fix rounds. A failing build can't be parked, so it needs your judgement."
+  branch=$(jq -r .headRefName <<<"$info")
+  if [[ "$branch" =~ ^claude/issue-([0-9]+)$ ]]; then
+    issue="${BASH_REMATCH[1]}"
+    if has_label kind:plan <<<"$info"; then
+      apply_plan "$issue" "$pr"   # if it asked Eddie, step 3 now skips the issue
     else
-      # The review still objects after the cap: an arbiter rules instead of asking Eddie.
-      arbiter=$(gh api "repos/$R/commits/$sha/statuses" --jq '[.[] | select(.context == "agent-arbiter")][0].state // empty')
-      if [ "$arbiter" = failure ]; then
-        if has_label final-fix <<<"$info"; then
-          ask_pr "$pr" "The arbiter asked for one final fix, but no new commit came of it. Needs your judgement."
-        else
-          ensure_label final-fix B60205
-          act gh pr edit "$pr" -R "$R" --add-label final-fix
-          dispatch fix "$pr"
-        fi
-      elif has_label arbitrated <<<"$info"; then
-        ask_pr "$pr" "The review still finds blocking problems after the arbiter ruled. The arbiter's ruling and the latest review are above."
-      else
-        ensure_label arbitrated 5319E7
-        act gh pr edit "$pr" -R "$R" --add-label arbitrated
-        dispatch_capped arbitrate "$pr" pr   # if capped, it filed a pipeline bug (checked below)
-      fi
+      act gh issue edit "$issue" -R "$R" --add-label verifying --remove-label ready
+      act gh issue comment "$issue" -R "$R" --body "Merged in #$pr. It will be verified on staging after the deploy."
+      # A corrections file in Eddie's correction is applied by step 3 on a later pass.
     fi
-    if [ "$asked" = true ] || has_label needs-human <<<"$(gh pr view "$pr" -R "$R" --json labels)"; then exit $AGAIN; fi
-    exit 0
   fi
+  # Docs-only merges (plans, spec amendments) ship nothing, so skip the deploy.
+  if ships <<<"$2"; then
+    deploy
+  else
+    log "PR #$pr changed docs only; no deploy needed"
+    exit $AGAIN   # no deploy will wake us, and plan merges are always docs-only
+  fi
+  exit 0
+}
 
-  # CI green + review approved.
-  case "$(jq -r .mergeable <<<"$info")" in
-    MERGEABLE)
-      # Feedback from Eddie that no review has read yet: it landed after the last review
-      # gathered his comments, before the owner job labelled it, or that job failed. Hand it
-      # to a fix round instead of merging. The labels' own events don't wake us. A comment in
-      # the same second as the review's stamp counts as unread: a spare fix round is cheap.
-      seen=$(gh api "repos/$R/issues/$pr/comments" --paginate --jq '.[].body | select(startswith("<!-- agent-review -->"))' |
-        sed -n 's/^<!-- eddie-gathered: \([^ ]*\) -->$/\1/p' | sort | tail -1)
-      linked=""; [[ "$(jq -r .headRefName <<<"$info")" =~ ^claude/issue-([0-9]+)$ ]] && linked="${BASH_REMATCH[1]}"
-      unread=$("$(protected owner-feedback.sh)" "$pr" "$linked" | jq --arg t "$seen" '[.[] | select(.at >= $t)] | length')
-      if [ "$unread" -gt 0 ]; then
-        log "PR #$pr: Eddie commented since the last review; not merging"
-        act gh pr edit "$pr" -R "$R" --add-label eddie --add-label eddie-new
-        exit $AGAIN
-      fi
-      title=$(jq -r .title <<<"$info")
-      why=$(jq -r .body <<<"$info" | sed -n 's/^<!-- why: \(.*\) -->$/\1/p' | head -1)
-      act gh pr merge "$pr" -R "$R" --merge --delete-branch --match-head-commit "$sha" \
-        --subject "$title (#$pr)" --body "${why:-Merged after CI and an independent agent review.}"
-      # The merge has happened, so nothing here may stop the pass before the deploy.
-      if ! side_step_ok collect-followups; then
-        log "not collecting follow-ups from #$pr while its pipeline bug is open"
-      elif [ "$DRY_RUN" != true ]; then
-        err=$(mktemp)
-        if ! python3 -I "$HERE/collect-followups.py" "$pr" 2>"$err"; then
-          cat "$err" >&2
-          { echo "collect-followups: collect-followups.py failed"; echo; cat "$err"; } > "$err.error"
-          bug=$(file_bug collect-followups "$err.error" "$err") || bug="(couldn't file one)"
-          log "couldn't collect follow-ups from #$pr; pipeline bug #$bug"
-        fi
-      fi
-      branch=$(jq -r .headRefName <<<"$info")
-      if [[ "$branch" =~ ^claude/issue-([0-9]+)$ ]]; then
-        issue="${BASH_REMATCH[1]}"
-        if has_label kind:plan <<<"$info"; then
-          apply_plan "$issue" "$pr"   # if it asked Eddie, step 3 now skips the issue
-        else
-          act gh issue edit "$issue" -R "$R" --add-label verifying --remove-label ready
-          act gh issue comment "$issue" -R "$R" --body "Merged in #$pr. It will be verified on staging after the deploy."
-          # A corrections file in Eddie's correction is applied by step 3 on a later pass.
-        fi
-      fi
-      # Docs-only merges (plans, spec amendments) ship nothing, so skip the deploy.
-      files=$(gh pr view "$pr" -R "$R" --json files --jq '.files[].path')
-      if grep -qvE '^docs/|\.md$' <<<"$files"; then
-        deploy
-      else
-        log "PR #$pr changed docs only; no deploy needed"
-        exit $AGAIN   # no deploy will wake us, and plan merges are always docs-only
-      fi
-      exit 0 ;;
-    *) log "PR #$pr: mergeability unknown; GitHub is still computing it"; exit $POLL ;;
-  esac
-done
-if [ "$busy" = true ]; then exit 0; fi
+# Whether a list of files, on stdin, changes anything a deploy ships.
+ships() { awk 'NF && !/^docs\// && !/\.md$/ { f = 1 } END { exit !f }'; }
+
+# The agent's rebase run, twice in a row at most, then Eddie. $info is the PR's snapshot.
+dispatch_rebase() {  # $1 = PR
+  local n
+  if mode_paused rebase "$1" pr; then return; fi
+  n=$(count_labels rebase- <<<"$info")
+  if [ "$n" -lt 2 ]; then
+    ensure_label "rebase-$((n + 1))" BFD4F2
+    act gh pr edit "$1" -R "$R" --add-label "rebase-$((n + 1))"
+    dispatch rebase "$1"
+  else
+    ask_pr "$1" "This PR still conflicts with staging after two rebase runs in a row. Their summaries are above. It needs a manual rebase, or closing so the issue can be redone."
+  fi
+}
+
+# rebase.yml's trusted job brings an approved PR that's behind up to the current staging,
+# when the rebase is clean. It hands back to us when it ends. If it couldn't (a conflict,
+# workflow files, or an error), it marks that head rebase-clean: failure or error, and the
+# agent's rebase run takes over under the rebase-N cap. A rebase already queued or running
+# for the PR isn't asked for again: the next pass would only push a second one behind it.
+request_rebase() {  # $1 = PR, $2 = urgent|ordinary; uses $info and $sha
+  local pr="$1" clean busy
+  clean=$(head_status rebase-clean)
+  if [ "$clean" = failure ] || [ "$clean" = error ]; then
+    if ! room "$2"; then log "PR #$pr is behind staging and needs a rebase run; it waits for a free run"; return; fi
+    log "PR #$pr is behind staging, and the clean rebase couldn't bring it up ($clean); dispatching a rebase run"
+    dispatch_rebase "$pr"
+    return
+  fi
+  if ! busy=$(gh run list -R "$R" --workflow rebase.yml --limit 50 --json status,displayTitle \
+                --jq "[.[] | select(.displayTitle == \"Rebase #$pr\" and .status != \"completed\")] | length"); then
+    log "PR #$pr: couldn't tell whether a rebase is already running; not asking for one this pass"; return
+  fi
+  if [ "${busy:-0}" != 0 ]; then log "PR #$pr is behind staging; its rebase is already running"; return; fi
+  # The job rebases this head only: the one CI and the review passed. If the branch moved
+  # since, it does nothing, and the next pass looks at the new head.
+  log "PR #$pr is behind staging; asking for a rebase before it merges"
+  act gh workflow run rebase.yml -R "$R" --ref staging -f pr="$pr" -f head="$sha"
+}
+
+# Merged agent PRs that no successful deploy has taken yet, from staging's first-parent
+# history since the last good deploy. Docs-only merges never deploy, so they don't count.
+# Only merge_pr writes a "(#N)" subject, so each one counts. A "Merge pull request #N"
+# (Eddie merging by hand) counts unless the snapshot knows N isn't an agent PR. When the
+# history can't be read, the queue counts as full: nothing merges blind. queued_migration
+# says whether one of them carries a migration, which has to deploy on its own.
+MAX_UNDEPLOYED=10
+STAGING=refs/remotes/origin/staging
+undeployed=$MAX_UNDEPLOYED
+queued_migration=false
+# The files a diff changes, one per line. Unquoted and NUL-separated, so a non-ASCII or
+# quoted name keeps its directory in front; pipefail makes a failing diff fail the call.
+changed_files() { git -c core.quotePath=false diff -z --no-renames --name-only "$@" | tr '\0' '\n'; }
+has_migration() { awk '/(^|\/)migrations\// { f = 1 } END { exit !f }'; }
+count_undeployed() {
+  local last merges others h subj n files
+  local ours='\(#([0-9]+)\)$' github='^Merge pull request #([0-9]+) '
+  undeployed=$MAX_UNDEPLOYED
+  last=$(snap '.deploys.last_success_sha // empty')
+  if [ -z "$last" ]; then log "no successful staging deploy found; counting the deploy queue as full"; return; fi
+  if ! git fetch --quiet origin "+refs/heads/staging:$STAGING" || ! git cat-file -e "$last^{commit}" 2>/dev/null; then
+    log "couldn't read staging's history since the last good deploy (${last:0:7}); counting the deploy queue as full"
+    return
+  fi
+  # A file, not a pipe into the loop, so a failing git log stops the pass instead of counting 0.
+  merges=$(mktemp)
+  git log --merges --first-parent --format='%H %s' "$last..$STAGING" > "$merges"
+  # Merged PRs the snapshot knows aren't agent PRs.
+  others=$(snap -c '[.merged_prs[] | select(.headRefName | test("^claude/issue-[0-9]+$") | not) | .number]')
+  undeployed=0
+  while read -r h subj; do
+    [ -n "$h" ] || continue
+    if [[ "$subj" =~ $ours ]]; then :
+    elif [[ "$subj" =~ $github ]]; then
+      n="${BASH_REMATCH[1]}"
+      if jq -e --argjson n "$n" 'index($n) != null' <<<"$others" >/dev/null; then continue; fi
+    else continue
+    fi
+    files=$(changed_files "$h^1" "$h")
+    if ships <<<"$files"; then
+      undeployed=$((undeployed + 1))
+      if has_migration <<<"$files"; then queued_migration=true; fi
+    fi
+  done < "$merges"
+}
+
+# An approved, green PR that a gate has held for over an hour (going by when the PR last
+# changed, which a held PR rarely does) is reported to Eddie once. It isn't parked: it
+# merges by itself once the gate opens. The note says why it waits, so a gate that never
+# opens can't stall the pipeline without anyone hearing of it. The gate-held label marks
+# a PR he was told about; it's in the snapshot, so nothing is read to find out, and a
+# read that fails can't post twice. A failed comment is logged and tried next pass.
+gate_held() {  # $1 = PR, $2 = why it waits; uses $info
+  local age
+  if has_label gate-held <<<"$info"; then return 0; fi
+  age=$(jq -r '(now - ((.updatedAt // "1970-01-01T00:00:00Z") | fromdateiso8601)) | floor' <<<"$info")
+  [ "$age" -gt 3600 ] || return 0
+  if ! act gh pr comment "$1" -R "$R" --body "@$OWNER PR #$1 is approved and green, but it has waited over an hour to merge because $2. It merges by itself once that clears. If it never does, something needs a look."; then
+    log "PR #$1: couldn't tell Eddie it's held; trying again next pass"; return 0
+  fi
+  if ! act gh label create gate-held -R "$R" --color EDEDED --force >/dev/null ||
+     ! act gh pr edit "$1" -R "$R" --add-label gate-held; then
+    log "PR #$1: couldn't mark it as reported; Eddie may hear of it again"
+  fi
+}
+
+# At most one merge a pass: the oldest approved PR that's ready. The deploy fix is the only
+# way staging gets unbroken, so it skips the gates that wait on a deploy. A pipeline fix
+# skips the broken-staging and deploy-fix gates, or a pipeline bug that a deploy fix waits
+# on could never merge, and nothing would move again. Anything that can't be checked stops
+# the merge for this pass. A rebase may go out while a deploy runs, but the merge waits.
+merge_next() {
+  local approved="" pr info sha linked deploy_fix pipeline_fix gate broken="" queue="" verifying="" files where decisive
+  for pr in $agent_prs; do
+    if [ "${pr_step[$pr]}" = merge ]; then approved+="$pr "; fi
+  done
+  [ -n "$approved" ] || return 0
+  # A deploy fix waiting on a pipeline bug isn't being verified, so it holds nothing up.
+  if [ "$(issues_with deploy-failure verifying | jq '[.[] | select([.labels[].name] | index("blocked-by-pipeline") | not)] | length')" != 0 ]; then
+    verifying="a deploy fix is waiting for verification"
+  fi
+  count_undeployed
+  # Any ending but success breaks staging (a timeout too), and a cancelled or skipped deploy
+  # since leaves it as broken as it was.
+  decisive=$(snap '.deploys.last_decisive_conclusion // empty')
+  if [ -n "$decisive" ] && [ "$decisive" != success ]; then
+    broken="staging is broken (the last deploy ended in $decisive)"
+  fi
+  if [ "$undeployed" -ge "$MAX_UNDEPLOYED" ]; then
+    queue="$undeployed merged PRs wait for a deploy"
+  elif [ "$queued_migration" = true ]; then
+    queue="a merged migration waits to deploy on its own"
+  fi
+  for pr in $approved; do
+    info=$(snap --argjson n "$pr" '.prs[] | select(.number == $n)')
+    sha=$(jq -r .headRefOid <<<"$info")
+    linked=$(jq -r '.headRefName | capture("^claude/issue-(?<n>[0-9]+)$").n' <<<"$info")
+    deploy_fix=false; pipeline_fix=false
+    if [ -n "$linked" ] && [ "$(issues_with deploy-failure | jq --argjson n "$linked" '[.[] | select(.number == $n)] | length')" != 0 ]; then
+      deploy_fix=true
+    fi
+    if [ -n "$linked" ] && [ "$(issues_with pipeline | jq --argjson n "$linked" '[.[] | select(.number == $n)] | length')" != 0 ]; then
+      pipeline_fix=true
+    fi
+    if [ "$deploy_fix" = false ]; then
+      gate="$queue"
+      if [ "$pipeline_fix" = false ]; then gate="${verifying:-${broken:-$queue}}"; fi
+      if [ -n "$gate" ]; then log "PR #$pr waits: $gate"; gate_held "$pr" "$gate"; continue; fi
+    fi
+    if ! git fetch --quiet origin "+refs/heads/staging:$STAGING" "$sha" || ! files=$(changed_files "$STAGING...$sha"); then
+      log "PR #$pr: couldn't read what it changes; no merge this pass"; return 0
+    fi
+    # Expand, then contract in a later deploy: a migration goes out in a deploy of its own.
+    if [ "$deploy_fix" = false ] && [ "$undeployed" -gt 0 ] && has_migration <<<"$files"; then
+      log "PR #$pr adds a migration, so it waits until no merged PR is waiting to deploy ($undeployed are)"
+      gate_held "$pr" "it adds a migration, which waits until no merged PR is waiting to deploy"; continue
+    fi
+    if ! where=$("$HERE/behind.sh" "$sha"); then
+      log "PR #$pr: couldn't tell whether it's on top of staging; no merge this pass"; return 0
+    fi
+    # Merging it now would skip the checks against what staging has become.
+    if [ "$where" = behind ]; then
+      if [ "$deploy_fix" = true ]; then request_rebase "$pr" urgent; else request_rebase "$pr" ordinary; fi
+      return 0
+    fi
+    if [ "$deploy_busy" = true ]; then
+      log "a staging deploy is in flight; nothing merges until it ends"; return 0
+    fi
+    merge_pr "$pr" "$files"
+  done
+}
+
+agent_prs=$(snap '[.prs[] | select([.labels[].name] | index("agent-pr"))] | sort_by(.number) | .[].number')
+for pr in $agent_prs; do classify_pr "$pr"; done
+merge_next
 
 # --- 3. Merged plans not yet applied (e.g. a previous apply failed) ---------------
-for n in $(gh issue list -R "$R" --label kind:plan --state open --json number,labels \
-             --jq '.[] | select([.labels[].name] | (index("needs-human") or index("hold")) | not) | .number'); do
+for n in $(issues_with kind:plan | jq '.[] | select([.labels[].name] | (index("needs-human") or index("hold")) | not) | .number'); do
   merged=$(gh pr list -R "$R" --head "claude/issue-$n" --state merged --json number --jq '.[0].number // empty')
   if [ -n "$merged" ]; then apply_plan "$n" "$merged"; exit $AGAIN; fi
 done
@@ -466,13 +830,47 @@ while read -r n merged; do
 done < "$corrections_file"
 
 # --- 4. Broken staging? -------------------------------------------------------------
-last=$(gh run list -R "$R" --workflow deploy-staging.yml --branch staging --limit 1 \
-        --json conclusion,headSha,databaseId,url,createdAt --jq '.[0] // empty')
+# A deploy still in flight may yet go green, or be the redeploy this step would ask for, so
+# the step waits for it. Then the newest deploy has finished.
+SERVER="${GITHUB_SERVER_URL:-https://github.com}"
+# What the failed deploy took that the last good one didn't: staging's merges in between,
+# each with its diff. Whatever it can't read, it says so and points at the run.
+failed_batch() {  # $1 = the failed deploy's SHA, $2 = its run's URL
+  local good list subj
+  local ours='\(#([0-9]+)\)$' github='^Merge pull request #([0-9]+) '
+  good=$(snap '.deploys.last_success_sha // empty')
+  if [ -z "$good" ]; then
+    echo "No staging deploy has succeeded on record, so the suspects are every merge since the last known good deploy (unknown). The failed run is $2."
+    return
+  fi
+  list=$(mktemp)
+  if ! git fetch --quiet origin "+refs/heads/staging:$STAGING" ||
+     ! git log --merges --first-parent --format=%s "$good..$1" > "$list"; then
+    echo "Couldn't read staging's history from ${good:0:7} to ${1:0:7}. The failed run is $2."
+    return
+  fi
+  if [ ! -s "$list" ]; then
+    echo "Nothing merged between the last good deploy (${good:0:7}) and this one, so the cause may be outside the code. The failed run is $2."
+    return
+  fi
+  echo "Merged since the last good deploy (${good:0:7}):"
+  # Agents write the titles, so each is code, which can't @-mention anyone or open an
+  # HTML comment that hides the rest of the body.
+  while IFS= read -r subj; do
+    subj=${subj//\`/\'}
+    if [[ "$subj" =~ $ours ]] || [[ "$subj" =~ $github ]]; then
+      echo "- \`$subj\`: $SERVER/$R/pull/${BASH_REMATCH[1]}/files"
+    else
+      echo "- \`$subj\`"
+    fi
+  done < "$list"
+}
+last=$(snap '.deploys.last // empty')
 last_ok=false
 if [ -n "$last" ] && [ "$(jq -r .conclusion <<<"$last")" = success ]; then last_ok=true; fi
-if [ -n "$last" ] && [ "$last_ok" = false ]; then
+if [ "$deploy_busy" = false ] && [ -n "$last" ] && [ "$last_ok" = false ]; then
   conclusion=$(jq -r .conclusion <<<"$last")
-  open=$(gh issue list -R "$R" --label deploy-failure --state open --json number,labels)
+  open=$(issues_with deploy-failure)
   # A deploy fix waiting for verification. If staging hasn't been deployed since it went
   # into verification (a docs-only merge, or a "nothing to fix" build), or that deploy
   # was cancelled, deploy now. If it failed, the fix didn't hold: back to a build.
@@ -487,48 +885,32 @@ if [ -n "$last" ] && [ "$last_ok" = false ]; then
     for l in $(jq -r --argjson n "$fixing" '.[] | select(.number == $n) | .labels[].name | select(startswith("wait-"))' <<<"$open"); do
       act gh issue edit "$fixing" -R "$R" --remove-label "$l"
     done
-    act gh issue edit "$fixing" -R "$R" --remove-label verifying --add-label ready
+    # Its builds produced a fix that merged, so they don't count towards the attempt cap.
+    back=(--remove-label verifying --add-label ready)
+    for l in $(jq -r --argjson n "$fixing" '.[] | select(.number == $n) | .labels[].name | select(startswith("attempt-"))' <<<"$open"); do
+      back+=(--remove-label "$l")
+    done
+    act gh issue edit "$fixing" -R "$R" "${back[@]}"
     act gh issue comment "$fixing" -R "$R" --body "The staging deploy failed again at $(jq -r '.headSha[:7]' <<<"$last") ($conclusion): $(jq -r .url <<<"$last"). Back to a build."
     exit $AGAIN
   fi
-  if [ "$conclusion" = failure ] && [ "$(jq length <<<"$open")" = 0 ]; then
-    sha=$(jq -r .headSha <<<"$last"); url=$(jq -r .url <<<"$last"); id=$(jq -r .databaseId <<<"$last")
+  # The newest decisive deploy ended in anything but success: the newest one, or one
+  # before a cancelled or skipped deploy, which left staging as broken as it was.
+  failed=$(snap '.deploys.last_decisive // empty')
+  if [ -n "$failed" ] && [ "$(jq -r .conclusion <<<"$failed")" != success ] && [ "$(jq length <<<"$open")" = 0 ]; then
+    sha=$(jq -r .headSha <<<"$failed"); url=$(jq -r .url <<<"$failed"); id=$(jq -r .databaseId <<<"$failed")
+    batch=$(failed_batch "$sha" "$url")
     logs=$(gh run view "$id" -R "$R" --log-failed 2>/dev/null | tail -n 150 | cut -c1-300 || true)
     ms=$(gh api "repos/$R/milestones?state=open&sort=due_on" --jq 'sort_by(.title) | .[0].title // empty')
     # shellcheck disable=SC2016
     act gh issue create -R "$R" --label ready --label bug --label deploy-failure ${ms:+--milestone "$ms"} \
       --title "Staging deploy failed at ${sha:0:7}" \
-      --body "$(printf 'The staging deploy of %s failed: %s\n\nThis includes the acceptance tests, which run after the deploy. Find the root cause and fix it. Use `gcloud logging read` and Error Reporting on the staging project if it fails at runtime.\n\n<details><summary>Failed step log (tail)</summary>\n\n```\n%s\n```\n</details>' "$sha" "$url" "$logs")"
+      --body "$(printf 'The staging deploy of %s failed: %s\n\nThis includes the acceptance tests, which run after the deploy. Find the root cause and fix it. Use `gcloud logging read` and Error Reporting on the staging project if it fails at runtime.\n\n**What this deploy took**\n\n%s\n\n<details><summary>Failed step log (tail)</summary>\n\n```\n%s\n```\n</details>' "$sha" "$url" "$batch" "$logs")"
     exit $AGAIN
   fi
 fi
 
-# --- 5. Verify merged work on staging ------------------------------------------------
-# An issue whose verifier said "not yet" waits for the time it gave. Nothing wakes us
-# then except the cron, so it's verified on the first pass after that time.
-verify_after() {  # $1 = issue: the latest "verify again after" epoch, or nothing
-  gh api "repos/$R/issues/$1/comments" --paginate --jq '.[].body' |
-    sed -n 's/.*<!-- verify-after: \([0-9]*\) -->.*/\1/p' | tail -1
-}
-if [ "$last_ok" = true ]; then
-  pending=$(gh issue list -R "$R" --label verifying --state open --json number,labels \
-        --jq '[.[] | select([.labels[].name] | (index("needs-human") or index("hold") or index("blocked-by-pipeline")) | not)] | sort_by(.number)
-              | .[] | "\(.number) \([.labels[].name | select(startswith("wait-"))] | length > 0)"')
-  v=""
-  while read -r n waiting; do
-    [ -n "$n" ] || continue
-    if [ "$waiting" = true ]; then
-      after=$(verify_after "$n")
-      if [ -n "$after" ] && [ "$(date +%s)" -lt "$after" ]; then
-        log "#$n can't be verified until $(date -u -d "@$after" +%H:%MZ)"; continue
-      fi
-    fi
-    v="$n"; break
-  done <<<"$pending"
-  if [ -n "$v" ]; then dispatch_capped verify "$v" issue; [ "$asked" = true ] && exit $AGAIN; exit 0; fi
-fi
-
-# --- 6. Finished milestones -> release email -------------------------------------------
+# --- 5. Finished milestones -> release email -------------------------------------------
 release_email() {  # $1 = milestone
   local ms="$1" list staging_sha everything listed
   list=$(gh issue list -R "$R" --milestone "$ms" --state closed --label kind:chunk --limit 200 --json number,title --jq '.[] | "- #\(.number) \(.title)"')
@@ -552,13 +934,15 @@ $everything
 
 Close this issue once it's deployed."
 }
-milestones=$(gh api "repos/$R/milestones?state=all&per_page=100" --jq 'sort_by(.title) | .[] | .title')
+milestones=$(snap '.milestones | sort_by(.title) | .[] | .title')
 while IFS= read -r ms; do
   [ -n "$ms" ] || continue
-  open_work=$(gh issue list -R "$R" --milestone "$ms" --state open --limit 200 --json labels \
-    --jq '[.[] | select([.labels[].name] | (index("human-task") or index("release") or index("tracker")) | not)] | length')
+  open_work=$(snap --arg ms "$ms" '[.issues[] | select(.milestone.title == $ms)
+    | select([.labels[].name] | (index("human-task") or index("release") or index("tracker")) | not)] | length')
+  # Closed issues aren't in the snapshot, so they're only counted for a milestone with no open work.
+  [ "$open_work" = 0 ] || continue
   done_chunks=$(gh issue list -R "$R" --milestone "$ms" --state closed --label kind:chunk --limit 200 --json number --jq 'length')
-  if [ "$open_work" = 0 ] && [ "$done_chunks" -gt 0 ]; then
+  if [ "$done_chunks" -gt 0 ]; then
     if [ "$(gh issue list -R "$R" --label release --state all --limit 100 --json title | jq --arg t "Release ${ms%% *} to prod" '[.[] | select(.title == $t)] | length')" = 0 ]; then
       if ! side_step_ok release-email; then log "not sending the $ms release email while its pipeline bug is open"; continue; fi
       # The subshell has set -e on, so any failing step stops it and lands here.
@@ -575,24 +959,8 @@ while IFS= read -r ms; do
   fi
 done <<<"$milestones"
 
-# --- 7. Next issue -------------------------------------------------------------------
-# Chunks build on each other, so nothing new starts while an agent PR waits on Eddie,
-# except fixing a broken staging deploy, a pipeline bug (the waiting PR may be waiting on
-# it), or Eddie's priority issue while staging isn't broken: a correction is how he
-# unblocks things.
-# Nor while a deploy fix waits for verification: a new chunk's deploy failing would look
-# like that fix failing again.
-if [ "$parked" = false ] && [ "$(gh issue list -R "$R" --label deploy-failure --label verifying --state open --json number --jq length)" != 0 ]; then
-  parked=true; log "a deploy fix is waiting for verification"
-fi
-if [ "$parked" = true ]; then log "an agent PR or a deploy fix is waiting; only deploy fixes, pipeline bugs and priority issues can start"; fi
-if [ -n "$holding" ]; then log "holding for Eddie's priority issue(s) $holding; only they, deploy fixes and pipeline bugs can start"; fi
-issues=$(gh issue list -R "$R" --label ready --state open --limit 300 --json number,labels,body,milestone)
-deploy_failure_open=$(gh issue list -R "$R" --label deploy-failure --state open --json number --jq 'length > 0')
-# Issues that already have an open agent PR (held, or waiting on Eddie) aren't started again.
-with_pr=$(gh pr list -R "$R" --label agent-pr --state open --json headRefName \
-  --jq '[.[].headRefName | capture("^claude/issue-(?<n>[0-9]+)$").n | tonumber]')
-
+# --- 6. A fix Eddie merged by hand ------------------------------------------------------
+issues=$(issues_with ready)
 # A ready issue whose PR was merged by hand (Eddie merges the fix when the orchestrator is
 # too broken to) goes to verification, as the merge step would have sent it. The merge step's
 # comment marks the merges it saw, so an issue sent back to ready after a failed
@@ -608,24 +976,49 @@ while read -r n p; do
   act gh issue edit "$n" -R "$R" --add-label verifying --remove-label ready
   act gh issue comment "$n" -R "$R" --body "Merged in #$p. It will be verified on staging after the deploy."
   moved=true
-done < <(gh pr list -R "$R" --state merged --limit 100 --json number,headRefName \
-           --jq '.[] | select(.headRefName | test("^claude/issue-[0-9]+$")) | "\(.headRefName | ltrimstr("claude/issue-")) \(.number)"' |
+done < <(snap '.merged_prs[] | select(.headRefName | test("^claude/issue-[0-9]+$")) | "\(.headRefName | ltrimstr("claude/issue-")) \(.number)"' |
          awk '!seen[$1]++')
 if [ "$moved" = true ]; then exit $AGAIN; fi
 
-# Release issues whose agent run died without cleaning up (nothing is running now).
-for n in $(jq -r '.[] | select([.labels[].name] | index("in-progress")) | .number' <<<"$issues"); do
-  act gh issue edit "$n" -R "$R" --remove-label in-progress
-done
+# Release issues whose agent run died without cleaning up: in progress, but no run listed.
+# Only when the listing is complete: a run that's merely missing from it is still going.
+if [ "$runs_complete" = true ]; then
+  for n in $(jq -r '.[] | select([.labels[].name] | index("in-progress")) | .number' <<<"$issues"); do
+    if has_run "$n"; then continue; fi
+    act gh issue edit "$n" -R "$R" --remove-label in-progress
+  done
+fi
 
-# Order: deploy fix, pipeline bug, Eddie's priority issue, bugs, Eddie's other issues, then
-# milestone and number. Work waiting on a pipeline bug doesn't start until it's released.
-candidates=$(jq -r --argjson parked "$parked" --argjson dfopen "$deploy_failure_open" --argjson with_pr "$with_pr" \
+# --- The start list -------------------------------------------------------------------
+# Each kind has its own function, which starts the item or skips it and says why. Each sets
+# outcome to started or skipped. They keep the guards their step had when the pass took one
+# step: the try-N and attempt-N caps, the rebase-N and fix-N rounds, the hold and the
+# dependency gate.
+outcome=skipped
+
+# A new chunk's deploy failing while a deploy fix waits for verification would look like that
+# fix failing again, so only deploy fixes, pipeline bugs and priority issues start then.
+deploy_fix_waiting=false
+if [ "$(issues_with deploy-failure verifying | jq length)" != 0 ]; then
+  deploy_fix_waiting=true
+  log "a deploy fix is waiting for verification; only deploy fixes, pipeline bugs and priority issues can start"
+fi
+if [ -n "$holding" ]; then log "holding for Eddie's priority issue(s) $holding; only they, deploy fixes and pipeline bugs can start"; fi
+deploy_failure_open=$(issues_with deploy-failure | jq 'length > 0')
+# Issues that already have an open agent PR (held, or waiting on Eddie) aren't started again.
+with_pr=$(snap -c '[.prs[] | select([.labels[].name] | index("agent-pr")) | .headRefName | capture("^claude/issue-(?<n>[0-9]+)$").n | tonumber]')
+
+# Ready issues as "urgent N" (deploy fix, pipeline bug, Eddie's priority issue) or
+# "ordinary N" (builds, then plans). Within each: bugs, Eddie's other issues, then milestone
+# and number. Work waiting on a pipeline bug doesn't start until it's released.
+ready_issues=$(jq -r --argjson dfwait "$deploy_fix_waiting" --argjson dfopen "$deploy_failure_open" --argjson with_pr "$with_pr" \
                --argjson holding "$([ -n "$holding" ] && echo true || echo false)" '
+  def urgent: [.labels[].name] | (index("deploy-failure") or index("pipeline") or index("priority"));
+  def plan: [.labels[].name] | index("kind:plan");
   [ .[] | select([.labels[].name] | (index("needs-human") or index("hold") or index("held") or index("verifying") or index("human-task") or index("blocked-by-pipeline")) | not)
         | select(.number as $n | $with_pr | index($n) | not)
         | select(($holding | not) or ([.labels[].name] | (index("priority") or index("deploy-failure") or index("pipeline"))))
-        | select(($parked | not) or ([.labels[].name] | (index("deploy-failure") or index("pipeline")))
+        | select(($dfwait | not) or ([.labels[].name] | (index("deploy-failure") or index("pipeline")))
                  or (([.labels[].name] | index("priority")) and ($dfopen | not))) ]
   | sort_by(([.labels[].name] | index("deploy-failure") | not),
             ([.labels[].name] | index("pipeline") | not),
@@ -633,65 +1026,364 @@ candidates=$(jq -r --argjson parked "$parked" --argjson dfopen "$deploy_failure_
             ([.labels[].name] | index("bug") | not),
             ([.labels[].name] | index("eddie") | not),
             (.milestone.title // "~"), .number)
-  | .[].number' <<<"$issues")
+  | (.[] | select(urgent) | "urgent \(.number)"),
+    (.[] | select((urgent | not) and (plan | not)) | "ordinary \(.number)"),
+    (.[] | select((urgent | not) and plan) | "ordinary \(.number)")' <<<"$issues")
 
 prev_milestone_open() {  # open non-human issues in the milestone before $1
   local prev
   prev=$(awk -v m="$1" 'BEGIN{p=""} $0==m{print p; exit} {p=$0}' <<<"$milestones")
   [ -n "$prev" ] || { echo 0; return; }
-  gh issue list -R "$R" --milestone "$prev" --state open --limit 200 --json labels \
-    --jq '[.[] | select([.labels[].name] | (index("human-task") or index("release") or index("tracker")) | not)] | length'
+  snap --arg ms "$prev" '[.issues[] | select(.milestone.title == $ms)
+    | select([.labels[].name] | (index("human-task") or index("release") or index("tracker")) | not)] | length'
 }
 
-# Eddie replied on a human task: an agent reads it against the task's steps. Read-only and
-# cheap, so it goes before ordinary builds. It runs whatever `holding` says, since his reply
-# may be what unblocks things, but not while a deploy fix or pipeline bug is ready to start
-# (the same exclusions as the candidates above, so one parked on Eddie doesn't block it). It
-# still sits after step 2's open-PR busy exit: one thing at a time. A reply never holds or
-# parks anything.
-if ! jq -e '.[] | select([.labels[].name] | index("ready") and (index("deploy-failure") or index("pipeline")) and
-     ((index("needs-human") or index("hold") or index("held") or index("blocked-by-pipeline")) | not))' <<<"$issues" >/dev/null; then
-  reply=$(gh issue list -R "$R" --label human-task --label human-reply --state open --json number,labels \
-    --jq '[.[] | select([.labels[].name] | (index("hold") or index("held") or index("blocked-by-pipeline")) | not)] | sort_by(.number) | .[0].number // empty')
-  if [ -n "$reply" ]; then
-    log "#$reply: Eddie replied on a human task; reading it"
-    act gh issue edit "$reply" -R "$R" --remove-label human-reply
-    dispatch_capped human "$reply" issue
-    [ "$asked" = true ] && exit $AGAIN
-    exit 0
-  fi
-fi
-
-for n in $candidates; do
+# Start-list items 1-3 and 8: build or plan a ready issue.
+start_issue() {  # $1 = issue, $2 = urgent|ordinary
+  local n="$1" issue mode ms deps d blocked a
+  outcome=skipped
+  if has_run "$n"; then log "#$n has an agent run in flight"; return; fi
   issue=$(jq --argjson n "$n" '.[] | select(.number == $n)' <<<"$issues")
   mode=build
   if has_label kind:plan <<<"$issue"; then
     mode=plan
     ms=$(jq -r '.milestone.title // ""' <<<"$issue")
-    if [ "$(prev_milestone_open "$ms")" != 0 ]; then continue; fi  # plan just in time
+    if [ "$(prev_milestone_open "$ms")" != 0 ]; then return; fi  # plan just in time
   fi
   deps=$(jq -r '.body // ""' <<<"$issue" | grep -iE '^\s*depends on' | grep -oE '#[0-9]+' | tr -d '#' || true)
-  blocked=false
+  blocked=""
+  # The snapshot has every open issue and PR, so a dependency that isn't in it has closed.
   for d in $deps; do
-    [ "$(gh issue view "$d" -R "$R" --json state --jq .state)" = CLOSED ] || { blocked=true; break; }
+    [ "$(snap --argjson d "$d" '[.issues[], .prs[] | select(.number == $d)] | length')" = 0 ] || { blocked="$d"; break; }
   done
-  if [ "$blocked" = true ]; then continue; fi
+  if [ -n "$blocked" ]; then log "#$n waits on #$blocked"; return; fi
 
   a=$(count_labels attempt- <<<"$issue")
   if [ "$a" -ge "$MAX_ATTEMPTS" ]; then
     if has_label pipeline <<<"$issue"; then
       act gh issue edit "$n" -R "$R" --add-label needs-human
       act gh issue comment "$n" -R "$R" --body "@$OWNER The agent tried to fix this pipeline bug $MAX_ATTEMPTS times without producing a PR. The failure's logs are in the issue, and the run logs are linked in the comments above. Reply here with guidance and it will try again."
-      continue
+      return
     fi
     # The new pipeline bug goes first on the next pass.
-    file_capped "$mode" "$n" "$a"
-    exit $AGAIN
+    file_capped "$mode" "$n"
+    asked=true
+    return
   fi
+  if mode_paused "$mode" "$n" issue; then return; fi
+  if ! room "$2"; then log "#$n waits for a free run"; return; fi
   ensure_label "attempt-$((a + 1))"
   act gh issue edit "$n" -R "$R" --add-label in-progress --add-label "attempt-$((a + 1))"
   dispatch "$mode" "$n"
-  exit 0
-done
+  outcome=started
+}
 
-log "nothing to do"
+# Start-list items 4 and 6: an agent PR's next step, as classify_pr found it.
+start_pr() {  # $1 = PR, $2 = urgent|ordinary
+  local pr="$1" info sha ci n age arbiter blocked_reason=""
+  outcome=skipped
+  if has_run "$pr"; then log "PR #$pr has an agent run in flight"; return; fi
+  info=$(snap --argjson n "$pr" '.prs[] | select(.number == $n)')
+  sha=$(jq -r .headRefOid <<<"$info")
+  ci="${pr_ci[$pr]}"
+  case "${pr_step[$pr]}" in
+    rebase|eddie-new|correction|review|fix-ci|fix-review)
+      if ! room "$2"; then log "PR #$pr waits for a free run"; return; fi ;;
+  esac
+  case "${pr_step[$pr]}" in
+    rebase)
+      log "PR #$pr conflicts with staging; dispatching a rebase"
+      dispatch_rebase "$pr" ;;
+    eddie-new)
+      # Eddie commented on the PR: do what he asked now, whatever CI or the review say. This
+      # isn't a numbered fix round, so it doesn't count towards the cap. The label is removed
+      # in the same pass, or the next pass would dispatch the same fix again.
+      if mode_paused fix "$pr" pr; then return; fi
+      log "PR #$pr: Eddie commented; dispatching a fix for his feedback"
+      # Whatever the fix run does, this head needs a fresh review that reads his points.
+      # Without this, an approved head could merge if the fix run died without pushing.
+      act gh api "repos/$R/statuses/$sha" -f state=pending -f context=agent-review \
+        -f description="Eddie left feedback; re-review needed" --silent
+      dispatch fix "$pr"
+      act gh pr edit "$pr" -R "$R" --remove-label eddie-new ;;
+    correction)
+      # Released after Eddie's correction merged: bring the PR in line with it, also outside
+      # the cap. agent-report.sh removes the label when the fix is done, because the run reads
+      # it. Until then a run that dies is retried here, so it goes through the try-N cap.
+      log "PR #$pr: Eddie's correction merged; dispatching a fix to bring it in line"
+      dispatch_capped fix "$pr" pr ;;
+    ci-start)
+      log "PR #$pr: no CI run for ${sha:0:7}; starting one"
+      # CI's wake job brings us back when it finishes, as it does for a re-run below.
+      act gh workflow run ci.yml -R "$R" --ref "$(jq -r .headRefName <<<"$info")" ;;
+    ci-running)
+      age=$(jq -r '(now - (.startedAt | fromdateiso8601)) | floor' <<<"$ci")   # a rerun resets startedAt
+      if [ "$age" -gt 3600 ]; then
+        ask_pr "$pr" "CI on ${sha:0:7} has been running for over an hour, so it looks stuck. Cancel or re-run it."
+      else
+        log "PR #$pr: CI running"
+      fi ;;
+    ci-rerun)
+      act gh run rerun "$(jq -r .databaseId <<<"$ci")" -R "$R" ;;
+    review)
+      log "PR #$pr: CI green, dispatching independent review"
+      dispatch_capped review "$pr" pr ;;
+    fix-ci|fix-review)
+      blocked_reason="CI failed"
+      [ "${pr_step[$pr]}" = fix-ci ] || blocked_reason="the independent review requested changes"
+      n=$(count_labels fix- <<<"$info")
+      if [ "$n" -lt "$MAX_FIX" ]; then
+        if mode_paused fix "$pr" pr; then return; fi
+        ensure_label "fix-$((n + 1))" BFD4F2
+        act gh pr edit "$pr" -R "$R" --add-label "fix-$((n + 1))"
+        dispatch fix "$pr"
+      elif [ "$blocked_reason" = "CI failed" ]; then
+        ask_pr "$pr" "CI is still failing after $MAX_FIX fix rounds. A failing build can't be parked, so it needs your judgement."
+      else
+        # The review still objects after the cap: an arbiter rules instead of asking Eddie.
+        arbiter=$(head_status agent-arbiter)
+        if [ "$arbiter" = failure ]; then
+          if has_label final-fix <<<"$info"; then
+            ask_pr "$pr" "The arbiter asked for one final fix, but no new commit came of it. Needs your judgement."
+          else
+            if mode_paused fix "$pr" pr; then return; fi
+            ensure_label final-fix B60205
+            act gh pr edit "$pr" -R "$R" --add-label final-fix
+            dispatch fix "$pr"
+          fi
+        elif has_label arbitrated <<<"$info"; then
+          ask_pr "$pr" "The review still finds blocking problems after the arbiter ruled. The arbiter's ruling and the latest review are above."
+        else
+          if mode_paused arbitrate "$pr" pr; then return; fi
+          ensure_label arbitrated 5319E7
+          act gh pr edit "$pr" -R "$R" --add-label arbitrated
+          dispatch_capped arbitrate "$pr" pr
+        fi
+      fi ;;
+    mergeability) log "PR #$pr: mergeability unknown; GitHub is still computing it"; waiting=true ;;
+  esac
+  if [ -n "${started[$pr]:-}" ]; then outcome=started; fi
+}
+
+# Start-list item 5: Eddie replied on a human task, and an agent reads it against the task's
+# steps. It starts whatever `holding` says, since his reply may be what unblocks things.
+# human-reply stays until a run is really starting. A capped item joins the pipeline bug
+# with its reply unread, so the release after the fix brings it back to the start list.
+start_human() {  # $1 = issue
+  local tries
+  outcome=skipped
+  if has_run "$1"; then log "#$1 has an agent run in flight"; return; fi
+  tries=$(snap --argjson n "$1" '[.issues[] | select(.number == $n)][0]' | count_labels try-)
+  if [ "$tries" -ge "$MAX_ATTEMPTS" ]; then dispatch_capped human "$1" issue; return; fi
+  if mode_paused human "$1" issue; then return; fi
+  if ! room ordinary; then log "#$1 waits for a free run"; return; fi
+  log "#$1: Eddie replied on a human task; reading it"
+  act gh issue edit "$1" -R "$R" --remove-label human-reply
+  dispatch_capped human "$1" issue
+  if [ -n "${started[$1]:-}" ]; then outcome=started; fi
+}
+
+# Start-list item 7: verify merged work on staging, once a successful deploy has taken it:
+# the merge commit of the issue's newest merged PR is an ancestor of the last good deploy.
+# Whatever can't be told (no merge commit, no good deploy, history it can't read) waits. An
+# issue with no merged PR (a bug the build found nothing to change in) needs only the
+# newest deploy to be green, as before. An issue whose verifier said "not yet" waits for
+# the time it gave. Nothing wakes us then except the cron, so it's verified on the first
+# pass after that time.
+staging_read=""
+# Set by verify_deployed when it says no.
+why_not=""
+verify_deployed() {  # $1 = the merge commit; fails unless the last good deploy has it
+  local good
+  good=$(snap '.deploys.last_success_sha // empty')
+  if [ -z "$good" ]; then why_not="no staging deploy has succeeded on record"; return 1; fi
+  if [ -z "$staging_read" ]; then
+    staging_read=ok
+    git fetch --quiet origin "+refs/heads/staging:$STAGING" || staging_read=failed
+  fi
+  if [ "$staging_read" != ok ]; then why_not="couldn't read staging's history"; return 1; fi
+  # 1 means it isn't an ancestor, and anything else an error: either way, not yet.
+  local err rc=0
+  err=$(mktemp)
+  git merge-base --is-ancestor "$1" "$good" 2>"$err" || rc=$?
+  if [ "$rc" = 1 ]; then why_not="its merge isn't deployed yet (${1:0:7} isn't in ${good:0:7})"
+  elif [ "$rc" != 0 ]; then
+    why_not="couldn't tell whether ${1:0:7} is in ${good:0:7} (git: $(head -c 300 "$err" | tr '\n' ' '))"
+  fi
+  rm -f "$err"
+  [ "$rc" = 0 ]
+}
+verify_after() {  # $1 = issue: the latest "verify again after" epoch, or nothing
+  gh api "repos/$R/issues/$1/comments" --paginate --jq '.[].body' |
+    sed -n 's/.*<!-- verify-after: \([0-9]*\) -->.*/\1/p' | tail -1
+}
+start_verify() {  # $1 = issue, $2 = whether its verifier said "not yet"
+  local after merged merge
+  outcome=skipped
+  if has_run "$1"; then log "#$1 has an agent run in flight"; return; fi
+  merged=$(snap -c --arg b "claude/issue-$1" '[.merged_prs[] | select(.headRefName == $b)][0] // empty')
+  if [ -z "$merged" ]; then
+    if [ "$last_ok" != true ]; then log "#$1 has no merged PR, and the last deploy didn't go green; not verifying yet"; return; fi
+  else
+    merge=$(jq -r '.mergeCommit // empty' <<<"$merged")
+    if [ -z "$merge" ]; then
+      log "#$1: can't tell which commit merged PR #$(jq -r .number <<<"$merged"), so it isn't verified yet"; return
+    fi
+    if ! verify_deployed "$merge"; then log "#$1: $why_not; not verifying yet"; return; fi
+  fi
+  if [ "$2" = true ]; then
+    after=$(verify_after "$1")
+    if [ -n "$after" ] && [ "$(date +%s)" -lt "$after" ]; then
+      log "#$1 can't be verified until $(date -u -d "@$after" +%H:%MZ)"; return
+    fi
+  fi
+  if ! room ordinary; then log "#$1 waits for a free run"; return; fi
+  dispatch_capped verify "$1" issue
+  if [ -n "${started[$1]:-}" ]; then outcome=started; fi
+}
+
+# Start-list item 8, last: triage the Follow-ups tracker into at most 5 issues. It waits
+# while follow-up issues are still ready or being built, so issues don't pile up faster than
+# they're built, and while a plan is in flight, so a planner and triage don't both act on
+# the same notes. Like other ordinary work, it waits for a priority issue or a deploy fix.
+start_triage() {  # $1 = the tracker issue
+  local tracker m follow_ups parked
+  outcome=skipped
+  if has_run "$1" || [ "$(snap '[.runs[] | select(.mode == "triage")] | length')" != 0 ]; then
+    log "#$1: a triage run is in flight"; return
+  fi
+  tracker=$(snap --argjson n "$1" '.issues[] | select(.number == $n)')
+  if [ "$(jq '[.labels[].name] | (index("needs-human") or index("hold") or index("held") or index("blocked-by-pipeline"))' <<<"$tracker")" = true ]; then
+    log "#$1: the Follow-ups tracker is parked; not triaging"; return
+  fi
+  # The newest triage-later marker (apply-triage.py writes it after each triage) lists the
+  # items left for later. Triage again only for an unticked item that isn't one of them, or
+  # a day after that triage, when they're offered again. Otherwise a triage that left
+  # everything for later would be started again by its own hand-back, forever.
+  if [ "$(jq --argjson now "$(date +%s)" '
+      (.body // "" | split("\n") | map(sub("\r$"; ""))
+        | [.[] | select(test("^[ \t]*[-*+][ \t]+\\[[ xX]\\][ \t]+"))]
+        | to_entries | map(select(.value | test("^[ \t]*[-*+][ \t]+\\[ \\]")) | .key + 1)) as $open
+      | ([.body // "" | scan("<!-- triage-later: ([0-9,]*) at: ([0-9]+) -->")] | last) as $m
+      | if $m == null then true
+        else ($m[0] | split(",") | map(select(. != "") | tonumber)) as $later
+          | ($open - $later | length > 0) or ($now - ($m[1] | tonumber) >= 86400)
+        end' <<<"$tracker")" != true ]; then
+    log "#$1: every unticked item was left for later by the last triage; it's offered again a day after it"; return
+  fi
+  # Parked follow-ups (waiting on Eddie or a pipeline bug) don't hold triage up.
+  follow_ups=$(issues_with follow-up | jq -c '[.[] | select([.labels[].name] | (index("ready") or index("in-progress")))
+    | {number, parked: ([.labels[].name] | (index("needs-human") or index("hold") or index("blocked-by-pipeline")))}]')
+  parked=$(jq -r '[.[] | select(.parked) | "#\(.number)"] | join(", ")' <<<"$follow_ups")
+  if [ -n "$parked" ]; then log "#$1: parked follow-up issues ($parked) don't hold up triage"; fi
+  if [ "$(jq '[.[] | select(.parked | not)] | length' <<<"$follow_ups")" != 0 ]; then
+    log "#$1: follow-up issues are still waiting to be built; triage waits for them"; return
+  fi
+  for m in ${started[@]+"${started[@]}"}; do
+    if [ "$m" = plan ]; then log "#$1: a plan started this pass; triage waits for it"; return; fi
+  done
+  if [ "$(snap '[.runs[] | select(.mode == "plan")] | length')" != 0 ] ||
+     [ "$(issues_with kind:plan in-progress | jq length)" != 0 ] ||
+     [ "$(snap '[.prs[] | select([.labels[].name] | index("kind:plan"))] | length')" != 0 ]; then
+    log "#$1: a plan is in flight; triage waits for it"; return
+  fi
+  if [ -n "$holding" ] || [ "$deploy_fix_waiting" = true ]; then
+    log "#$1: triage waits for the priority issue or the deploy fix"; return
+  fi
+  if ! room ordinary; then log "#$1 waits for a free run"; return; fi
+  log "#$1: triaging the Follow-ups tracker"
+  dispatch_capped triage "$1" issue
+  if [ -n "${started[$1]:-}" ]; then outcome=started; fi
+}
+
+# The start list, in order, one "kind tier number [extra]" line per item.
+build_start_list() {
+  local pr info
+  sed -n 's/^urgent /issue urgent /p' <<<"$ready_issues"
+  for pr in $agent_prs; do
+    case "${pr_step[$pr]}" in held|parked|running|none) continue ;; esac
+    info=$(snap --argjson n "$pr" '.prs[] | select(.number == $n)')
+    if has_label eddie-new <<<"$info" || has_label correction <<<"$info"; then echo "pr urgent $pr"; fi
+  done
+  issues_with human-task human-reply |
+    jq -r '[.[] | select([.labels[].name] | (index("hold") or index("held") or index("blocked-by-pipeline")) | not)] | sort_by(.number) | .[] | "human ordinary \(.number)"'
+  for pr in $agent_prs; do
+    case "${pr_step[$pr]}" in held|parked|running|none) continue ;; esac
+    info=$(snap --argjson n "$pr" '.prs[] | select(.number == $n)')
+    if ! has_label eddie-new <<<"$info" && ! has_label correction <<<"$info"; then echo "pr ordinary $pr"; fi
+  done
+  # Not on a broken staging either: it isn't running the code the last good deploy had.
+  if [ "$deploy_busy" = false ] && [ "$(snap '.deploys.last_decisive_conclusion // empty')" = success ]; then
+    issues_with verifying | jq -r '[.[] | select([.labels[].name] | (index("needs-human") or index("hold") or index("blocked-by-pipeline")) | not)] | sort_by(.number)
+      | .[] | "verify ordinary \(.number) \([.labels[].name | select(startswith("wait-"))] | length > 0)"'
+  fi
+  sed -n 's/^ordinary /issue ordinary /p' <<<"$ready_issues"
+  # The tracker is the open issue titled exactly "Follow-ups" with the label tracker.
+  # Its checklist pattern is apply-triage.py's.
+  snap '[.issues[] | select(.title == "Follow-ups" and ([.labels[].name] | index("tracker")))
+         | select(.body // "" | split("\n") | any(test("^[ \\t]*[-*+][ \\t]+\\[ \\][ \\t]+")))]
+         | sort_by(.number) | .[:1][] | "triage ordinary \(.number)"'
+}
+# Written from a top-level call, not $( ), so set -e holds and a failing read stops the pass.
+start_list=$(mktemp)
+build_start_list > "$start_list"
+# fd 3, so a gh call in a start function can't read the list from stdin.
+n_started=0
+while read -r kind tier n extra <&3; do
+  [ -n "$kind" ] || continue
+  case "$kind" in
+    issue) start_issue "$n" "$tier" ;;
+    pr) start_pr "$n" "$tier" ;;
+    human) start_human "$n" ;;
+    verify) start_verify "$n" "$extra" ;;
+    triage) start_triage "$n" ;;
+  esac
+  if [ "$outcome" = started ]; then n_started=$((n_started + 1)); fi
+done 3< "$start_list"
+
+# The titles of runs this pass started that no run created since the pass began carries.
+# Older runs share their titles (last round's review of the same PR), and a run that
+# already failed is still listed, so status isn't looked at. 10 s allow for clock skew.
+unlisted() {  # $1 = the agent.yml listing, as JSON with displayTitle and createdAt
+  local want="" n
+  for n in "${!started[@]}"; do want+="Agent ${started[$n]} #$n"$'\n'; done
+  jq -r --arg want "$want" --argjson since "$((pass_start - 10))" '
+    [.[] | select((.createdAt // "1970-01-01T00:00:00Z" | fromdateiso8601) >= $since) | .displayTitle] as $have
+    | $want | split("\n")[] | select(. != "") | select(. as $t | $have | any(.[]; . == $t) | not)' <<<"$1"
+}
+# gh workflow run returns before the run is listed. Wait, briefly, until every run this pass
+# started is, or the next pass could see an item with no run and start it again. One list
+# call per poll. AWAIT_POLLS also turns it on in a dry run, for the tests.
+await_timed_out=false
+await_started() {
+  local listing missing
+  if [ "$DRY_RUN" = true ] && [ -z "${AWAIT_POLLS:-}" ]; then return 0; fi
+  for _ in $(seq "${AWAIT_POLLS:-20}"); do
+    listing=$(gh run list -R "$R" --workflow agent.yml --limit 50 --json displayTitle,createdAt) || listing="[]"
+    missing=$(unlisted "$listing")
+    [ -n "$missing" ] || return 0
+    sleep "${AWAIT_SLEEP:-3}"
+  done
+  log "warning: these runs didn't show up within a minute: $(tr '\n' ',' <<<"$missing" | sed 's/,$//')"
+  await_timed_out=true
+}
+if [ "$n_started" -gt 0 ]; then
+  log "started $n_started run(s); $((n_runs + n_started)) in flight"
+  await_started
+fi
+# A run that never showed up has no guard but its fresh labels, so no quick next pass: its
+# own wake-up, when it does run, or the cron looks again.
+if [ "$await_timed_out" = true ]; then exit 0; fi
+# A pipeline bug filed or a question to Eddie changed the state, and only a new pass starts
+# the bug's fix. Mergeability and a run that may be starting are short waits that nothing
+# else wakes us for. CI and runs that started wake us when they finish.
+if [ "$asked" = true ]; then exit $AGAIN; fi
+if [ "$waiting" = true ]; then
+  if [ "$fresh_until" -gt 0 ] && [ -n "${FRESH_WAIT_FILE:-}" ]; then
+    left=$((fresh_until - $(date +%s))); [ "$left" -ge 1 ] || left=1
+    echo "$left" > "$FRESH_WAIT_FILE"
+  fi
+  exit $POLL
+fi
+if [ "$n_started" -gt 0 ]; then exit 0; fi
+if [ "$n_runs" -gt 0 ]; then log "nothing to do; $n_runs run(s) in flight"; else log "nothing to do"; fi

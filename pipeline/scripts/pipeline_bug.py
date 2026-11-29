@@ -6,6 +6,10 @@ comment, but at most once an hour, so a loop that keeps failing doesn't flood th
 If that bug is labelled verifying, its fix has landed and didn't hold, so it goes back to
 ready for another build.
 
+With --related, that issue or PR waits on the bug. A capped agent run's signature names
+the mode but not the item, so items failing the same way share one bug: each one after
+the first is listed on it in a comment.
+
 signature(), decide() and body() are pure. main() reads the open bugs with gh, then
 creates the bug or comments on it. It prints the bug number and nothing else, so shell
 callers can capture it. Messages about what it did go to stderr.
@@ -189,6 +193,16 @@ def mark_waiting(repo: str, related: str, number: str) -> None:
     gh("issue", "edit", related, "-R", repo, "--add-label", "blocked-by-pipeline")
 
 
+def join_bug(repo: str, number: str, related: str) -> None:
+    """List another item that waits on an existing bug, once, so the fix sees them all."""
+    note = f"#{related} also waits on this."
+    seen = json.loads(gh("issue", "view", number, "-R", repo, "--json", "comments")).get(
+        "comments", []
+    )
+    if not any(note in (c.get("body") or "") for c in seen):
+        gh("issue", "comment", number, "-R", repo, "--body", note)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--open-steps", action="store_true")
@@ -242,6 +256,8 @@ def main() -> None:
     if args.related:
         print(f"pipeline_bug: #{args.related} waits on #{number}", file=sys.stderr)
         if not dry:
+            if verb != "create":
+                join_bug(repo, number, args.related)
             mark_waiting(repo, args.related, number)
     print(number)
 

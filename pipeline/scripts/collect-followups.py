@@ -1,23 +1,54 @@
-"""Append a merged PR's follow-ups to its milestone's tracker issue.
+"""Append a merged PR's follow-ups to the one rolling tracker issue.
 
 Follow-ups come from the "Follow-ups" section of the PR description and the
-"Follow-ups (non-blocking)" section of the latest independent review. They go on
-one tracker issue per milestone as a checklist, and the next milestone's planner
-triages them. This never opens an issue per item.
+"Follow-ups (non-blocking)" section of the latest independent review. They go on one
+open issue titled "Follow-ups" with the label `tracker`, whatever the milestone, as a
+checklist. A triage run turns them into issues. This never opens an issue per item.
+
+The tracker is append-only: triage addresses items by their position among the
+checklist lines, so lines are never removed or reordered here.
 
 Usage: python3 collect-followups.py PR_NUMBER   (env: GITHUB_REPOSITORY, GH_TOKEN)
 """
 
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
+import time
+from pathlib import Path
+from typing import Any
 
 R = os.environ["GITHUB_REPOSITORY"]
+# Retries when a write was lost to another writer (a triage run ticking items).
+RETRIES = 2
+RETRY_SLEEP = float(os.environ.get("RETRY_SLEEP", "2"))
 HEADING = re.compile(r"^\s*(#{1,6}\s*|\*\*|\d+\.\s*\*\*)?\s*follow-?ups\b", re.IGNORECASE)
 ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ x]\]\s+)?(.+\S)\s*$")
 NONE = re.compile(r"^(none|n/a|nothing)\b", re.IGNORECASE)
+CHECKLIST = re.compile(r"^\s*[-*+]\s+\[[ xX]\]\s+(.*?)\s*$")
+SOURCE = re.compile(r"\s*\(from #\d+\)\s*$")
+TITLE = "Follow-ups"
+INTRO = (
+    "Non-blocking follow-ups from merged PRs. When no follow-up issue is being built, "
+    "a triage run turns them into issues."
+)
+
+
+def _sanitize() -> Any:
+    # python3 -I leaves this script's directory off sys.path, so load it by path.
+    spec = importlib.util.spec_from_file_location(
+        "sanitize", Path(__file__).with_name("sanitize.py")
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+clean = _sanitize().clean
 
 
 def gh(*args: str) -> str:
@@ -40,41 +71,32 @@ def section_items(text: str) -> list[str]:
     return items
 
 
-def main(pr: str) -> None:
-    info = json.loads(gh("pr", "view", pr, "-R", R, "--json", "body,headRefName,comments"))
-    reviews = [c["body"] for c in info["comments"] if c["body"].startswith("<!-- agent-review -->")]
-    found = section_items(info["body"] or "")
-    if reviews:
-        found += section_items(reviews[-1])
-    seen: set[str] = set()
-    items: list[str] = []
-    for i in found:
-        if i.lower() not in seen:
-            seen.add(i.lower())
-            items.append(i)
-    if not items:
-        return
+def _key(text: str) -> str:
+    """An item as compared for repeats: no source suffix, lowercased, spaces collapsed."""
+    return " ".join(SOURCE.sub("", text).lower().split())
 
-    m = re.match(r"^claude/issue-(\d+)$", info["headRefName"])
-    milestone = ""
-    if m:
-        issue = json.loads(gh("issue", "view", m.group(1), "-R", R, "--json", "milestone"))
-        milestone = (issue.get("milestone") or {}).get("title", "")
-    if not milestone:
-        return
-    title = f"Follow-ups: {milestone}"
-    gh(
-        "label",
-        "create",
-        "tracker",
-        "-R",
-        R,
-        "--color",
-        "BFDADC",
-        "--description",
-        "Follow-up tracker; triaged by the next milestone's planner",
-        "--force",
-    )
+
+def append_items(body: str, items: list[str], pr: int) -> str:
+    """The tracker body with each new item appended as an unticked line.
+
+    An item is new unless the tracker already has it, ticked or not. Existing lines are
+    left exactly as they are, so item numbers stay stable. Agents wrote the items, so each
+    is cleaned: no mentions, and no HTML comments that could carry a marker.
+    """
+    seen = {_key(m.group(1)) for ln in body.splitlines() if (m := CHECKLIST.match(ln))}
+    lines: list[str] = []
+    for item in map(clean, items):
+        key = _key(item)
+        if key and key not in seen:
+            seen.add(key)
+            lines.append(f"- [ ] {SOURCE.sub('', item).strip()} (from #{pr})")
+    if not lines:
+        return body
+    return body.rstrip() + "\n" + "\n".join(lines) + "\n"
+
+
+def _tracker() -> dict[str, Any] | None:
+    """The open issue titled exactly "Follow-ups" with the label tracker, if there is one."""
     open_trackers = json.loads(
         gh(
             "issue",
@@ -89,32 +111,50 @@ def main(pr: str) -> None:
             "number,title,body",
         )
     )
-    tracker = next((t for t in open_trackers if t["title"] == title), None)
-    lines = "\n".join(f"- [ ] {i} (from #{pr})" for i in items)
-    if tracker:
-        body = tracker["body"].rstrip() + "\n" + lines
+    found = [t for t in open_trackers if t["title"] == TITLE]
+    return min(found, key=lambda t: int(t["number"])) if found else None
+
+
+def main(pr: str) -> None:
+    info = json.loads(gh("pr", "view", pr, "-R", R, "--json", "body,comments"))
+    reviews = [c["body"] for c in info["comments"] if c["body"].startswith("<!-- agent-review -->")]
+    items = section_items(info["body"] or "")
+    if reviews:
+        items += section_items(reviews[-1])
+    if not items:
+        return
+
+    gh(
+        "label",
+        "create",
+        "tracker",
+        "-R",
+        R,
+        "--color",
+        "BFDADC",
+        "--description",
+        "The rolling follow-up list; a triage run turns it into issues",
+        "--force",
+    )
+    # Read just before writing, then read again to check the write held: a triage run in
+    # another job may tick items at the same moment, and the later write wins. Appending is
+    # idempotent, so a lost append is simply made again.
+    for attempt in range(RETRIES + 2):
+        tracker = _tracker()
+        if tracker is None:
+            body = append_items(INTRO + "\n", items, int(pr))
+            gh("issue", "create", "-R", R, "--title", TITLE, "--label", "tracker", "--body", body)
+            break
+        old = tracker["body"] or ""
+        body = append_items(old, items, int(pr))
+        if body == old:
+            break
+        if attempt > RETRIES:
+            sys.exit(f"the tracker #{tracker['number']} lost the follow-ups from #{pr} again")
+        if attempt:
+            time.sleep(RETRY_SLEEP)
         gh("issue", "edit", str(tracker["number"]), "-R", R, "--body", body)
-    else:
-        intro = (
-            "Non-blocking follow-ups noted on merged PRs in this milestone. The next "
-            "milestone's planner triages them: each one is promoted into a chunk, folded "
-            "into existing work, or dropped with a reason. Nothing here blocks the milestone."
-        )
-        gh(
-            "issue",
-            "create",
-            "-R",
-            R,
-            "--title",
-            title,
-            "--label",
-            "tracker",
-            "--milestone",
-            milestone,
-            "--body",
-            f"{intro}\n\n{lines}",
-        )
-    print(f"collected {len(items)} follow-ups from #{pr}")
+    print(f"collected follow-ups from #{pr}")
 
 
 if __name__ == "__main__":
