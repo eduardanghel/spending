@@ -312,6 +312,38 @@ def test_card_file_with_every_row_rejected_is_refused_on_staging(
         assert not RawRecord.objects.filter(content_hash=digest).exists()
 
 
+def test_card_file_with_an_all_rejected_account_counts_it_on_staging(
+    db_connection: BaseDatabaseWrapper,
+) -> None:
+    from connections.models import Connection
+    from ledger.services.imports import import_statement
+
+    if os.environ.get("ENVIRONMENT") == "prod":
+        pytest.skip("the import check writes rows, so it never runs on prod")
+    # The UBS card fixture plus a second account whose one row has neither a debit nor a
+    # credit. That account keeps no rows, so it isn't imported, but its rejection counts.
+    lines = (STATEMENTS_DIR / "ubs_card.csv").read_bytes().decode("latin-1").split("\n")
+    first = next(n for n, line in enumerate(lines) if line[:1].isdigit())
+    cells = lines[first].split(";")
+    other = ";".join(["9999 8888 7777", *cells[1:10], "", "", cells[12]])
+    data = "\n".join([*lines[:first], other, *lines[first:]]).encode("latin-1")
+    keys = statement_account_ids("ubs_card.csv", data)
+    assert len(keys) == 1, keys
+
+    with throwaway_import(keys) as throwaway:
+        result = import_statement(
+            filename="ubs_card.csv", data=data, new_institution=throwaway.institution, now=NOW
+        )
+        assert not result.already_imported, result
+        assert result.counts.get("rejected_bad_row") == 1, result.counts
+        connection = Connection.objects.get(id=result.connection_id)
+        assert connection.status == Connection.Status.ERROR, connection.status
+        assert connection.last_error == "normalise:bad_row", connection.last_error
+        assert connection.last_synced_at is None
+
+    assert throwaway.leftovers() == {}
+
+
 def test_pdf_imports_on_staging(db_connection: BaseDatabaseWrapper) -> None:
     from connections.models import Account
     from ledger.pipeline import StageContext
