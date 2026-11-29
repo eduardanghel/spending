@@ -373,11 +373,11 @@ the Apple sign-in settings, then clear the first inbox.
   `link_refunds(candidates: Sequence[RefundCandidate], purchases: Sequence[Purchase]) -> dict[int, int]`
   (refund id → purchase id). `WINDOW_DAYS = 120`.
 
-- [ ] **Step 1: Write failing tests**: `test_links_same_merchant_same_account`, `test_partial_refunds_fill_in_order` (purchase 100.00, refunds 30.00 then 70.00 both link, and a third of 1.00 doesn't), `test_refund_larger_than_any_purchase_unlinked`, `test_newest_fitting_purchase_wins`, `test_tie_goes_to_higher_id`, `test_120_days_inclusive_121_not`, `test_refund_before_purchase_not_linked`, `test_other_account_or_currency_not_linked`, `test_merchant_match_is_folded_exact_only` (`"Shop  A"` = `"shop a"`, `"Shop A Ltd"` ≠).
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/domain/test_refunds.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Process candidates by (`booked_on`, id), tracking each purchase's remaining room.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Match refunds to the purchase they reverse".
+- [x] **Step 1: Write failing tests**: `test_links_same_merchant_same_account`, `test_partial_refunds_fill_in_order` (purchase 100.00, refunds 30.00 then 70.00 both link, and a third of 1.00 doesn't), `test_refund_larger_than_any_purchase_unlinked`, `test_newest_fitting_purchase_wins`, `test_tie_goes_to_higher_id`, `test_120_days_inclusive_121_not`, `test_refund_before_purchase_not_linked`, `test_other_account_or_currency_not_linked`, `test_merchant_match_is_folded_exact_only` (`"Shop  A"` = `"shop a"`, `"Shop A Ltd"` ≠).
+- [x] **Step 2: Run** `uv run pytest tests/ledger/domain/test_refunds.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Process candidates by (`booked_on`, id), tracking each purchase's remaining room.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Match refunds to the purchase they reverse".
 
 ### Task 4.2: Refunds stage
 
@@ -390,17 +390,17 @@ the Apple sign-in settings, then clear the first inbox.
 **Interfaces:**
 - Produces: `link_window(ctx) -> StageResult` (name `"refunds"`, counts `linked`, `kept`, `removed`). Candidates per S§4.5, with purchases loaded from `since − 120 days`.
 
-- [ ] **Step 1: Write failing tests**: `test_card_credit_becomes_refund_with_purchase_category` (the credit was `debt_repayment` + `transfer_unmatched`; afterwards the kind is `refund`, `category_source="refund"`, the reason is cleared and `needs_review=False`), `test_rerun_keeps_one_link`, `test_flow_stage_keeps_refund_kind_for_linked_row`, `test_stale_auto_link_removed_and_category_cleared`, `test_manual_link_never_touched`, `test_category_netting` (purchase −50.00 Groceries, refund +20.00 gives Groceries spend 30.00 via `spend_by_category` if chunk 7 has merged, else via `totals()` on the two rows), and extend `test_manual_category_survives_rules_and_refunds` with `RefundsStage`.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/test_refunds_stage.py tests/ledger/test_flow_stage.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** One `transaction.atomic()`. Write the refund's category only if its source isn't `manual`.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Net refunds against their purchase in the sync".
+- [x] **Step 1: Write failing tests**: `test_card_credit_becomes_refund_with_purchase_category` (the credit was `debt_repayment` + `transfer_unmatched`; afterwards the kind is `refund`, `category_source="refund"`, the reason is cleared and `needs_review=False`), `test_rerun_keeps_one_link`, `test_flow_stage_keeps_refund_kind_for_linked_row`, `test_stale_auto_link_removed_and_category_cleared`, `test_manual_link_never_touched`, `test_category_netting` (purchase −50.00 Groceries, refund +20.00 gives Groceries spend 30.00 via `spend_by_category` if chunk 7 has merged, else via `totals()` on the two rows), and extend `test_manual_category_survives_rules_and_refunds` with `RefundsStage`.
+- [x] **Step 2: Run** `uv run pytest tests/ledger/test_refunds_stage.py tests/ledger/test_flow_stage.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** One `transaction.atomic()`. Write the refund's category only if its source isn't `manual`.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Net refunds against their purchase in the sync".
 
 ### Task 4.3: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_insights_refunds.py::test_refund_links_on_staging`. Use a synthetic `card` account and a purchase of −40.00 with merchant `f"Acceptance Shop {uuid}"`, categorised by a manual rule, plus a +15.00 credit 10 days later with the same merchant and no hint. Run `FxStage, TransfersStage, FlowKindStage, CategoriseStage, RefundsStage` scoped, twice. Assert one `RefundLink(method="auto")`, the credit's kind is `refund` with the purchase's category, and the counts are `linked == 1` on the first run and `kept == 1` on the second.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check refund netting on staging".
+- [x] **Step 1: Write** `tests/acceptance/test_insights_refunds.py::test_refund_links_on_staging`. Use a synthetic `card` account and a purchase of −40.00 with merchant `f"Acceptance Shop {uuid}"`, categorised by a manual rule, plus a +15.00 credit 10 days later with the same merchant and no hint. Run `FxStage, TransfersStage, FlowKindStage, CategoriseStage, RefundsStage` scoped, twice. Assert one `RefundLink(method="auto")`, the credit's kind is `refund` with the purchase's category, and the counts are `linked == 1` on the first run and `kept == 1` on the second.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check refund netting on staging".
 
 ## Chunk 5: Subscriptions
 

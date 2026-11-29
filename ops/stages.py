@@ -17,6 +17,7 @@ from ledger.stages import (
     FxStage,
     IngestStage,
     NormaliseStage,
+    RefundsStage,
     TransfersStage,
     TripsStage,
 )
@@ -30,6 +31,7 @@ SYNC_STAGES: list[Stage] = [
     TransfersStage(),
     FlowKindStage(),
     CategoriseStage(),
+    RefundsStage(),
     SubscriptionsStage(),
     TripsStage(),
     AlertsStage(),

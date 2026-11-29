@@ -209,7 +209,7 @@ class TransferPairAdmin(admin.ModelAdmin[TransferPair]):
 
 @admin.register(RefundLink)
 class RefundLinkAdmin(admin.ModelAdmin[RefundLink]):
-    list_display = ("id", "refund_txn", "original_txn", "created_at")
+    list_display = ("id", "refund_txn", "original_txn", "method", "created_at")
     raw_id_fields = ("refund_txn", "original_txn")
 
 

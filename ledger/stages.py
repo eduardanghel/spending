@@ -22,6 +22,7 @@ from ledger.services.failures import record_connection_failure, record_connectio
 from ledger.services.flow import classify_window
 from ledger.services.fx import convert_to_reporting, ensure_rates
 from ledger.services.normalise import normalise
+from ledger.services.refunds import link_window
 from ledger.services.transfers import match_window
 from ledger.services.trips import tag_trips
 
@@ -220,6 +221,15 @@ class CategoriseStage:
             close = getattr(categoriser, "close", None)
             if callable(close):
                 close()
+
+
+class RefundsStage:
+    """Link credits to the purchase they reverse and net their category (spec S4.5)."""
+
+    name = "refunds"
+
+    def run(self, ctx: StageContext) -> StageResult:
+        return link_window(ctx)
 
 
 class TripsStage:
