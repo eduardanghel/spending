@@ -20,7 +20,7 @@ import json, os, re, subprocess, sys
 
 args = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as f:
-    f.write(" ".join(args) + "\n")
+    f.write(" ".join(a.replace("\n", " ") for a in args) + "\n")  # one line per call
 with open(os.environ["FAKE_STATE"]) as f:
     state = json.load(f)
 
@@ -79,6 +79,51 @@ elif verb == "pr list":
     data = [it for it in state["prs"] if matches(it, "OPEN")]
 elif verb in ("issue view", "pr view"):
     data = find(pos[0], pos[2])
+elif pos[:2] == ["api", "rate_limit"]:
+    left = state.get("rate_remaining", 5000)
+    data = {"resources": {b: {"remaining": left, "reset": 1800000000} for b in ("core", "graphql")}}
+elif pos[:2] == ["api", "graphql"]:
+    # snapshot.py's two queries, answered from the same state as the REST calls.
+    fields = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a in ("-f", "-F"))
+    page = {"hasNextPage": False, "endCursor": None}
+
+    def conn(items):
+        return {"nodes": [{"name": lb["name"]} for lb in items]}
+
+    def is_open(it):
+        return it.get("state", "OPEN") == "OPEN"
+
+    def pr_node(p):
+        seen, contexts = set(), []
+        for s in state.get("statuses", {}).get(p["headRefOid"], []):  # newest first
+            if s["context"] not in seen:
+                seen.add(s["context"])
+                contexts.append({"context": s["context"], "state": s["state"].upper()})
+        commit = {"oid": p["headRefOid"], "status": {"contexts": contexts} if contexts else None}
+        if state.get("tip_mismatch"):  # the branch's tip is an older, approved commit
+            approved = [{"context": "agent-review", "state": "SUCCESS"}]
+            commit = {"oid": "older", "status": {"contexts": approved}}
+        keys = ("number", "title", "body", "headRefName", "headRefOid", "mergeable")
+        comments = state.get("comments", {}).get(str(p["number"]), [])
+        return {**{k: p.get(k) for k in keys}, "mergeStateStatus": "CLEAN",
+                "labels": conn(p["labels"]), "comments": {"totalCount": len(comments)},
+                "headRef": {"target": commit}}
+
+    def issue_node(it):
+        keys = ("number", "state", "title", "body", "milestone")
+        return {**{k: it.get(k) for k in keys}, "labels": conn(it["labels"])}
+
+    prs = state["prs"]
+    if "pullRequests" in fields["query"]:
+        merged = [{"number": p["number"], "headRefName": p["headRefName"]}
+                  for p in prs if p.get("state") == "MERGED"]
+        repo = {"open": {"pageInfo": page, "nodes": [pr_node(p) for p in prs if is_open(p)]},
+                "merged": {"nodes": merged}}
+    else:
+        nodes = [issue_node(it) for it in state["issues"] if is_open(it)]
+        repo = {"issues": {"pageInfo": page, "nodes": nodes},
+                "milestones": {"nodes": state.get("milestones", [])}}
+    data = {"data": {"repository": repo}}
 elif pos[0] == "api":
     path = pos[1]
     if m := re.fullmatch(r"repos/[^/]+/[^/]+/issues/(\d+)/comments", path):
@@ -168,6 +213,7 @@ def _run(
     scripts = tmp_path / "scripts"
     scripts.mkdir(parents=True)
     shutil.copy(SCRIPTS / "orchestrate.sh", scripts / "orchestrate.sh")
+    shutil.copy(SCRIPTS / "snapshot.py", scripts / "snapshot.py")
     (scripts / "pipeline_bug.py").write_text(FAKE_PIPELINE_BUG)
     (scripts / "hold.py").write_text(FAKE_HOLD)
     bin_dir = tmp_path / "bin"
@@ -207,6 +253,25 @@ def test_nothing_to_do(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "nothing to do" in result.stdout
     assert _acts(result) == []
+
+
+def test_quiet_pass_reads_state_in_a_few_calls(tmp_path: Path) -> None:
+    # The workflow token's budget is shared by every run, so a pass with nothing to do
+    # reads the state in its batch calls and nothing else.
+    result, calls = _run(tmp_path, _state([_issue(1, "kind:chunk")]))
+    assert result.returncode == 0, result.stderr
+    assert "nothing to do" in result.stdout
+    assert len(calls) <= 6, calls
+
+
+def test_pass_stops_when_rate_low(tmp_path: Path) -> None:
+    state = _state(_ready())
+    state["rate_remaining"] = 150
+    result, calls = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert "API budget low (150 left), resuming after" in result.stdout
+    assert _acts(result) == []
+    assert calls == ["api rate_limit"]
 
 
 # --- release_blocked -------------------------------------------------------------------
@@ -407,3 +472,84 @@ def test_capped_run_tails_each_failed_job(tmp_path: Path) -> None:
     assert "publish report line 199" in text
     assert "publish report line 149" not in text  # each job is capped on its own
     assert "brief should not be read" not in text
+
+
+# --- an agent PR's step, read from the snapshot ------------------------------------------
+
+
+def _green(sha: str) -> dict[str, Any]:
+    return {
+        "headSha": sha,
+        "status": "completed",
+        "conclusion": "success",
+        "event": "push",
+        "databaseId": 70,
+        "startedAt": "2026-11-29T10:00:00Z",
+    }
+
+
+def test_green_pr_gets_a_review(tmp_path: Path) -> None:
+    state = _state([_issue(1, "ready", "kind:chunk")], prs=[_pr(20, 1, "agent-pr", "try-1")])
+    state["runs"]["ci.yml"] = [_green("sha20")]
+    result, calls = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    acts = _acts(result)
+    assert "gh pr edit 20 -R o/r --add-label try-2" in acts
+    assert "gh workflow run agent.yml -R o/r --ref staging -f mode=review -f number=20" in acts
+    # CI, the review status and the try count all came from the snapshot.
+    assert not any(c.startswith(("pr view", "api repos/o/r/commits")) for c in calls), calls
+    assert not any("--commit" in c for c in calls), calls
+
+
+def test_rejected_pr_gets_a_fix_round(tmp_path: Path) -> None:
+    state = _state([_issue(1, "ready", "kind:chunk")], prs=[_pr(20, 1, "agent-pr")])
+    state["runs"]["ci.yml"] = [_green("sha20")]
+    state["statuses"] = {
+        "sha20": [
+            {"context": "agent-review", "state": "failure"},
+            {"context": "agent-review", "state": "success"},
+        ]
+    }
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    acts = _acts(result)
+    assert "gh pr edit 20 -R o/r --add-label fix-1" in acts
+    assert "gh workflow run agent.yml -R o/r --ref staging -f mode=fix -f number=20" in acts
+
+
+def test_pr_whose_ci_run_is_not_listed_is_looked_up(tmp_path: Path) -> None:
+    # The snapshot lists only the latest CI runs; an older head's run is fetched on its own.
+    state = _state([], prs=[_pr(20, 1, "agent-pr")])
+    result, calls = _run(tmp_path, state)
+    assert result.returncode == 11, result.stderr
+    assert any(c.startswith("run list") and "--commit sha20" in c for c in calls), calls
+    assert "gh workflow run ci.yml -R o/r --ref claude/issue-1" in _acts(result)
+
+
+def test_open_dependency_holds_a_build(tmp_path: Path) -> None:
+    blocked = _issue(2, "ready", "kind:chunk")
+    blocked["body"] = "Depends on #1"
+    state = _state([_issue(1), blocked])
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _builds(result) == []
+
+    state = _state([blocked])  # #1 closed, so it's no longer in the open issues
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 0, result.stderr
+    assert _built(result) == "2"
+
+
+def test_pr_without_head_statuses_reads_them_for_the_head(tmp_path: Path) -> None:
+    # The snapshot couldn't tie the branch's tip to the head, so the approval it might have
+    # carried is ignored and the head's own statuses decide: here, none, so a review.
+    state = _state([], prs=[_pr(20, 1, "agent-pr")])
+    state["runs"]["ci.yml"] = [_green("sha20")]
+    state["statuses"] = {"sha20": []}
+    state["tip_mismatch"] = True
+    result, calls = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert "api repos/o/r/commits/sha20/statuses --jq" in " ".join(calls)
+    assert "gh workflow run agent.yml -R o/r --ref staging -f mode=review -f number=20" in _acts(
+        result
+    )

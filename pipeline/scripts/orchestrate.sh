@@ -107,8 +107,34 @@ if [ -n "${FINISHED_RUN:-}" ]; then
   done
 fi
 
+# --- The pass's state, read once ------------------------------------------------------
+# The workflow token shares about 1,000 requests an hour across every run in the repo, so
+# the state comes from a few batch calls (snapshot.py), not a call per PR or issue. Reads
+# that need data the snapshot doesn't carry (comments, timelines, files, closed items)
+# still go to gh. Below MIN_BUDGET requests left, the pass starts and merges nothing: the
+# 3-hourly cron and the next run's wake-up pick things up after the reset.
+MIN_BUDGET=200
+SNAP_FILE=$(mktemp)
+take_snapshot() {
+  python3 -I "$HERE/snapshot.py" --stop-below "$MIN_BUDGET" > "$SNAP_FILE" ||
+    { log "couldn't read the pipeline state"; exit 1; }
+}
+snap() { jq -r "$@" < "$SNAP_FILE"; }
+# The open issues carrying every label given, as a JSON array.
+issues_with() { snap --args '[.issues[] | select([.labels[].name] as $have | all($ARGS.positional[]; . as $l | $have | index($l)))]' "$@"; }
+guard_budget() {
+  local left reset at
+  left=$(snap .rate_remaining); reset=$(snap .rate_reset)
+  if [ "$left" -lt "$MIN_BUDGET" ]; then
+    at=$(date -u -d "@$reset" +%H:%MZ 2>/dev/null) || at="epoch $reset"
+    log "API budget low ($left left), resuming after $at"; exit 0
+  fi
+}
+take_snapshot
+guard_budget
+
 # --- 0. Usage-limit cooldown (set by agent-report.sh) ---------------------------------
-cool=$(gh issue list -R "$R" --label cooldown --state open --json number,body --jq '.[0] // empty')
+cool=$(issues_with cooldown | jq '.[0] // empty')
 if [ -n "$cool" ]; then
   until_ts=$(jq -r .body <<<"$cool" | sed -n 's/.*<!-- until: \([0-9]*\) -->.*/\1/p' | head -1)
   if [ -n "$until_ts" ] && [ "$(date +%s)" -lt "$until_ts" ]; then
@@ -158,8 +184,10 @@ is_pipeline_work() {  # $1 = number, $2 = pr|issue
 
 # Review, verify and fix runs get the same retry cap as builds.
 dispatch_capped() {  # $1 = mode, $2 = number, $3 = pr|issue
-  local tries
-  tries=$(gh "$3" view "$2" -R "$R" --json labels --jq '[.labels[].name | select(startswith("try-"))] | length')
+  local tries item
+  item=$(snap --arg k "$3" --argjson n "$2" '[(if $k == "pr" then .prs else .issues end)[] | select(.number == $n)][0] // empty')
+  [ -n "$item" ] || item=$(gh "$3" view "$2" -R "$R" --json labels)
+  tries=$(count_labels try- <<<"$item")
   if [ "$tries" -ge "$MAX_ATTEMPTS" ]; then
     if is_pipeline_work "$2" "$3"; then
       act gh "$3" edit "$2" -R "$R" --add-label needs-human
@@ -180,14 +208,8 @@ ask_pr() {  # $1 = PR, $2 = why Eddie is needed
   act gh pr comment "$1" -R "$R" --body "@$OWNER $2 Reply here with how to proceed, and your reply re-queues it."
 }
 
-active_runs() {
-  gh run list -R "$R" --workflow "$1" --limit 30 --json status,event \
-    --jq '[.[] | select(.status != "completed" and .event == "workflow_dispatch")] | length'
-}
-deploy_running() {
-  gh run list -R "$R" --workflow deploy-staging.yml --limit 10 --json status \
-    --jq '[.[] | select(.status != "completed")] | length'
-}
+active_runs() { snap '[.runs[] | select(.event == "workflow_dispatch")] | length'; }
+deploy_running() { snap 'if .deploys.running or .deploys.pending then 1 else 0 end'; }
 
 # $1 = plan issue number, $2 = merged PR number, $3 = keep-open for Eddie's correction: it
 # applies docs/plans/corrections/*.issues.json, leaves the issue open for verification, and
@@ -223,7 +245,7 @@ apply_plan() {
 }
 
 # --- 1. Anything in flight? ---------------------------------------------------
-if [ "$(active_runs agent.yml)" -gt 0 ]; then log "agent run in progress; waiting"; exit 0; fi
+if [ "$(active_runs)" -gt 0 ]; then log "agent run in progress; waiting"; exit 0; fi
 if [ "$(deploy_running)" -gt 0 ]; then log "staging deploy in progress; waiting"; exit 0; fi
 
 # --- 2. Agent PRs ---------------------------------------------------------------
@@ -240,17 +262,21 @@ release_blocked() {
       bug=$(gh api "repos/$R/issues/$n/comments" --paginate --jq '.[].body' |
         sed -n 's/.*Waiting on pipeline bug #\([0-9][0-9]*\)\..*/\1/p' | tail -1)
       if [ -z "$bug" ]; then log "#$n is blocked-by-pipeline, but no comment names the bug; leaving it"; continue; fi
-      landed=$(gh issue view "$bug" -R "$R" --json state,labels \
-                 --jq '.state == "CLOSED" or ([.labels[].name] | index("verifying") != null)')
+      # The snapshot has every open issue, so a bug that isn't in it has closed.
+      landed=$(snap --argjson b "$bug" '[.issues[] | select(.number == $b)][0] |
+                 . == null or ([.labels[].name] | index("verifying") != null)')
       [ "$landed" = true ] || continue
       args=(--remove-label blocked-by-pipeline)
       for l in ${labels//,/ }; do args+=(--remove-label "$l"); done
       log "#$n: pipeline bug #$bug is closed or its fix has merged; releasing it"
       act gh "$kind" edit "$n" -R "$R" "${args[@]}"
-    done < <(gh "$kind" list -R "$R" --label blocked-by-pipeline --state open --json number,labels \
-               --jq '.[] | "\(.number) \([.labels[].name | select(startswith("attempt-") or startswith("try-"))] | join(","))"')
+      stale=true
+    done < <(snap --arg k "$kind" '(if $k == "pr" then .prs else .issues end)[]
+               | select([.labels[].name] | index("blocked-by-pipeline"))
+               | "\(.number) \([.labels[].name | select(startswith("attempt-") or startswith("try-"))] | join(","))"')
   done
 }
+stale=false
 release_blocked
 # If the bug filer itself is broken, skip nothing: a side step that fails again only tries
 # to file its bug again. Stopping here would stop every pass, fix included.
@@ -263,12 +289,27 @@ if [ -n "$open_steps" ]; then log "open pipeline bugs for: $(tr '\n' ' ' <<<"$op
 # priority issues holding the pipeline, which step 7 reads, and the merged corrections still
 # to apply, which step 3 reads.
 hold_file=$(mktemp); corrections_file=$(mktemp)
-DRY_RUN="$DRY_RUN" HOLD_ACTIVE_FILE="$hold_file" HOLD_CORRECTIONS_FILE="$corrections_file" python3 -I "$HERE/hold.py"
+# tee streams what it does to the log as it goes, so a failure part-way still shows it.
+hold_log=$(mktemp)
+DRY_RUN="$DRY_RUN" HOLD_ACTIVE_FILE="$hold_file" HOLD_CORRECTIONS_FILE="$corrections_file" python3 -I "$HERE/hold.py" | tee "$hold_log"
+if grep -q "→ hold:" "$hold_log"; then stale=true; fi
 holding=$(cat "$hold_file")
+# Releases and holds change labels the steps below read, so read the state again after them.
+# A dry run changed nothing, so its snapshot still holds.
+if [ "$stale" = true ] && [ "$DRY_RUN" != true ]; then take_snapshot; guard_budget; fi
 busy=false
 parked=false
-for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq '.[].number'); do
-  info=$(gh pr view "$pr" -R "$R" --json headRefOid,headRefName,mergeable,labels,title,body)
+# An agent status on the PR's head. The snapshot has none when it couldn't tie the
+# branch's tip to the head, and then they're read for the exact head.
+head_status() {  # $1 = context; uses $info and $sha
+  if [ "$(jq '.statuses == null' <<<"$info")" = true ]; then
+    gh api "repos/$R/commits/$sha/statuses" --jq "[.[] | select(.context == \"$1\")][0].state // empty"
+  else
+    jq -r --arg c "$1" '.statuses[$c] // empty' <<<"$info"
+  fi
+}
+for pr in $(snap '.prs[] | select([.labels[].name] | index("agent-pr")) | .number'); do
+  info=$(snap --argjson n "$pr" '.prs[] | select(.number == $n)')
   # Held for Eddie's correction: no steps, and it doesn't keep the priority issue waiting.
   if has_label held <<<"$info"; then log "PR #$pr held for Eddie's priority issue"; continue; fi
   if has_label needs-human <<<"$info" || has_label hold <<<"$info" || has_label blocked-by-pipeline <<<"$info"; then
@@ -313,8 +354,13 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
     [ "$asked" = true ] && exit $AGAIN
     exit 0
   fi
-  ci=$(gh run list -R "$R" --workflow ci.yml --commit "$sha" --json status,conclusion,event,databaseId,startedAt \
-        --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0] // empty')
+  # The snapshot lists the latest 100 CI runs. A head whose run is older than those is
+  # looked up on its own, so it isn't mistaken for a head with no run.
+  ci=$(jq '.ci // empty' <<<"$info")
+  if [ -z "$ci" ]; then
+    ci=$(gh run list -R "$R" --workflow ci.yml --commit "$sha" --json status,conclusion,event,databaseId,startedAt \
+          --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0] // empty')
+  fi
   if [ -z "$ci" ]; then
     log "PR #$pr: no CI run for ${sha:0:7}; starting one"
     act gh workflow run ci.yml -R "$R" --ref "$(jq -r .headRefName <<<"$info")"
@@ -329,7 +375,7 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
     log "PR #$pr: CI running"; exit $POLL
   fi
   conclusion=$(jq -r .conclusion <<<"$ci")
-  review=$(gh api "repos/$R/commits/$sha/statuses" --jq '[.[] | select(.context == "agent-review")][0].state // empty')
+  review=$(head_status agent-review)
 
   blocked_reason=""
   case "$conclusion" in
@@ -356,7 +402,7 @@ for pr in $(gh pr list -R "$R" --label agent-pr --state open --json number --jq 
       ask_pr "$pr" "CI is still failing after $MAX_FIX fix rounds. A failing build can't be parked, so it needs your judgement."
     else
       # The review still objects after the cap: an arbiter rules instead of asking Eddie.
-      arbiter=$(gh api "repos/$R/commits/$sha/statuses" --jq '[.[] | select(.context == "agent-arbiter")][0].state // empty')
+      arbiter=$(head_status agent-arbiter)
       if [ "$arbiter" = failure ]; then
         if has_label final-fix <<<"$info"; then
           ask_pr "$pr" "The arbiter asked for one final fix, but no new commit came of it. Needs your judgement."
@@ -435,8 +481,7 @@ done
 if [ "$busy" = true ]; then exit 0; fi
 
 # --- 3. Merged plans not yet applied (e.g. a previous apply failed) ---------------
-for n in $(gh issue list -R "$R" --label kind:plan --state open --json number,labels \
-             --jq '.[] | select([.labels[].name] | (index("needs-human") or index("hold")) | not) | .number'); do
+for n in $(issues_with kind:plan | jq '.[] | select([.labels[].name] | (index("needs-human") or index("hold")) | not) | .number'); do
   merged=$(gh pr list -R "$R" --head "claude/issue-$n" --state merged --json number --jq '.[0].number // empty')
   if [ -n "$merged" ]; then apply_plan "$n" "$merged"; exit $AGAIN; fi
 done
@@ -466,13 +511,13 @@ while read -r n merged; do
 done < "$corrections_file"
 
 # --- 4. Broken staging? -------------------------------------------------------------
-last=$(gh run list -R "$R" --workflow deploy-staging.yml --branch staging --limit 1 \
-        --json conclusion,headSha,databaseId,url,createdAt --jq '.[0] // empty')
+# Step 1 waited out any deploy still running, so the newest one has finished.
+last=$(snap '.deploys.last // empty')
 last_ok=false
 if [ -n "$last" ] && [ "$(jq -r .conclusion <<<"$last")" = success ]; then last_ok=true; fi
 if [ -n "$last" ] && [ "$last_ok" = false ]; then
   conclusion=$(jq -r .conclusion <<<"$last")
-  open=$(gh issue list -R "$R" --label deploy-failure --state open --json number,labels)
+  open=$(issues_with deploy-failure)
   # A deploy fix waiting for verification. If staging hasn't been deployed since it went
   # into verification (a docs-only merge, or a "nothing to fix" build), or that deploy
   # was cancelled, deploy now. If it failed, the fix didn't hold: back to a build.
@@ -511,8 +556,7 @@ verify_after() {  # $1 = issue: the latest "verify again after" epoch, or nothin
     sed -n 's/.*<!-- verify-after: \([0-9]*\) -->.*/\1/p' | tail -1
 }
 if [ "$last_ok" = true ]; then
-  pending=$(gh issue list -R "$R" --label verifying --state open --json number,labels \
-        --jq '[.[] | select([.labels[].name] | (index("needs-human") or index("hold") or index("blocked-by-pipeline")) | not)] | sort_by(.number)
+  pending=$(issues_with verifying | jq -r '[.[] | select([.labels[].name] | (index("needs-human") or index("hold") or index("blocked-by-pipeline")) | not)] | sort_by(.number)
               | .[] | "\(.number) \([.labels[].name | select(startswith("wait-"))] | length > 0)"')
   v=""
   while read -r n waiting; do
@@ -552,13 +596,15 @@ $everything
 
 Close this issue once it's deployed."
 }
-milestones=$(gh api "repos/$R/milestones?state=all&per_page=100" --jq 'sort_by(.title) | .[] | .title')
+milestones=$(snap '.milestones | sort_by(.title) | .[] | .title')
 while IFS= read -r ms; do
   [ -n "$ms" ] || continue
-  open_work=$(gh issue list -R "$R" --milestone "$ms" --state open --limit 200 --json labels \
-    --jq '[.[] | select([.labels[].name] | (index("human-task") or index("release") or index("tracker")) | not)] | length')
+  open_work=$(snap --arg ms "$ms" '[.issues[] | select(.milestone.title == $ms)
+    | select([.labels[].name] | (index("human-task") or index("release") or index("tracker")) | not)] | length')
+  # Closed issues aren't in the snapshot, so they're only counted for a milestone with no open work.
+  [ "$open_work" = 0 ] || continue
   done_chunks=$(gh issue list -R "$R" --milestone "$ms" --state closed --label kind:chunk --limit 200 --json number --jq 'length')
-  if [ "$open_work" = 0 ] && [ "$done_chunks" -gt 0 ]; then
+  if [ "$done_chunks" -gt 0 ]; then
     if [ "$(gh issue list -R "$R" --label release --state all --limit 100 --json title | jq --arg t "Release ${ms%% *} to prod" '[.[] | select(.title == $t)] | length')" = 0 ]; then
       if ! side_step_ok release-email; then log "not sending the $ms release email while its pipeline bug is open"; continue; fi
       # The subshell has set -e on, so any failing step stops it and lands here.
@@ -582,16 +628,15 @@ done <<<"$milestones"
 # unblocks things.
 # Nor while a deploy fix waits for verification: a new chunk's deploy failing would look
 # like that fix failing again.
-if [ "$parked" = false ] && [ "$(gh issue list -R "$R" --label deploy-failure --label verifying --state open --json number --jq length)" != 0 ]; then
+if [ "$parked" = false ] && [ "$(issues_with deploy-failure verifying | jq length)" != 0 ]; then
   parked=true; log "a deploy fix is waiting for verification"
 fi
 if [ "$parked" = true ]; then log "an agent PR or a deploy fix is waiting; only deploy fixes, pipeline bugs and priority issues can start"; fi
 if [ -n "$holding" ]; then log "holding for Eddie's priority issue(s) $holding; only they, deploy fixes and pipeline bugs can start"; fi
-issues=$(gh issue list -R "$R" --label ready --state open --limit 300 --json number,labels,body,milestone)
-deploy_failure_open=$(gh issue list -R "$R" --label deploy-failure --state open --json number --jq 'length > 0')
+issues=$(issues_with ready)
+deploy_failure_open=$(issues_with deploy-failure | jq 'length > 0')
 # Issues that already have an open agent PR (held, or waiting on Eddie) aren't started again.
-with_pr=$(gh pr list -R "$R" --label agent-pr --state open --json headRefName \
-  --jq '[.[].headRefName | capture("^claude/issue-(?<n>[0-9]+)$").n | tonumber]')
+with_pr=$(snap -c '[.prs[] | select([.labels[].name] | index("agent-pr")) | .headRefName | capture("^claude/issue-(?<n>[0-9]+)$").n | tonumber]')
 
 # A ready issue whose PR was merged by hand (Eddie merges the fix when the orchestrator is
 # too broken to) goes to verification, as the merge step would have sent it. The merge step's
@@ -608,8 +653,7 @@ while read -r n p; do
   act gh issue edit "$n" -R "$R" --add-label verifying --remove-label ready
   act gh issue comment "$n" -R "$R" --body "Merged in #$p. It will be verified on staging after the deploy."
   moved=true
-done < <(gh pr list -R "$R" --state merged --limit 100 --json number,headRefName \
-           --jq '.[] | select(.headRefName | test("^claude/issue-[0-9]+$")) | "\(.headRefName | ltrimstr("claude/issue-")) \(.number)"' |
+done < <(snap '.merged_prs[] | select(.headRefName | test("^claude/issue-[0-9]+$")) | "\(.headRefName | ltrimstr("claude/issue-")) \(.number)"' |
          awk '!seen[$1]++')
 if [ "$moved" = true ]; then exit $AGAIN; fi
 
@@ -639,8 +683,8 @@ prev_milestone_open() {  # open non-human issues in the milestone before $1
   local prev
   prev=$(awk -v m="$1" 'BEGIN{p=""} $0==m{print p; exit} {p=$0}' <<<"$milestones")
   [ -n "$prev" ] || { echo 0; return; }
-  gh issue list -R "$R" --milestone "$prev" --state open --limit 200 --json labels \
-    --jq '[.[] | select([.labels[].name] | (index("human-task") or index("release") or index("tracker")) | not)] | length'
+  snap --arg ms "$prev" '[.issues[] | select(.milestone.title == $ms)
+    | select([.labels[].name] | (index("human-task") or index("release") or index("tracker")) | not)] | length'
 }
 
 # Eddie replied on a human task: an agent reads it against the task's steps. Read-only and
@@ -651,8 +695,7 @@ prev_milestone_open() {  # open non-human issues in the milestone before $1
 # parks anything.
 if ! jq -e '.[] | select([.labels[].name] | index("ready") and (index("deploy-failure") or index("pipeline")) and
      ((index("needs-human") or index("hold") or index("held") or index("blocked-by-pipeline")) | not))' <<<"$issues" >/dev/null; then
-  reply=$(gh issue list -R "$R" --label human-task --label human-reply --state open --json number,labels \
-    --jq '[.[] | select([.labels[].name] | (index("hold") or index("held") or index("blocked-by-pipeline")) | not)] | sort_by(.number) | .[0].number // empty')
+  reply=$(issues_with human-task human-reply | jq -r '[.[] | select([.labels[].name] | (index("hold") or index("held") or index("blocked-by-pipeline")) | not)] | sort_by(.number) | .[0].number // empty')
   if [ -n "$reply" ]; then
     log "#$reply: Eddie replied on a human task; reading it"
     act gh issue edit "$reply" -R "$R" --remove-label human-reply
@@ -672,8 +715,9 @@ for n in $candidates; do
   fi
   deps=$(jq -r '.body // ""' <<<"$issue" | grep -iE '^\s*depends on' | grep -oE '#[0-9]+' | tr -d '#' || true)
   blocked=false
+  # The snapshot has every open issue and PR, so a dependency that isn't in it has closed.
   for d in $deps; do
-    [ "$(gh issue view "$d" -R "$R" --json state --jq .state)" = CLOSED ] || { blocked=true; break; }
+    [ "$(snap --argjson d "$d" '[.issues[], .prs[] | select(.number == $d)] | length')" = 0 ] || { blocked=true; break; }
   done
   if [ "$blocked" = true ]; then continue; fi
 
