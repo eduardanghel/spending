@@ -49,12 +49,17 @@ ignore = ["S101", "RUF012"]
 [tool.ruff.lint.per-file-ignores]
 "tests/pipeline/*" = ["S603", "S607"]
 "tests/identity/test_models.py" = ["S603"]
+# The runner supervisor drives docker, losetup and openssl; its tests use fake secrets.
+"infra/runners/*" = ["S603", "S607"]
+"tests/runners/*" = ["S105", "S106", "S107"]
 
 [tool.mypy]
 python_version = "3.13"
 strict = true
 plugins = ["mypy_django_plugin.main"]
 exclude = ["migrations/"]
+# The runner supervisor is a plain script on the host; its tests import it by name.
+mypy_path = "infra/runners/host"
 
 [[tool.mypy.overrides]]
 module = ["*.migrations.*"]
