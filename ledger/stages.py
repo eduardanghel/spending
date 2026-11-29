@@ -3,18 +3,21 @@
 import logging
 from collections import Counter
 from collections.abc import Callable, Iterator
-from datetime import date
+from datetime import date, timedelta
 
+import httpx
 from django.utils import timezone
 
 from connections.connectors import registry
 from connections.connectors.base import Connector, ConnectorError
+from connections.connectors.frankfurter import make_frankfurter_client
 from connections.connectors.registry import ConnectionFailure, ConnectorFactory, RunPlan
 from connections.models import Connection
 from connections.services.ingest import ingest_connection
 from ledger.pipeline import StageContext, StageResult
 from ledger.services.balances import snapshot_balances
 from ledger.services.failures import record_connection_failure, record_connection_ok
+from ledger.services.fx import convert_to_reporting, ensure_rates
 from ledger.services.normalise import normalise
 
 logger = logging.getLogger(__name__)
@@ -160,3 +163,37 @@ class PlaceholderStage:
 
     def run(self, ctx: StageContext) -> StageResult:
         return StageResult(self.name, ok=True, counts={})
+
+
+class FxStage:
+    """Convert rows into the reporting currency, fetching the ECB rates it lacks (S4.5)."""
+
+    name = "fx"
+
+    def __init__(self, http_factory: Callable[[], httpx.Client] = make_frankfurter_client) -> None:
+        self._http_factory = http_factory
+
+    def run(self, ctx: StageContext) -> StageResult:
+        with self._http_factory() as http:
+            return convert_to_reporting(ctx, http=http, today=timezone.localdate())
+
+
+class FxRatesTask:
+    """Daily: keep the last 14 days of ECB rates cached, even on a day with no new rows."""
+
+    name = "fx_rates"
+    DAYS = 14
+
+    def __init__(self, http_factory: Callable[[], httpx.Client] = make_frankfurter_client) -> None:
+        self._http_factory = http_factory
+
+    def run(self, ctx: StageContext) -> StageResult:
+        today = timezone.localdate()
+        ok, written = True, 0
+        with self._http_factory() as http:
+            try:
+                written = ensure_rates(http, today - timedelta(days=self.DAYS), today)
+            except ConnectorError as exc:
+                logger.error("fx rate fetch failed: %s", exc)
+                ok = False
+        return StageResult(self.name, ok=ok, counts={"rates_written": written})

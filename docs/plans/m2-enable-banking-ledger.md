@@ -839,9 +839,9 @@ final `quantize`.)
 **Interfaces:** `convert(money, rate, to)` unchanged in signature. `money.currency == to`
 with `rate != 1` raises `ValueError`.
 
-- [ ] **Step 1: Failing tests** — `test_same_currency_rate_must_be_one` (for GBP and for EUR), `test_negative_half_unit_tie` (`Money(-1500, "RON")` at `Decimal("0.215")` into GBP → `-322`).
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5:** Fix architecture §4 to match the code: `==` across currencies is False, ordering isn't defined, `+`/`-` raise `CurrencyMismatch` (M1 follow-up). Commit — `Refuse same-currency conversions at a rate other than 1`.
+- [x] **Step 1: Failing tests** — `test_same_currency_rate_must_be_one` (for GBP and for EUR), `test_negative_half_unit_tie` (`Money(-1500, "RON")` at `Decimal("0.215")` into GBP → `-322`).
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5:** Fix architecture §4 to match the code: `==` across currencies is False, ordering isn't defined, `+`/`-` raise `CurrencyMismatch` (M1 follow-up). Commit — `Refuse same-currency conversions at a rate other than 1`.
 
 ### Task 4.2: Frankfurter client and the pure FX rules
 
@@ -889,9 +889,9 @@ def pick_rate(
 # None unless latest_published >= booked_on and a rate dated in [booked_on - 7, booked_on] exists; returns the newest such
 ```
 
-- [ ] **Step 1: Failing tests** — `test_eur_rate_is_eurgbp`, `test_ron_rate_is_cross_rate_quantised` (EURGBP 0.83415, EURRON 5.3405 → `Decimal("0.1561932403")`), `test_rates_quoted_in_eur_and_chf` (the same fixture with `quote_currency` EUR and CHF), `test_weekend_uses_friday`, `test_today_before_publication_is_none`, `test_gap_over_7_days_is_none`, `test_quotes_parsed_as_decimal` (fixture `0.83415` never becomes a float), `test_http_error_is_provider_unavailable`.
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Fetch ECB rates and derive reporting-currency rates exactly`
+- [x] **Step 1: Failing tests** — `test_eur_rate_is_eurgbp`, `test_ron_rate_is_cross_rate_quantised` (EURGBP 0.83415, EURRON 5.3405 → `Decimal("0.1561932403")`), `test_rates_quoted_in_eur_and_chf` (the same fixture with `quote_currency` EUR and CHF), `test_weekend_uses_friday`, `test_today_before_publication_is_none`, `test_gap_over_7_days_is_none`, `test_quotes_parsed_as_decimal` (fixture `0.83415` never becomes a float), `test_http_error_is_provider_unavailable`.
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5: Commit** — `Fetch ECB rates and derive reporting-currency rates exactly`
 
 ### Task 4.3: The FX stage and the daily rates task
 
@@ -910,20 +910,20 @@ def pick_rate(
   returns `ok=False` after converting what it can.
 - `FxStage(http_factory=make_frankfurter_client)`, `FxRatesTask` (name `fx_rates`) calls `ensure_rates(today − 14, today)`.
 
-- [ ] **Step 1: Failing tests** — `test_reporting_currency_rows_convert_without_rates`, `test_changing_the_reporting_currency_reconverts` (`override_settings(REPORTING_CURRENCY="EUR")`), `test_saturday_row_waits_then_uses_friday`, `test_unknown_currency_counts_no_rate_and_stays_ok`, `test_converted_row_never_changes_on_rerun`, `test_fetch_only_missing_days`, `test_frankfurter_down_fails_stage_but_converts_same_currency_rows`, `test_snapshots_converted_too`.
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Convert transactions and balances to the reporting currency`
+- [x] **Step 1: Failing tests** — `test_reporting_currency_rows_convert_without_rates`, `test_changing_the_reporting_currency_reconverts` (`override_settings(REPORTING_CURRENCY="EUR")`), `test_saturday_row_waits_then_uses_friday`, `test_unknown_currency_counts_no_rate_and_stays_ok`, `test_converted_row_never_changes_on_rerun`, `test_fetch_only_missing_days`, `test_frankfurter_down_fails_stage_but_converts_same_currency_rows`, `test_snapshots_converted_too`.
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5: Commit** — `Convert transactions and balances to the reporting currency`
 
 ### Task 4.4: Acceptance tests for chunk 4
 
 **Files:** Create `tests/acceptance/test_fx.py`; extend `expected.json` (`amount_reporting`, `reporting_currency`, `fx_rate`, `fx_source` per row) and `test_scenario.py`.
 
-- [ ] **Step 1: Write the tests**
+- [x] **Step 1: Write the tests**
   - `test_daily_fetches_ecb_rates`: `call_command("daily", "--trigger", "acceptance", "--lock-wait", "600")`, then `FxRate` rows exist for EUR, RON, USD and CHF on each of the 5 business days before today that the ECB published (use the fetched quotes' dates, not a calendar).
   - `test_scenario_amount_reporting`: every row's `amount_reporting`, `reporting_currency`, `fx_rate`, `fx_source` match `expected.json`, including row 11 (−322) and row 9's +49,500.
   - `test_live_rows_converted`: every booked live row older than 4 days in the reporting currency or an ECB currency has `amount_reporting`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_scenario_harness.py -v` — PASS.
-- [ ] **Step 3: Commit** — `Check currency conversion on staging`
+- [x] **Step 2: Run** `uv run pytest tests/test_scenario_harness.py -v` — PASS.
+- [x] **Step 3: Commit** — `Check currency conversion on staging`
 
 ---
 

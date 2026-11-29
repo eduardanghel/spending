@@ -272,6 +272,34 @@ class Scenario:
         }
 
 
+def no_network_fx() -> Stage:
+    """An FX stage whose transport fails the test if called: the seeded rates must suffice."""
+    from ledger.stages import FxStage
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        pytest.fail(
+            f"the scenario's FX stage tried the network: {request.method} {request.url.path}"
+        )
+
+    def factory() -> httpx.Client:
+        return httpx.Client(base_url="https://fx.invalid", transport=httpx.MockTransport(refuse))
+
+    return FxStage(http_factory=factory)
+
+
+def reporting_mismatch(path: Path) -> str | None:
+    """Why the scenario's expected values can't apply here, or None when they can."""
+    from django.conf import settings
+
+    seeded = _load(path)["fx_quote_currency"]
+    if seeded == settings.REPORTING_CURRENCY:
+        return None
+    return (
+        f"the scenario's rates and expected values are in {seeded}, "
+        f"but REPORTING_CURRENCY is {settings.REPORTING_CURRENCY}"
+    )
+
+
 @contextmanager
 def _quiet_httpx() -> Iterator[None]:
     """httpx logs each request at INFO; on staging the mocked URLs would read as real calls."""
