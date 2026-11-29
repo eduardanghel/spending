@@ -2,9 +2,11 @@
 
 A priority issue is Eddie's correction. While one is open and not yet merged, every other
 open agent PR and every partial build is labelled `held`, so nothing lands in the old
-direction. When none is active any more, everything held is released. If a priority PR
-merged after something was held, that thing is released with `correction`, and a PR also
-gets a failed `agent-review`, so its next step is a fix round that brings it in line.
+direction. A build whose run was already in flight when the hold started is held too. When
+none is active any more, everything held is released, each item once its run has ended. If
+a priority PR merged after something was held, that thing is released with `correction`,
+and a PR also gets a failed `agent-review`, so its next step is a fix round that brings it
+in line. A held issue whose build has since opened a PR hands that correction to the PR.
 
 plan_hold() is pure: a HoldState goes in, a list of (verb, target, arg) actions comes out.
 Targets are "pr/N" or "issue/N". main() gathers the state with gh and runs the actions,
@@ -15,7 +17,11 @@ $HOLD_ACTIVE_FILE when that is set, so step 7 starts nothing else while they're 
 writes the merged corrections still to apply, one "issue pr" per line, to
 $HOLD_CORRECTIONS_FILE when that is set, for the orchestrator's corrections step.
 
-Env: GITHUB_REPOSITORY, GH_TOKEN, DRY_RUN, HOLD_ACTIVE_FILE, HOLD_CORRECTIONS_FILE.
+$HOLD_IN_FLIGHT lists the issue and PR numbers with agent runs in flight, space-separated,
+from the orchestrator's snapshot.
+
+Env: GITHUB_REPOSITORY, GH_TOKEN, DRY_RUN, HOLD_ACTIVE_FILE, HOLD_CORRECTIONS_FILE,
+HOLD_IN_FLIGHT.
 """
 
 import json
@@ -62,11 +68,17 @@ class HoldState:
     prs: list[Pr]  # open agent PRs
     partial: list[int]  # open issues with a pushed branch, no open or merged PR, not running
     held_issues: list[HeldIssue] = field(default_factory=list)
+    open_issues: dict[int, frozenset[str]] = field(default_factory=dict)  # number: labels
+    in_flight: list[int] = field(default_factory=list)  # issues and PRs with a run going
 
 
 UNSTARTABLE = frozenset({"hold", "human-task", "draft"})
 # Fixes that are never held: a broken staging deploy, and a bug in the pipeline itself.
 NEVER_HELD = frozenset({"deploy-failure", "pipeline"})
+# An in-flight issue is held only when its run is a build. A plan is held as it always was
+# (its partial branch or its PR), and a verify isn't work in the old direction.
+BUILDING = frozenset({"ready", "in-progress"})
+NOT_BUILDING = NEVER_HELD | {"priority", "kind:plan", "verifying"}
 
 
 def _active(p: PriorityIssue) -> bool:
@@ -156,17 +168,40 @@ def plan_hold(state: HoldState) -> list[Action]:
                 actions.append(
                     ("comment", f"pr/{pr.number}", f"Held for #{active[0]}, Eddie's correction")
                 )
-        for n in state.partial:
+        # Builds already running when the hold started finish, but their output is held.
+        # An in-flight PR is held by the loop above.
+        building = [
+            n
+            for n in state.in_flight
+            if (labels := state.open_issues.get(n)) is not None
+            and labels & BUILDING
+            and not labels & NOT_BUILDING
+        ]
+        for n in dict.fromkeys([*state.partial, *building]):
             if n not in held_issues and n not in active:
                 actions.append(("add_label", f"issue/{n}", "held"))
         return actions
     if any(_stuck(p) for p in state.priority):
         return []
+    # An item whose run is still going stays held until it ends: a build would take
+    # `correction` off without having seen it, and a review could approve over the failure.
+    busy = set(state.in_flight)
     for pr in state.prs:
-        if "held" in pr.labels:
+        if "held" in pr.labels and pr.number not in busy:
             actions += _release(f"pr/{pr.number}", pr.held_at, state.priority)
     for h in state.held_issues:
-        actions += _release(f"issue/{h.number}", h.held_at, state.priority)
+        own = next((p for p in state.prs if p.issue == h.number), None)
+        if h.number in busy or (own is not None and own.number in busy):
+            continue
+        if own is None:
+            actions += _release(f"issue/{h.number}", h.held_at, state.priority)
+            continue
+        # Its build opened a PR, so the PR is the work to bring in line, on the issue's hold
+        # time (less the PR's `held` removal, as it has none). A held PR was released above,
+        # and one with `correction` already got it from a pass that died before this line.
+        if not own.labels & {"held", "correction"}:
+            actions += _release(f"pr/{own.number}", h.held_at, state.priority)[:-1]
+        actions.append(("remove_label", f"issue/{h.number}", "held"))
     return actions
 
 
@@ -202,7 +237,7 @@ def _unapplied(repo: str, issue: int, pr: int) -> bool:
     return f"<!-- corrections-applied: {pr} -->" not in bodies
 
 
-def gather(repo: str) -> HoldState:
+def gather(repo: str, in_flight: list[int] | None = None) -> HoldState:
     prs = json.loads(
         gh(
             *("pr", "list", "-R", repo, "--label", "agent-pr", "--state", "all"),
@@ -294,7 +329,12 @@ def gather(repo: str) -> HoldState:
         if "held" in labels
     ]
     return HoldState(
-        priority=priority, prs=open_prs, partial=sorted(partial), held_issues=held_issues
+        priority=priority,
+        prs=open_prs,
+        partial=sorted(partial),
+        held_issues=held_issues,
+        open_issues=issue_labels,
+        in_flight=list(in_flight or []),
     )
 
 
@@ -324,7 +364,8 @@ def run(action: Action, repo: str) -> None:
 def main() -> None:
     repo = os.environ["GITHUB_REPOSITORY"]
     dry = os.environ.get("DRY_RUN", "false") == "true"
-    state = gather(repo)
+    in_flight = [int(n) for n in os.environ.get("HOLD_IN_FLIGHT", "").split()]
+    state = gather(repo, in_flight)
     if out := os.environ.get("HOLD_ACTIVE_FILE"):
         with open(out, "w", encoding="utf-8") as f:
             f.write(" ".join(str(n) for n in holding(state)))

@@ -329,11 +329,14 @@ if [ -n "$open_steps" ]; then log "open pipeline bugs for: $(tr '\n' ' ' <<<"$op
 # Hold or release work around Eddie's priority issue first, so the loop below sees the
 # labels it set. It prints what it does, and only prints in a dry run. It also writes the
 # priority issues holding the pipeline, which the start list reads, and the merged
-# corrections still to apply, which step 3 reads.
+# corrections still to apply, which step 3 reads. It's given the items with runs in flight
+# (this pass hasn't started any yet): they're held too, and released once their runs end.
 hold_file=$(mktemp); corrections_file=$(mktemp)
 # tee streams what it does to the log as it goes, so a failure part-way still shows it.
 hold_log=$(mktemp)
-DRY_RUN="$DRY_RUN" HOLD_ACTIVE_FILE="$hold_file" HOLD_CORRECTIONS_FILE="$corrections_file" python3 -I "$HERE/hold.py" | tee "$hold_log"
+in_flight=$(snap '[.runs[] | select(.number != null) | .number] | unique | map(tostring) | join(" ")')
+DRY_RUN="$DRY_RUN" HOLD_ACTIVE_FILE="$hold_file" HOLD_CORRECTIONS_FILE="$corrections_file" HOLD_IN_FLIGHT="$in_flight" \
+  python3 -I "$HERE/hold.py" | tee "$hold_log"
 if grep -q "→ hold:" "$hold_log"; then stale=true; fi
 holding=$(cat "$hold_file")
 # Releases and holds change labels the steps below read, so read the state again after them.

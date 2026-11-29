@@ -228,6 +228,9 @@ echo "${FAKE_FEEDBACK:-[]}"
 """
 
 FAKE_HOLD = """import os
+if os.environ.get("FAKE_HOLD_SEEN"):
+    with open(os.environ["FAKE_HOLD_SEEN"], "w") as f:
+        f.write(os.environ.get("HOLD_IN_FLIGHT", "unset"))
 if os.environ.get("FAKE_HOLDING"):
     with open(os.environ["HOLD_ACTIVE_FILE"], "w") as f:
         f.write(os.environ["FAKE_HOLDING"])
@@ -654,6 +657,31 @@ def _in_flight(state: dict[str, Any], *runs: tuple[str, int]) -> None:
         }
         for i, (mode, n) in enumerate(runs)
     ]
+
+
+def test_hold_is_given_the_runs_in_flight(tmp_path: Path) -> None:
+    # hold.py holds work already running when a priority issue starts, so it needs them.
+    state = _state([_issue(16, "ready", "in-progress")], prs=[_pr(20, 17, "agent-pr")])
+    _in_flight(state, ("build", 16), ("review", 20), ("build", 16))
+    seen = tmp_path / "seen"
+    result, _ = _run(tmp_path / "a", state, FAKE_HOLD_SEEN=str(seen))
+    assert result.returncode == 0, result.stderr
+    assert seen.read_text() == "16 20"
+
+
+def test_holding_starts_only_the_priority_issue(tmp_path: Path) -> None:
+    # While #91 holds, held work and ordinary builds wait, even with room to run them.
+    issues = [
+        _issue(91, "ready", "eddie", "priority"),
+        _issue(16, "ready", "kind:chunk", "held"),
+        _issue(18, "ready", "kind:chunk"),
+    ]
+    green = _green_prs((20, 17), labels=("held",))
+    state = _state(issues, prs=green["prs"])
+    state["runs"]["ci.yml"] = green["ci"]
+    result, _ = _run(tmp_path, state, FAKE_HOLDING="91")
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["build #91"]
 
 
 def _green_prs(*pairs: tuple[int, int], labels: tuple[str, ...] = ()) -> dict[str, Any]:
