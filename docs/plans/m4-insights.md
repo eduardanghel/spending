@@ -114,7 +114,7 @@ the Apple sign-in settings, then clear the first inbox.
   `first_flow_kind(rules, target) -> RuleSpec | None`, `matches(rule, target) -> bool`.
   `rules` passed to `first_*` are already ordered. A regex that fails to compile never matches.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_order_manual_before_learned_then_priority_then_id`: manual p0, learned p100, manual p5 order as manual p5, manual p0, learned p100.
   - `test_fields_come_from_different_rules`: rule A (p10, flow_kind `saving_investing`, no category) and rule B (p1, category 7). `first_flow_kind` is A and `first_category` is B.
   - `test_all_conditions_must_match`: regex + account + range. Each failing on its own means no match. Range bounds are inclusive at -500 and -100.
@@ -122,10 +122,10 @@ the Apple sign-in settings, then clear the first inbox.
   - `test_exact_matches_folded_whole_merchant_only`: `merchant_exact="acme ltd"` matches `"ACME  Ltd"` and not `"ACME Ltd 42"`.
   - `test_invalid_regex_never_matches`: `"("` doesn't match and doesn't raise.
   - `test_blank_merchant_matches_only_rules_without_merchant_condition`.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/domain/test_rules.py -q`. Expected: FAIL (module missing).
-- [ ] **Step 3: Implement** in `ledger/domain/rules.py`. Compile patterns with `functools.lru_cache(maxsize=512)` on the pattern string, and catch `re.error` to return None.
-- [ ] **Step 4: Run** the same command. Expected: PASS.
-- [ ] **Step 5: Commit** "Add a pure rule matcher for categories and flow kinds".
+- [x] **Step 2: Run** `uv run pytest tests/ledger/domain/test_rules.py -q`. Expected: FAIL (module missing).
+- [x] **Step 3: Implement** in `ledger/domain/rules.py`. Compile patterns with `functools.lru_cache(maxsize=512)` on the pattern string, and catch `re.error` to return None.
+- [x] **Step 4: Run** the same command. Expected: PASS.
+- [x] **Step 5: Commit** "Add a pure rule matcher for categories and flow kinds".
 
 ### Task 1.2: Transaction and Rule columns
 
