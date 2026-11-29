@@ -349,7 +349,7 @@ pension entry on prod; after chunks 2–5 reach prod).
 - Create: `ledger/forms.py` (`ImportForm`), `ledger/templates/admin/ledger/import.html`
 - Test: `tests/ledger/test_import_admin.py`
 
-- [ ] **Step 1: Write failing tests** with the admin test client (superuser):
+- [x] **Step 1: Write failing tests** with the admin test client (superuser):
   - GET `/admin/ledger/transaction/import/` is 200 and lists only `connector_type="file"`
     connections in the choice.
   - POST with `statement.mt940` and a new institution name shows `5 new`, `0 duplicates`
@@ -359,9 +359,9 @@ pension entry on prod; after chunks 2–5 reach prod).
   - POST with both a connection and a new name is a form error.
   - A non-admin request is 403 (existing IAP middleware behaviour).
   - The page escapes an institution name containing `<b>`.
-- [ ] **Step 2:** run — FAIL. **Step 3:** implement; `ImportForm` passes `now=None`.
+- [x] **Step 2:** run — FAIL. **Step 3:** implement; `ImportForm` passes `now=None`.
   One plain sentence per `StatementError` code, in a dict in `ledger/forms.py`.
-- [ ] **Step 4:** run — PASS. **Step 5: Commit** `Add a statement import page to the admin`.
+- [x] **Step 4:** run — PASS. **Step 5: Commit** `Add a statement import page to the admin`.
 
 ### Task 2.6: Acceptance checks for chunk 2
 
