@@ -52,7 +52,7 @@ All 20 decisions from the 27 Nov 2026 interview; each is a default to revisit, n
 
 ## Data sources
 
-The table is Eddie's providers today. They can change at any time, so the app holds them as data, not code: each is an `Institution` row, created when an aggregator's sync discovers a newly linked bank or by Eddie in the admin. Code is written per **connector** (an aggregator, a provider's API, a file format or manual entry), never per provider. Adding a bank to BankSync, or dropping one, needs no code change. Today five connectors cover all 19 providers: one aggregator (BankSync) handles 12, two native APIs handle Trading 212 and Schwab, and file imports plus manual entry handle the last 5.
+The table is Eddie's providers today. They can change at any time, so the app holds them as data, not code: each is an `Institution` row, created when an aggregator's sync discovers a newly linked bank or by Eddie in the admin. Code is written per **connector** (an aggregator, a provider's API, a file format or manual entry), never per provider. Adding a bank to BankSync, or dropping one, needs no code change. Today BankSync handles 14 of the 19 providers, file imports handle 4 (one importer per file format), and manual entry handles the last one.
 
 | Provider | Country | Type | Connector | Notes |
 | --- | --- | --- | --- | --- |
@@ -66,8 +66,8 @@ The table is Eddie's providers today. They can change at any time, so the app ho
 | BNP Paribas | FR | Current | BankSync |  |
 | BCR | RO | Current | BankSync |  |
 | CEC Bank | RO | Current | BankSync | Covered (Eddie, #2) |
-| Trading 212 | UK | Broker + card | T212 API + CSV | API covers Invest/ISA; card spend via CSV export |
-| Schwab | US | Broker | Schwab Trader API | OAuth; weekly re-login |
+| Trading 212 | UK | Broker + card | BankSync | Covered (Eddie, #5); balance for net worth |
+| Schwab | US | Broker | BankSync | Covered (Eddie, #4); balance for net worth |
 | Amex US | US | Card | BankSync | Covered (Eddie, #2) |
 | HSBC US | US | Current | BankSync | Covered (Eddie, #2) |
 | UBS | CH | Current + card | File: MT940 (current), CSV (card) | No individual access to bLink |
@@ -78,11 +78,11 @@ The table is Eddie's providers today. They can change at any time, so the app ho
 
 **Connector contract.** Every connector implements `list_accounts()`, `fetch_balances()` and `fetch_transactions(since)`, and returns raw payloads that are stored before they're normalised. File importers implement `parse(file) -> RawTransaction[]` and are picked by detecting the file type.
 
-**Consent lifecycle.** Store each link's expiry. Push a renewal reminder 7 days before it expires; the renewal deep-links to the bank's redirect flow. Schwab's refresh token gets a reminder every 6 days.
+**Consent lifecycle.** Store each link's expiry. Push a renewal reminder 7 days before it expires; the renewal deep-links to the bank's redirect flow. Banks linked through BankSync are re-consented in BankSync's app, which reports the problem through the bank's connection status.
 
-**Accounts to open:** a BankSync workspace on a plan with API access and room for 10 bank connections, with an API key that holds `banks:read`. BankSync's write scopes only manage the BankSync workspace, its feeds and bank links, and none of them can move money, so the key may hold them for now (Eddie, #20). They can be narrowed later. Banks are linked in BankSync's own app, so our app never starts a bank connection. Also a Schwab developer app and a Trading 212 API key (read scopes only).
+**Accounts to open:** a BankSync workspace on a plan with API access and room for 14 bank connections (Professional allows 15), with an API key that holds `banks:read`. BankSync's write scopes only manage the BankSync workspace, its feeds and bank links, and none of them can move money, so the key may hold them for now (Eddie, #20). They can be narrowed later. Banks are linked in BankSync's own app, so our app never starts a bank connection.
 
-Sources: [BankSync API reference](https://banksync.io/docs/api/reference) · [BankSync pricing](https://banksync.io/pricing) · [Trading 212 API](https://docs.trading212.com/api.md) · [Schwab Trader API](https://developer.schwab.com/products/trader-api--individual) · [bLink](https://blink.six-group.com/en/get-started/guide-for-fintechs)
+Sources: [BankSync API reference](https://banksync.io/docs/api/reference) · [BankSync pricing](https://banksync.io/pricing) · [bLink](https://blink.six-group.com/en/get-started/guide-for-fintechs)
 
 ## Domain logic
 
@@ -130,7 +130,7 @@ There are 19 Django models in five apps (`connections`, `ledger`, `insights`, `n
 | Account | connection, external\_id, name, type (current/savings/card/loan/broker/pension), currency, is\_active | Normalised account |
 | BalanceSnapshot | account, as\_of, amount, currency, amount\_reporting, reporting\_currency | Daily balances; net-worth history |
 | RawRecord | connection, kind, payload (JSONB), fetched\_at, hash | Untouched source data; lets every stage re-run |
-| Transaction | account, external\_id, dedupe\_hash, booked\_on, amount, currency, amount\_reporting, reporting\_currency, fx\_rate, fx\_source, merchant, description, country, mcc, status, flow\_kind, category, trip, needs\_review | Core table |
+| Transaction | account, external\_id, dedupe\_hash, booked\_on, value\_on, amount, currency, original\_amount, original\_currency, amount\_reporting, reporting\_currency, fx\_rate, fx\_source, merchant, description, country, mcc, status, flow\_kind, category, trip, needs\_review | Core table |
 | TransferPair | out\_txn, in\_txn, confidence, method (auto/manual) | Links both legs of a transfer or card repayment |
 | RefundLink | refund\_txn, original\_txn | Refund netting |
 | Category | name, parent, is\_spend | Two-level tree |
@@ -163,7 +163,7 @@ The REST API (DRF, `/api/v1`) is shaped for screens: the server computes every t
 | GET /debts | Balances, promo end dates, projected payoff |
 | GET /subscriptions, /trips | Lists with totals; PATCH to rename trips or dismiss subscriptions |
 | POST /valuations | Monthly balance for a manually entered account (Smart Pension today) |
-| POST /imports | Multipart upload of a statement file from the share extension; returns parse result |
+| POST /imports | Multipart upload of a statement file from the share extension; returns parse result (built in M5 with auth; M3 imports through the admin) |
 | POST /sync | Trigger sync on app open (rate-limited per connection to the 4/day background allowance) |
 | GET /connections | Health, last sync, consent expiry, re-link URL |
 | POST /devices | Register APNs token |
@@ -194,7 +194,7 @@ The system is read-only at every provider, nothing is reachable without Eddie's 
 
 **Security**
 
-- Every provider scope is read-only: Trading 212 key with history/account scopes only, and no payment or order endpoints wired.
+- Every provider scope is read-only, and no payment or order endpoints are wired.
 - Provider tokens and the BankSync API key sit in Secret Manager, encrypted with a Cloud KMS key. The database stores only `secret_ref`.
 - Cloud SQL has a private IP only, with the Cloud SQL Auth Proxy connector, IAM database auth and SSL enforced.
 - `/admin` is served only by the separate `admin` Cloud Run service, which sits behind IAP (Eddie's Google account); the public `api` service returns 404 for it. `/api` uses Apple-verified JWT; `/callbacks/*` are the only unauthenticated paths, each validating `state` and nonce.
@@ -221,7 +221,7 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 
 1. **Foundations:** repo, Django apps, models, Terraform for GCP, CI/CD, IAP-protected admin.
 2. **BankSync + core ledger:** 10 UK/EU providers, ingest, normalise, FX, transfer matching, 12-month backfill. *Exit: the month's spend total reconciles with statements to within £5.*
-3. **Remaining connectors** for today's providers: Amex US and HSBC US through the BankSync connector, Schwab, Trading 212 API + card CSV, file importers for UBS (MT940 current account, CSV card), Swisscard CSV, Alpian PDF statements and Robinhood.
+3. **Remaining connectors** for today's providers: Amex US, HSBC US, Trading 212 and Schwab through the BankSync connector, file importers for UBS (MT940 current account, CSV card), Swisscard CSV, Alpian PDF statements and Robinhood PDF statements, and manual valuations.
 4. **Insights:** categorisation with rules + Vertex AI + review inbox, refunds, subscriptions, trips, budgets, net worth, debt terms.
 5. **iOS app:** auth, five tabs, widget, share extension, push notifications; TestFlight.
 6. **Hardening:** consent-renewal flows, alert tuning, weekly `pg_dump` to a locked bucket, backup restore drill, cost check.
@@ -236,7 +236,6 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 | Claude on Vertex AI (only uncategorised merchants after rules) | £1–3 |
 | Apple Developer Program ($99/year) | £6.50 |
 | BankSync Professional ($16/month, 15 connections; Standard allows only 5) | £13 |
-| Trading 212 and Schwab APIs | £0 |
 | **Total** | **£37–50** |
 
 **Risks**
@@ -248,14 +247,14 @@ v1 includes everything, so it ships in six milestones. Each one ends with someth
 | BankSync may serve reads from a cache up to 6 hours old | Record `X-BankSync-Cache` and `Age` with each raw payload; sync cadence stays at 6 hours |
 | Background-sync limits or re-auth friction | Push reminders before expiry; sync on app open counts as a user-present session |
 | Wrong transfer matching inflates spend | Matching tests on real fixtures; unmatched candidates go to the inbox, never silently counted |
-| Schwab weekly re-login lapses | Day-6 push reminder; Schwab is net worth only, so missed days don't affect spend |
+| A broker's BankSync balance is cash only, or Trading 212's card spend doesn't come through | Eddie checks both on prod (M3-H1); holdings or a T212 CSV importer follow if needed |
 | Single-user app holding high-value data | IAP, private DB, KMS, no stored keys, read-only scopes |
 
 **Open questions**
 
 - [x] Confirm all 10 UK/EU banks in BankSync's catalogue, especially CEC Bank, Amex UK and M&S (Eddie, #2: all covered)
 - [x] Confirm Amex US and HSBC US on SimpleFIN Bridge (Eddie, #2: both are on BankSync instead)
-- [x] Check which export formats Swisscard and Alpian offer (CSV or PDF only) (Eddie, #2: UBS and Swisscard CSV, Alpian PDF only)
+- [x] Check which export formats Swisscard and Alpian offer (CSV or PDF only) (Eddie, #2: UBS and Swisscard CSV, Alpian PDF only; UBS later confirmed as MT940 + card CSV on #6)
 - [ ] Set the large-transaction threshold (default £250) and per-category budgets
 - [ ] Enter APR and promo end dates for each card and loan
 - [ ] Decide the category tree (start from a 12-category default?)
@@ -283,3 +282,8 @@ category need Eddie's sign-off first.
 | 2026-11-28 | M2 design §4.3: a transactions read is compared only with the newest same-day read of the same window (`from`/`to`), and `RawRecord.hash` includes the account id. An empty backfill window stops the backfill only once a row has been seen for that account. | Comparing across windows re-stored an unchanged recent window on every backfill day. Two accounts with identical payloads read at the same instant collided on the hash. A quiet savings account would have stopped backfilling at its first empty window and silently lost older history. | #16 task review of plan task 1.4 |
 | 2026-11-28 | The BankSync key no longer has to be limited to `banks:read` and `institutions:read`. It must hold `banks:read`, and may hold BankSync's other documented scopes, including the write ones. The connector itself stays GET-only on five paths. | Eddie, on #20: those scopes manage the connection to BankSync and aren't carried on to the bank connections. BankSync's scope list has nothing that moves money: `banks:write` links and unlinks banks, and the rest manage feeds, tables, dashboards and the workspace. | Issue #20; <https://banksync.io/docs/api/api-keys> |
 | 2026-11-29 | Nothing about the world or about Eddie is hardcoded. The reporting currency (GBP today) and time zone are settings. Converted amounts are `amount_reporting` with their `reporting_currency`, and FX rates name their quote currency. Merchant and country come from the provider's own fields, normalised by a package, else blank: the descriptor parsing and the institution-country fallback go. Trips use a dated home country instead of "the UK". The large-transaction threshold is a setting. Data model, pipeline stages 2, 3, 9 and 10, and net worth are updated. | Eddie, on #101: he may move country, travel or add an account in a new currency, and the spec set out his situation, not limits. Hardcoded lists (cities, merchants, currency exponents) are never complete, and maintained packages already do this. A guessed country is worse than none, because it would put foreign spend at home. No scope is dropped. | Issue #101; `docs/architecture.md` section 4a; `docs/decisions.md` (#101) |
+| 2026-11-29 | Trading 212 and Schwab come through BankSync, not their own APIs: the provider table, the connector count, accounts to open (14 BankSync connections, no Schwab app or T212 key), the consent lifecycle, the security line on the T212 key, milestone 3, costs and risks are updated. | Eddie on #5 ("banksync covers trading212") and #4 ("banksync covers the US accounts"). The branches that made this change were never opened as PRs. 14 banks fit BankSync Professional's 15. | Issues #4, #5; `docs/research/m3-remaining-connectors.md` §1–2 |
+| 2026-11-29 | `POST /imports` is built in M5 with Apple auth. M3 imports statements through the admin and a management command, using the same service. | `/api/v1` doesn't exist anywhere until auth lands (architecture §8), and an unauthenticated upload on the public service would weaken security. Nothing leaves v1. | `docs/specs/m3-remaining-connectors.md` §2, R4 |
+| 2026-11-29 | `Transaction` gains `original_amount` and `original_currency` (the purchase in its own currency, when a card file reports it), and `value_on` is listed. When the original currency is the reporting currency, FX uses that amount (`fx_source=card`). | Pipeline stage 3 already says a bank-reported card rate wins. Eddie uses CHF cards in London, so his GBP spend on them is then exact. | `docs/specs/m3-remaining-connectors.md` §4.4 |
+| 2026-11-29 | File imports keep posted rows from the last 12 months only, deduplicate by the bank's reference or by content plus position in the file, and refuse any file whose balances don't add up. | Swisscard's pending rows have no card-currency amount; full-history exports start with a carried balance; a PDF misread must never write rows. | `docs/specs/m3-remaining-connectors.md` §4.2–4.3, R5–R6 |
+| 2026-11-29 | Transfer matching: two legs in the same currency pair only when the amounts match exactly. The 2% band applies only across currencies. | A same-currency transfer that loses money on the way is a fee Eddie should see, not a transfer to hide. M2 built it this way (M2 design §4.6) but never logged it here. | `docs/specs/m2-enable-banking-ledger.md` §4.6; tracker #88 |

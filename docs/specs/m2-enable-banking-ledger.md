@@ -566,7 +566,7 @@ overall: those totals in GBP and in the account currency, the opening snapshot
 connection's status. A date range, not a month, because card statements don't follow
 calendar months.
 
-The admin gets a read-only **Reconciliation** page (`/admin/ledger/reconciliation/?from=&to=`)
+The admin gets a read-only **Reconciliation** page (`/admin/ledger/transaction/reconciliation/?from=&to=`)
 rendering it. It's behind IAP and the `ADMIN_EMAILS` allowlist like the rest of the admin.
 
 ### 4.9 Logging, errors and notifications

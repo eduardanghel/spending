@@ -57,7 +57,7 @@ Each app uses the same layout. Create a file only when something goes in it.
 | File / package | Holds | May import |
 | --- | --- | --- |
 | `models.py` | Schema and database-level invariants (constraints, `clean()` for single-row rules). No business workflows. | Django, `spending.money`, `spending.constraints`, its own app's `domain/` (for enums and constants the schema shares) |
-| `domain/` | **Pure** domain logic: plain functions and frozen dataclasses. Transfer matching, FX conversion, rule evaluation, trip detection and so on live here. | stdlib, `spending.money`, other `domain/` packages lower in the dependency order, and pure reference-data packages (section 4a). **Never** Django, the ORM, settings or network clients. |
+| `domain/` | **Pure** domain logic: plain functions and frozen dataclasses. Transfer matching, FX conversion, rule evaluation, trip detection and so on live here. | stdlib, `spending.money`, `spending.errors`, `connections.connectors.base` (the connector contract's dataclasses and `ConnectorError`), other `domain/` packages lower in the dependency order, and pure reference-data packages (section 4a). **Never** Django, the ORM, settings or network clients. |
 | `services.py` (or `services/`) | Use cases. Load rows, call `domain/`, write rows, inside `transaction.atomic()`. The only place that writes models outside migrations, the admin, and the IAP middleware's get-or-create of an admin `User` (section 9). | models, `domain/`, adapters |
 | `selectors.py` | Read queries returned as dataclasses or querysets for the API and admin. Totals are computed here or in `domain/`, never in serializers or views. | models, `domain/` |
 | `api/` | DRF views, serializers and URL patterns for `/api/v1`. Thin: validate input, call a service or selector, serialise the result. | services, selectors |
@@ -100,6 +100,11 @@ Money is always an `int` of minor units plus an ISO 4217 code. Never `float`.
   context wide enough to be exact, and rounds once, with `ROUND_HALF_EVEN`, to whole minor
   units of `to`. Nothing else multiplies money by a rate. Totals add up already-rounded
   `amount_reporting` values, so a total always equals the sum of its rows.
+- **A card's own amount wins.** When a provider reports the purchase in its own currency
+  (`Transaction.original_amount` + `original_currency`) and that currency is the
+  reporting currency, the FX stage takes `original_amount` as `amount_reporting`, with
+  `fx_source="card"`. That isn't a conversion, so nothing multiplies; the implied rate is
+  stored for display only.
 - `amount_reporting` NULL means "not converted yet". The FX stage fills it on every row,
   including rows already in the reporting currency (where it equals `amount`). A row whose
   `reporting_currency` isn't the current setting counts as not converted, so changing the
@@ -169,8 +174,15 @@ refunds → subscriptions → trips → budgets and alerts) run through the gene
 - Jobs run as `python -m spending.jobrun <command>`, which waits for the Cloud SQL proxy
   sidecar, runs the command, then tells the sidecar to quit, so the job always finishes.
 - The `daily` command runs its own list of tasks (FX fetch, subscription refresh,
-  digests, consent reminders, the 24-hour health check). Balance snapshots are the
-  `balances` sync stage, made from the balance reads ingest stores.
+  digests, consent and valuation reminders, the 24-hour health check). Balance snapshots
+  are the `balances` sync stage, made from the balance reads ingest stores, and the
+  `valuations` stage, made from manual valuations. Both write through
+  `ledger/services/snapshots.py`.
+- **File imports** enter the pipeline as ingest does: an upload stores the file untouched
+  as a `RawRecord(kind="file")`, and the `normalise` stage parses it. The import service
+  (`ledger/services/imports.py`) normalises its own record at once when the `sync` lock
+  is free, and otherwise leaves it to the sync. FX, transfers and flow kind run at the
+  next sync. `job_lock` lives in `spending/locks.py` so any app can take it.
 
 M1 ships the runner, the command wiring and an empty stage list. Each later milestone
 adds stages.
@@ -206,10 +218,20 @@ class Connector(Protocol):
     def fetch_balance(self, account_external_id: str) -> RawPayload | None: ...
 
 
-class FileImporter(Protocol):
+class FileImporter(Protocol):  # connections/connectors/files/base.py
+    format: str
+
     def detect(self, filename: str, head: bytes) -> bool: ...
-    def parse(self, data: bytes) -> list[RawPayload]: ...
+    def parse(self, data: bytes) -> Statement: ...  # connections.domain.statements
 ```
+
+File importers live in `connections/connectors/files/`, one module per file format, and
+may use parsing libraries (`mt-940`, `pdfplumber`, `csv`). `parse` is deterministic and
+does no I/O, so normalise can re-run it on a stored file. The checks and mappings that
+decide numbers (signs, balance checks, account keys, occurrence numbers) are pure
+functions in `connections/domain/statements.py`. A file whose balances don't add up is
+refused whole and nothing is stored. A file account's `external_id` is a hash of the
+file's own account identifier, never the identifier itself.
 
 Transactions are fetched per account and date window, because backfill needs windows.
 Balances are fetched per account. A connector raises `ConnectorError` (a `SafeError` with a
