@@ -5,9 +5,10 @@ and an Account Summary: four lines with an Opening and a Closing column. The act
 tables aren't read (their layout isn't known), so no rows are produced. Lines under an
 "Account Activity" heading are only counted, as `activity_ignored`, and never become money.
 
-The summary must add up in both columns: Brokerage Cash + Deposit Sweep + Total Securities
-= Portfolio Value. The closing Portfolio Value is the account's balance on the period's
-last day.
+Amounts carry a dollar sign, after the minus of a negative one (`-$1,234.56`, a margin
+debit, say). The summary must add up in both columns: Brokerage Cash + Deposit Sweep +
+Total Securities = Portfolio Value. The closing Portfolio Value is the account's balance on
+the period's last day.
 """
 
 import io
@@ -23,13 +24,15 @@ from connections.domain.statements import (
     StatementAccount,
     StatementBalance,
     StatementError,
-    parse_amount,
+    check_sum,
+    parse_symbol_amount,
     statement_account_id,
 )
 
 FORMAT = "robinhood_pdf"
 MAX_PAGES = 20
 CURRENCY = "USD"
+SYMBOL = "$"
 
 TITLE = "Account Summary"
 VALUE_LABEL = "Portfolio Value"
@@ -110,11 +113,9 @@ def _summary(first: list[Line], label: str, columns: tuple[int, int]) -> tuple[i
             cells[0].append(text)
         else:
             raise _Bad
-    texts = ["".join(cell) for cell in cells]
-    if not all(t.startswith("$") for t in texts):
-        raise _Bad  # also refuses a pound or euro statement, which would read as dollars
     try:
-        opening, closing = (parse_amount(t, CURRENCY) for t in texts)
+        # The dollar sign is required, so a pound or euro statement isn't read as dollars.
+        opening, closing = (parse_symbol_amount("".join(c), SYMBOL, CURRENCY) for c in cells)
     except ValueError:
         raise _Bad from None
     return opening, closing
@@ -148,7 +149,7 @@ def _read(pdf: Any) -> Statement:
     value = _summary(first, VALUE_LABEL, columns)
     parts = [_summary(first, label, columns) for label in PARTS]
     for column in (0, 1):
-        if sum(part[column] for part in parts) != value[column]:
+        if not check_sum([part[column] for part in parts], value[column]):
             raise _Mismatch
     account = StatementAccount(
         external_id=statement_account_id(FORMAT, identifier),

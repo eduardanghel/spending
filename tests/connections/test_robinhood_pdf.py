@@ -81,6 +81,7 @@ SUMMARY: list[tuple[str, str, str]] = [
 def drawn(summary: list[tuple[str, str, str]], opening_x: float = 311.8, third: str = "") -> bytes:
     """The fixture's page 1 layout with other summary lines."""
     pdf = FPDF(unit="pt")
+    pdf.core_fonts_encoding = "windows-1252"  # so a euro sign can be drawn
     pdf.set_font("Helvetica", size=10)
     pdf.add_page()
     pdf.text(56.7, 70, "Account Summary")
@@ -128,3 +129,55 @@ def test_a_third_column_is_not_read_as_the_closing_value() -> None:
 def test_a_pound_statement_is_not_read_as_dollars() -> None:
     pounds = [(label, o.replace("$", "£"), c.replace("$", "£")) for label, o, c in SUMMARY]
     assert refusal(drawn(pounds)) == "bad_file"
+
+
+def test_a_negative_cash_balance_that_adds_up_imports() -> None:
+    # A margin debit: the cash line is below zero and the parts still add up.
+    summary = [
+        ("Brokerage Cash Balance", "-$150.00", "-$200.00"),
+        SUMMARY[1],
+        SUMMARY[2],
+        ("Portfolio Value", "$780.00", "$834.56"),
+    ]
+    [account] = ROBINHOOD_PDF_IMPORTER.parse(drawn(summary)).accounts
+    assert account.closing == StatementBalance(date(2026, 10, 31), 83456, "USD")
+
+
+def test_a_negative_portfolio_value_imports() -> None:
+    summary = [
+        ("Brokerage Cash Balance", "-$1,500.00", "-$2,000.00"),
+        SUMMARY[1],
+        SUMMARY[2],
+        ("Portfolio Value", "-$570.00", "-$965.44"),
+    ]
+    [account] = ROBINHOOD_PDF_IMPORTER.parse(drawn(summary)).accounts
+    assert account.closing == StatementBalance(date(2026, 10, 31), -96544, "USD")
+
+
+@pytest.mark.parametrize(
+    ("cash", "value"),
+    [
+        ("-$200.00", "$1,234.56"),  # the sign ignored: the total still counts it as cash
+        ("-$200.00", "$834.57"),  # one cent off
+        ("$200.00", "$834.56"),  # the sign lost from the part
+    ],
+)
+def test_a_negative_part_that_does_not_add_up_is_refused(cash: str, value: str) -> None:
+    summary = [
+        ("Brokerage Cash Balance", "$150.00", cash),
+        SUMMARY[1],
+        SUMMARY[2],
+        ("Portfolio Value", "$1,080.00", value),
+    ]
+    assert refusal(drawn(summary)) == "balance_mismatch"
+
+
+@pytest.mark.parametrize("cash", ["-£200.00", "£-200.00", "-€200.00", "$-200.00", "-200.00"])
+def test_a_negative_value_in_another_currency_or_layout_is_bad(cash: str) -> None:
+    summary = [
+        ("Brokerage Cash Balance", "$150.00", cash),
+        SUMMARY[1],
+        SUMMARY[2],
+        ("Portfolio Value", "$1,080.00", "$834.56"),
+    ]
+    assert refusal(drawn(summary)) == "bad_file"
