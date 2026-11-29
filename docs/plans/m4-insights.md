@@ -524,11 +524,11 @@ the Apple sign-in settings, then clear the first inbox.
   `month_summary(month: date, *, today: date) -> MonthSummary`; `budget_limits(month: date) -> dict[int, tuple[int, str]]` (rolled forward);
   `BudgetLine(category_id, limit, currency, spent, percent: int | None, status: Literal["ok", "currency_mismatch"])`.
 
-- [ ] **Step 1: Write failing tests**: `test_percent_rounds_down` (799/1000 → 79), `test_zero_limit_percent_none`, `test_budgets_roll_forward`, `test_currency_mismatch_line`, `test_month_summary_uses_local_month` (`TIME_ZONE=Europe/London`, a row booked on the 1st), and `test_previous_month_same_day` (31 March compared with 28 February when February is shorter).
-- [ ] **Step 2: Run** `uv run pytest tests/insights -q -k "budget or summary"`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Totals come from `ledger.domain.totals`, and the selector does no arithmetic beyond calling them.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Summarise the month against its budgets".
+- [x] **Step 1: Write failing tests**: `test_percent_rounds_down` (799/1000 → 79), `test_zero_limit_percent_none`, `test_budgets_roll_forward`, `test_currency_mismatch_line`, `test_month_summary_uses_local_month` (`TIME_ZONE=Europe/London`, a row booked on the 1st), and `test_previous_month_same_day` (31 March compared with 28 February when February is shorter).
+- [x] **Step 2: Run** `uv run pytest tests/insights -q -k "budget or summary"`. Expected: FAIL.
+- [x] **Step 3: Implement.** Totals come from `ledger.domain.totals`, and the selector does no arithmetic beyond calling them.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Summarise the month against its budgets".
 
 ### Task 7.3: Alerts stage
 

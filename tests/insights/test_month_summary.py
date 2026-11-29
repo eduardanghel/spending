@@ -1,0 +1,170 @@
+import datetime as dt
+from unittest import mock
+
+import pytest
+from django.test import override_settings
+from django.utils import timezone
+
+from connections.models import Account, Connection, Institution
+from insights.models import Budget
+from insights.selectors import budget_limits, month_summary
+from ledger.models import Category, Transaction
+
+pytestmark = pytest.mark.django_db
+
+_n = 0
+
+
+@pytest.fixture
+def account() -> Account:
+    inst = Institution.objects.create(name="Bank", country="GB", connector_type="file")
+    conn = Connection.objects.create(institution=inst, status="active")
+    return Account.objects.create(
+        connection=conn, external_id="a", name="Main", type="current", currency="GBP"
+    )
+
+
+def _txn(
+    account: Account,
+    on: dt.date,
+    amount: int,
+    *,
+    category: Category | None = None,
+    kind: str = "spend",
+    status: str = "booked",
+    converted: bool = True,
+) -> Transaction:
+    global _n
+    _n += 1
+    return Transaction.objects.create(
+        account=account,
+        dedupe_hash=f"h{_n}",
+        booked_on=on,
+        amount=amount,
+        currency="GBP",
+        amount_reporting=amount if converted else None,
+        reporting_currency="GBP" if converted else "",
+        flow_kind=kind,
+        status=status,
+        category=category,
+    )
+
+
+def _budget(category: Category, month: dt.date, limit: int, currency: str = "GBP") -> None:
+    Budget.objects.create(category=category, month=month, limit=limit, currency=currency)
+
+
+def test_budgets_roll_forward() -> None:
+    a = Category.objects.create(name="A")
+    b = Category.objects.create(name="B")
+    c = Category.objects.create(name="C")
+    _budget(a, dt.date(2026, 1, 1), 100)
+    _budget(c, dt.date(2026, 1, 1), 70)
+    _budget(a, dt.date(2026, 3, 1), 300)
+    _budget(b, dt.date(2026, 3, 1), 50, "EUR")
+    assert budget_limits(dt.date(2026, 2, 1)) == {a.id: (100, "GBP"), c.id: (70, "GBP")}
+    assert budget_limits(dt.date(2026, 3, 1)) == {a.id: (300, "GBP"), b.id: (50, "EUR")}
+    # March and April hold exactly March's rows: C, set only in January, is not carried on.
+    assert budget_limits(dt.date(2026, 4, 1)) == {a.id: (300, "GBP"), b.id: (50, "EUR")}
+    assert c.id not in budget_limits(dt.date(2026, 3, 1))
+    assert c.id not in budget_limits(dt.date(2026, 4, 1))
+    assert budget_limits(dt.date(2025, 12, 1)) == {}
+
+
+def test_previous_month_same_day(account: Account) -> None:
+    _txn(account, dt.date(2026, 2, 28), -700)
+    _txn(account, dt.date(2026, 2, 10), -300)
+    _txn(account, dt.date(2026, 3, 31), -50)
+    s = month_summary(dt.date(2026, 3, 1), today=dt.date(2026, 3, 31))
+    assert s.previous_spend_to_date == 1000
+    assert s.totals.spend == 50
+
+
+def test_previous_month_leap_year_and_mid_month(account: Account) -> None:
+    _txn(account, dt.date(2028, 2, 29), -700)
+    _txn(account, dt.date(2028, 2, 10), -300)
+    s = month_summary(dt.date(2028, 3, 1), today=dt.date(2028, 3, 31))
+    assert s.previous_spend_to_date == 1000
+    s = month_summary(dt.date(2028, 3, 1), today=dt.date(2028, 3, 15))
+    assert s.previous_spend_to_date == 300
+
+
+def test_past_month_uses_whole_month(account: Account) -> None:
+    _txn(account, dt.date(2026, 1, 31), -400)
+    _txn(account, dt.date(2026, 2, 1), -900)
+    s = month_summary(dt.date(2026, 1, 1), today=dt.date(2026, 3, 5))
+    assert s.totals.spend == 400
+
+
+def test_future_rows_excluded(account: Account) -> None:
+    _txn(account, dt.date(2026, 3, 20), -400)
+    s = month_summary(dt.date(2026, 3, 1), today=dt.date(2026, 3, 10))
+    assert s.totals.spend == 0
+
+
+@override_settings(TIME_ZONE="Europe/London", USE_TZ=True)
+def test_month_summary_uses_local_month(account: Account) -> None:
+    # 23:30 UTC on 31 March is 00:30 BST on 1 April, so the local month is April.
+    _txn(account, dt.date(2026, 4, 1), -123)
+    _txn(account, dt.date(2026, 3, 31), -999)
+    now = dt.datetime(2026, 3, 31, 23, 30, tzinfo=dt.UTC)
+    with mock.patch("django.utils.timezone.now", return_value=now):
+        today = timezone.localdate()
+    assert today == dt.date(2026, 4, 1)
+    s = month_summary(today.replace(day=1), today=today)
+    assert s.totals.spend == 123
+
+
+def test_categories_top_and_budget_lines(account: Account) -> None:
+    parent = Category.objects.create(name="Food")
+    child = Category.objects.create(name="Cafes", parent=parent)
+    other = Category.objects.create(name="Fun")
+    _txn(account, dt.date(2026, 3, 2), -600, category=child)
+    _txn(account, dt.date(2026, 3, 3), -100, category=parent)
+    _txn(account, dt.date(2026, 3, 4), -700, category=other)
+    _txn(account, dt.date(2026, 3, 5), -50)
+    _txn(account, dt.date(2026, 3, 5), -80, status="pending")
+    _txn(account, dt.date(2026, 3, 5), -80, converted=False)
+    _txn(account, dt.date(2026, 3, 6), -10, kind="transfer")
+    _budget(parent, dt.date(2026, 3, 1), 1000)
+    s = month_summary(dt.date(2026, 3, 1), today=dt.date(2026, 3, 31))
+    assert s.by_category == {child.id: 600, parent.id: 700, other.id: 700, None: 50}
+    assert s.top_categories == sorted(
+        [(parent.id, 700), (other.id, 700), (None, 50)],
+        key=lambda kv: (-kv[1], kv[0] is None, kv[0] or 0),
+    )
+    assert s.top_categories[-1] == (None, 50)
+    assert s.uncategorised == 1
+    (line,) = s.budgets
+    assert (line.category_id, line.spent, line.percent) == (parent.id, 700, 70)
+    assert sum(v for k, v in s.top_categories) == s.totals.spend
+
+
+def test_parent_and_child_budgets_tracked_separately(account: Account) -> None:
+    parent = Category.objects.create(name="Food")
+    child = Category.objects.create(name="Cafes", parent=parent)
+    _txn(account, dt.date(2026, 3, 2), -600, category=child)
+    _txn(account, dt.date(2026, 3, 3), -100, category=parent)
+    _budget(parent, dt.date(2026, 3, 1), 1400)
+    _budget(child, dt.date(2026, 3, 1), 800)
+    s = month_summary(dt.date(2026, 3, 1), today=dt.date(2026, 3, 31))
+    lines = {line.category_id: line for line in s.budgets}
+    assert (lines[child.id].spent, lines[child.id].percent) == (600, 75)
+    assert (lines[parent.id].spent, lines[parent.id].percent) == (700, 50)
+
+
+def test_top_categories_capped_at_five(account: Account) -> None:
+    for i in range(7):
+        c = Category.objects.create(name=f"C{i}")
+        _txn(account, dt.date(2026, 3, 2), -(100 + i), category=c)
+    s = month_summary(dt.date(2026, 3, 1), today=dt.date(2026, 3, 31))
+    assert len(s.top_categories) == 5
+    assert s.top_categories[0][1] == 106
+
+
+def test_top_categories_tie_puts_uncategorised_last(account: Account) -> None:
+    cat = Category.objects.create(name="Tied")
+    _txn(account, dt.date(2026, 3, 2), -500)
+    _txn(account, dt.date(2026, 3, 2), -500, category=cat)
+    s = month_summary(dt.date(2026, 3, 1), today=dt.date(2026, 3, 31))
+    assert s.top_categories == [(cat.id, 500), (None, 500)]

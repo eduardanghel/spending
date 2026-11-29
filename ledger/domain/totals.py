@@ -71,6 +71,11 @@ def _spend_value(row: TotalRow, currency: str) -> int | None:
     return None
 
 
+def contributes_to_spend(row: TotalRow, currency: str) -> bool:
+    """True if the row adds to spend, by the same rules as `totals`."""
+    return _spend_value(row, currency) is not None
+
+
 def totals(rows: Iterable[TotalRow], *, currency: str) -> Totals:
     spend = income = unconverted = pending_excluded = needs_review = 0
     moved = dict.fromkeys(MOVED_KINDS, 0)
