@@ -574,11 +574,11 @@ the Apple sign-in settings, then clear the first inbox.
   `NetWorthDay(day: date, total: int, by_group: dict[str, int], by_country: dict[str, int], accounts: int, unconverted: int)`,
   `series(points, accounts, *, start: date, end: date, currency: str) -> list[NetWorthDay]`; `GROUP_OF = {"current": "cash", "savings": "cash", "broker": "investments", "pension": "pension", "card": "cards", "loan": "loans"}`.
 
-- [ ] **Step 1: Write failing tests**: `test_carry_forward_between_snapshots`, `test_nothing_before_first_snapshot`, `test_inactive_stops_after_last_snapshot`, `test_unconverted_counted_not_zero`, `test_breakdowns_sum_to_total` (a seeded random loop), `test_card_negative_reduces_total`, `test_empty_day_has_zero_accounts`.
-- [ ] **Step 2: Run** `uv run pytest tests/insights/domain/test_networth.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** in one pass over the days with each account's latest point.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Build a daily net-worth series from balance snapshots".
+- [x] **Step 1: Write failing tests**: `test_carry_forward_between_snapshots`, `test_nothing_before_first_snapshot`, `test_inactive_stops_after_last_snapshot`, `test_unconverted_counted_not_zero`, `test_breakdowns_sum_to_total` (a seeded random loop), `test_card_negative_reduces_total`, `test_empty_day_has_zero_accounts`.
+- [x] **Step 2: Run** `uv run pytest tests/insights/domain/test_networth.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement** in one pass over the days with each account's latest point.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Build a daily net-worth series from balance snapshots".
 
 ### Task 8.2: Selector and acceptance
 
@@ -587,10 +587,10 @@ the Apple sign-in settings, then clear the first inbox.
 - Test: `tests/insights/test_networth_selector.py`
 - Create: `tests/acceptance/test_insights_networth.py`
 
-- [ ] **Step 1: Write failing DB tests**: `test_selector_matches_domain` and `test_points_before_start_seed_carry_forward` (a snapshot 10 days before `start` counts from day one). Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Write** the acceptance test `test_net_worth_on_staging`. Use synthetic accounts: current +1,000.00 (snapshot 5 days ago), card −200.00 (snapshot 3 days ago) and pension +5,000.00 (via `ManualValuation` 4 days ago, then `ValuationsStage`), all in the reporting currency. Run `net_worth(today-5, today, account_ids=...)` and assert the totals per day, from today−5 to today, are 1000.00, 6000.00, 5800.00, 5800.00, 5800.00 and 5800.00, in minor units. The pension counts from its own `as_of` day, because `ValuationsStage` writes the snapshot on that day.
-- [ ] **Step 3: Run** `make check`. Expected: PASS.
-- [ ] **Step 4: Commit** "Serve net worth over time and check it on staging".
+- [x] **Step 1: Write failing DB tests**: `test_selector_matches_domain` and `test_points_before_start_seed_carry_forward` (a snapshot 10 days before `start` counts from day one). Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Write** the acceptance test `test_net_worth_on_staging`. Use synthetic accounts: current +1,000.00 (snapshot 5 days ago), card −200.00 (snapshot 3 days ago) and pension +5,000.00 (via `ManualValuation` 4 days ago, then `ValuationsStage`), all in the reporting currency. Run `net_worth(today-5, today, account_ids=...)` and assert the totals per day, from today−5 to today, are 1000.00, 6000.00, 5800.00, 5800.00, 5800.00 and 5800.00, in minor units. The pension counts from its own `as_of` day, because `ValuationsStage` writes the snapshot on that day.
+- [x] **Step 3: Run** `make check`. Expected: PASS.
+- [x] **Step 4: Commit** "Serve net worth over time and check it on staging".
 
 ## Chunk 9: Debt view
 
