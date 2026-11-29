@@ -171,6 +171,23 @@ REST_FRAMEWORK = {
     "UNAUTHENTICATED_USER": None,
 }
 
+
+def parse_large_transaction(raw: str) -> int:
+    """Smallest spend, in minor units of the reporting currency, that triggers an alert."""
+    try:
+        minor = int(raw)
+    except ValueError as exc:
+        raise ImproperlyConfigured(f"LARGE_TRANSACTION_MINOR: {raw!r} is not a number") from exc
+    if minor < 1:
+        raise ImproperlyConfigured("LARGE_TRANSACTION_MINOR must be at least 1")
+    return minor
+
+
+# A new booked spend at or above this (default 250.00 in a two-decimal currency) is flagged.
+LARGE_TRANSACTION_MINOR = parse_large_transaction(
+    os.environ.get("LARGE_TRANSACTION_MINOR", "25000")
+)
+
 USE_I18N = True
 USE_TZ = True
 

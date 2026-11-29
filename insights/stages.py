@@ -1,9 +1,9 @@
-"""Stage wrappers for manual valuations: the sync stage and the daily reminder task."""
+"""Insights stage wrappers: valuations, subscriptions and alerts, plus the daily reminder task."""
 
 from django.utils import timezone
 
 from connections.models import Account
-from insights.services.alerts import queue_promo_warnings
+from insights.services.alerts import queue_alerts, queue_promo_warnings
 from insights.services.subscriptions import refresh_subscriptions
 from insights.services.valuations import queue_valuation_reminders, snapshot_valuations
 from ledger.pipeline import StageContext, StageResult
@@ -42,6 +42,15 @@ class SubscriptionsStage:
 
     def run(self, ctx: StageContext) -> StageResult:
         return refresh_subscriptions(ctx, today=timezone.localdate())
+
+
+class AlertsStage:
+    """Queue budget-threshold and large-transaction notifications (spec S4.8)."""
+
+    name = "alerts"
+
+    def run(self, ctx: StageContext) -> StageResult:
+        return StageResult(self.name, True, queue_alerts(ctx, now=timezone.now()))
 
 
 class PromoWarningsTask:

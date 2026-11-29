@@ -44,6 +44,16 @@ variable "valuation_reminder_day" {
   }
 }
 
+variable "large_transaction_minor" {
+  type        = number
+  default     = 25000
+  description = "Smallest new spend, in minor units of the reporting currency, that raises a large-transaction alert."
+  validation {
+    condition     = var.large_transaction_minor == floor(var.large_transaction_minor) && var.large_transaction_minor >= 1
+    error_message = "large_transaction_minor must be a whole number of at least 1."
+  }
+}
+
 variable "reporting_currency" {
   type        = string
   default     = "GBP"

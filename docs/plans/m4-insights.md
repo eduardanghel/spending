@@ -541,11 +541,11 @@ the Apple sign-in settings, then clear the first inbox.
 - Produces: `queue_alerts(ctx: StageContext, *, now: datetime) -> dict[str, int]` (counts `budget_80`, `budget_100`, `large`).
   Payloads: budget `{"category_id", "month", "threshold", "spent", "limit", "currency"}`, and large `{"transaction_id"}`.
 
-- [ ] **Step 1: Write failing tests**: `test_80_and_100_once_each_per_month`, `test_both_thresholds_in_one_run`, `test_rerun_adds_nothing`, `test_large_new_row_once`, `test_backfill_queues_nothing` (500 rows created now but booked 30–365 days ago, all above the threshold, give 0), `test_old_created_row_not_alerted`, `test_threshold_is_inclusive`.
-- [ ] **Step 2: Run** `uv run pytest tests/insights/test_alerts.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** with `Notification.objects.get_or_create(dedupe_key=...)` as in `insights/services/valuations.py`.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Queue budget and large-transaction alerts once each".
+- [x] **Step 1: Write failing tests**: `test_80_and_100_once_each_per_month`, `test_both_thresholds_in_one_run`, `test_rerun_adds_nothing`, `test_large_new_row_once`, `test_backfill_queues_nothing` (500 rows created now but booked 30–365 days ago, all above the threshold, give 0), `test_old_created_row_not_alerted`, `test_threshold_is_inclusive`.
+- [x] **Step 2: Run** `uv run pytest tests/insights/test_alerts.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement** with `Notification.objects.get_or_create(dedupe_key=...)` as in `insights/services/valuations.py`.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Queue budget and large-transaction alerts once each".
 
 ### Task 7.4: Digests and acceptance
 

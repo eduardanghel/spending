@@ -199,6 +199,7 @@ def test_real_stage_lists_include_valuations_and_reminders() -> None:
         "categorise",
         "subscriptions",
         "trips",
+        "alerts",
     ]
     assert [s.name for s in stages.DAILY_TASKS][-3:] == [
         "valuation_reminders",

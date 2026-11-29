@@ -20,6 +20,7 @@ STAGE_NAMES = [
     "categorise",
     "subscriptions",
     "trips",
+    "alerts",
 ]
 
 

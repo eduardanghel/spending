@@ -275,4 +275,5 @@ def test_sync_stages_follow_the_spec_order() -> None:
         "categorise",
         "subscriptions",
         "trips",
+        "alerts",
     ]
