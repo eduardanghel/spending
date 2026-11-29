@@ -731,8 +731,8 @@ the Apple sign-in settings, then clear the first inbox.
 - Produces: `GET /api/v1/transactions` items `{id, booked_on, merchant, amount{amount,currency}, amount_reporting{...}|null, original{...}|null, fx_rate (string)|null, fx_source, flow_kind, category, category_source, trip, account{id,name}, status, needs_review}`.
   `GET /api/v1/connections` returns `{id, institution, status, last_synced_at, consent_expires_at, last_error_code}`. `last_error` is shown only as its code token, never free text.
 
-- [ ] **Step 1: Write failing tests**: `test_cursor_pages_are_stable_with_equal_dates`, `test_filters_and`, `test_q_matches_merchant_or_description_case_insensitive`, `test_fx_rate_is_string`, `test_connections_hide_free_text_error`. Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Commit** "Serve transactions and connection health".
+- [x] **Step 1: Write failing tests**: `test_cursor_pages_are_stable_with_equal_dates`, `test_filters_and`, `test_q_matches_merchant_or_description_case_insensitive`, `test_fx_rate_is_string`, `test_connections_hide_free_text_error`. Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Commit** "Serve transactions and connection health".
 
 ### Task 11.4: Acceptance
 

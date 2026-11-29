@@ -6,5 +6,7 @@ from drf_spectacular.views import SpectacularAPIView
 urlpatterns: list[URLPattern | URLResolver] = [
     path("auth/", include("identity.api.urls")),
     path("", include("insights.api.urls")),
+    path("", include("ledger.api.urls")),
+    path("", include("connections.api.urls")),
     path("schema", SpectacularAPIView.as_view(), name="schema"),
 ]

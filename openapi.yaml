@@ -97,6 +97,22 @@ paths:
               schema:
                 $ref: '#/components/schemas/Refusal'
           description: ''
+  /api/v1/connections:
+    get:
+      operationId: connections
+      tags:
+      - connections
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ConnectionHealth'
+          description: ''
   /api/v1/summary:
     get:
       operationId: summary
@@ -116,6 +132,61 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Summary'
+          description: ''
+  /api/v1/transactions:
+    get:
+      operationId: transactions
+      parameters:
+      - in: query
+        name: account
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+      - in: query
+        name: category
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+      - name: cursor
+        required: false
+        in: query
+        description: Opaque cursor from the previous page's `next` link.
+        schema:
+          type: string
+      - name: limit
+        required: false
+        in: query
+        description: Rows per page, at most 100.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      - in: query
+        name: q
+        schema:
+          type: string
+          maxLength: 100
+      - in: query
+        name: trip
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+      tags:
+      - transactions
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedTransactionList'
           description: ''
   /api/v1/widget:
     get:
@@ -143,6 +214,9 @@ components:
       required:
       - identity_token
       - nonce
+    BlankEnum:
+      enum:
+      - ''
     Budget:
       type: object
       properties:
@@ -162,13 +236,21 @@ components:
           type: integer
           nullable: true
         status:
-          $ref: '#/components/schemas/StatusEnum'
+          $ref: '#/components/schemas/BudgetStatusEnum'
       required:
       - category
       - limit
       - percent
       - spent
       - status
+    BudgetStatusEnum:
+      enum:
+      - ok
+      - currency_mismatch
+      type: string
+      description: |-
+        * `ok` - ok
+        * `currency_mismatch` - currency_mismatch
     CategoryRef:
       type: object
       properties:
@@ -180,6 +262,76 @@ components:
       required:
       - id
       - name
+    CategorySourceEnum:
+      enum:
+      - rule
+      - model
+      - manual
+      - refund
+      type: string
+      description: |-
+        * `` - Not yet categorised
+        * `rule` - Rule
+        * `model` - Model
+        * `manual` - Manual
+        * `refund` - Refund
+    ConnectionHealth:
+      type: object
+      properties:
+        id:
+          type: integer
+        institution:
+          type: string
+        status:
+          type: string
+        last_synced_at:
+          type: string
+          format: date-time
+          nullable: true
+        consent_expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_error_code:
+          type: string
+          nullable: true
+      required:
+      - consent_expires_at
+      - id
+      - institution
+      - last_error_code
+      - last_synced_at
+      - status
+    FlowKindEnum:
+      enum:
+      - spend
+      - income
+      - transfer
+      - saving_investing
+      - refund
+      - fee
+      - interest
+      - debt_repayment
+      type: string
+      description: |-
+        * `spend` - Spend
+        * `income` - Income
+        * `transfer` - Transfer
+        * `saving_investing` - Saving / investing
+        * `refund` - Refund
+        * `fee` - Fee
+        * `interest` - Interest
+        * `debt_repayment` - Debt repayment
+    FxSourceEnum:
+      enum:
+      - none
+      - ecb
+      - card
+      type: string
+      description: |-
+        * `none` - Already in the reporting currency
+        * `ecb` - ECB reference rate
+        * `card` - Card scheme rate
     Me:
       type: object
       properties:
@@ -204,6 +356,33 @@ components:
       required:
       - amount
       - currency
+    PaginatedTransactionList:
+      type: object
+      required:
+      - results
+      properties:
+        next:
+          type: string
+          nullable: true
+          format: uri
+        previous:
+          type: string
+          nullable: true
+          format: uri
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Transaction'
+    Ref:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+      required:
+      - id
+      - name
     RefreshBody:
       type: object
       properties:
@@ -218,14 +397,6 @@ components:
           type: string
       required:
       - detail
-    StatusEnum:
-      enum:
-      - ok
-      - currency_mismatch
-      type: string
-      description: |-
-        * `ok` - ok
-        * `currency_mismatch` - currency_mismatch
     Summary:
       type: object
       properties:
@@ -313,6 +484,93 @@ components:
       - id
       - name
       - spend
+    Transaction:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        booked_on:
+          type: string
+          format: date
+          readOnly: true
+        merchant:
+          type: string
+          readOnly: true
+        amount:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        amount_reporting:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        original:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        fx_rate:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,10}(?:\.\d{0,10})?$
+          nullable: true
+        fx_source:
+          allOf:
+          - $ref: '#/components/schemas/FxSourceEnum'
+          readOnly: true
+        flow_kind:
+          allOf:
+          - $ref: '#/components/schemas/FlowKindEnum'
+          readOnly: true
+        category:
+          allOf:
+          - $ref: '#/components/schemas/Ref'
+          nullable: true
+        category_source:
+          readOnly: true
+          oneOf:
+          - $ref: '#/components/schemas/CategorySourceEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+        trip:
+          allOf:
+          - $ref: '#/components/schemas/Ref'
+          nullable: true
+        account:
+          $ref: '#/components/schemas/Ref'
+        status:
+          allOf:
+          - $ref: '#/components/schemas/TransactionStatusEnum'
+          readOnly: true
+        needs_review:
+          type: boolean
+          readOnly: true
+      required:
+      - account
+      - amount
+      - amount_reporting
+      - booked_on
+      - category
+      - category_source
+      - flow_kind
+      - fx_rate
+      - fx_source
+      - id
+      - merchant
+      - needs_review
+      - original
+      - status
+      - trip
+    TransactionStatusEnum:
+      enum:
+      - pending
+      - booked
+      type: string
+      description: |-
+        * `pending` - Pending
+        * `booked` - Booked
     Widget:
       type: object
       properties:
