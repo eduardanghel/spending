@@ -506,11 +506,11 @@ the Apple sign-in settings, then clear the first inbox.
   `spend_by_category(rows: Iterable[CategoryRow], *, parents: Mapping[int, int | None], currency: str) -> dict[int | None, int]`.
   It holds each child's own spend and each top-level category's rolled-up spend, and `None` is uncategorised.
 
-- [ ] **Step 1: Write failing tests**: `test_top_level_plus_none_equals_spend_total` (a property-style loop over 200 seeded random row sets built with `random.Random(n)`, mixing kinds, signs, pending and unconverted rows), `test_refund_nets_its_category`, `test_child_rolls_up_into_parent`.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/domain/test_totals.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** by reusing `totals()`'s kind rules through one shared helper `_spend_value(row, currency) -> int | None`, so the two can't drift.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Break spend down by category with the same rules as the total".
+- [x] **Step 1: Write failing tests**: `test_top_level_plus_none_equals_spend_total` (a property-style loop over 200 seeded random row sets built with `random.Random(n)`, mixing kinds, signs, pending and unconverted rows), `test_refund_nets_its_category`, `test_child_rolls_up_into_parent`.
+- [x] **Step 2: Run** `uv run pytest tests/ledger/domain/test_totals.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement** by reusing `totals()`'s kind rules through one shared helper `_spend_value(row, currency) -> int | None`, so the two can't drift.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Break spend down by category with the same rules as the total".
 
 ### Task 7.2: Month summary selector
 
@@ -524,11 +524,11 @@ the Apple sign-in settings, then clear the first inbox.
   `month_summary(month: date, *, today: date) -> MonthSummary`; `budget_limits(month: date) -> dict[int, tuple[int, str]]` (rolled forward);
   `BudgetLine(category_id, limit, currency, spent, percent: int | None, status: Literal["ok", "currency_mismatch"])`.
 
-- [ ] **Step 1: Write failing tests**: `test_percent_rounds_down` (799/1000 → 79), `test_zero_limit_percent_none`, `test_budgets_roll_forward`, `test_currency_mismatch_line`, `test_month_summary_uses_local_month` (`TIME_ZONE=Europe/London`, a row booked on the 1st), and `test_previous_month_same_day` (31 March compared with 28 February when February is shorter).
-- [ ] **Step 2: Run** `uv run pytest tests/insights -q -k "budget or summary"`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Totals come from `ledger.domain.totals`, and the selector does no arithmetic beyond calling them.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Summarise the month against its budgets".
+- [x] **Step 1: Write failing tests**: `test_percent_rounds_down` (799/1000 → 79), `test_zero_limit_percent_none`, `test_budgets_roll_forward`, `test_currency_mismatch_line`, `test_month_summary_uses_local_month` (`TIME_ZONE=Europe/London`, a row booked on the 1st), and `test_previous_month_same_day` (31 March compared with 28 February when February is shorter).
+- [x] **Step 2: Run** `uv run pytest tests/insights -q -k "budget or summary"`. Expected: FAIL.
+- [x] **Step 3: Implement.** Totals come from `ledger.domain.totals`, and the selector does no arithmetic beyond calling them.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Summarise the month against its budgets".
 
 ### Task 7.3: Alerts stage
 
@@ -541,11 +541,11 @@ the Apple sign-in settings, then clear the first inbox.
 - Produces: `queue_alerts(ctx: StageContext, *, now: datetime) -> dict[str, int]` (counts `budget_80`, `budget_100`, `large`).
   Payloads: budget `{"category_id", "month", "threshold", "spent", "limit", "currency"}`, and large `{"transaction_id"}`.
 
-- [ ] **Step 1: Write failing tests**: `test_80_and_100_once_each_per_month`, `test_both_thresholds_in_one_run`, `test_rerun_adds_nothing`, `test_large_new_row_once`, `test_backfill_queues_nothing` (500 rows created now but booked 30–365 days ago, all above the threshold, give 0), `test_old_created_row_not_alerted`, `test_threshold_is_inclusive`.
-- [ ] **Step 2: Run** `uv run pytest tests/insights/test_alerts.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** with `Notification.objects.get_or_create(dedupe_key=...)` as in `insights/services/valuations.py`.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Queue budget and large-transaction alerts once each".
+- [x] **Step 1: Write failing tests**: `test_80_and_100_once_each_per_month`, `test_both_thresholds_in_one_run`, `test_rerun_adds_nothing`, `test_large_new_row_once`, `test_backfill_queues_nothing` (500 rows created now but booked 30–365 days ago, all above the threshold, give 0), `test_old_created_row_not_alerted`, `test_threshold_is_inclusive`.
+- [x] **Step 2: Run** `uv run pytest tests/insights/test_alerts.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement** with `Notification.objects.get_or_create(dedupe_key=...)` as in `insights/services/valuations.py`.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Queue budget and large-transaction alerts once each".
 
 ### Task 7.4: Digests and acceptance
 
@@ -554,11 +554,11 @@ the Apple sign-in settings, then clear the first inbox.
 - Test: `tests/insights/test_alerts.py`
 - Create: `tests/acceptance/test_insights_budgets.py`
 
-- [ ] **Step 1: Write failing tests**: `test_weekly_digest_local_sunday` (key `weekly:2026-W48` for 2026-11-29, nothing on a Monday), `test_month_end_on_first_for_previous_month` (2026-12-01 gives `month_end:2026-11`), and `test_digest_payload_has_totals_no_merchants`.
-- [ ] **Step 2: Run** `uv run pytest tests/insights/test_alerts.py -q`. Expected: FAIL. Then implement, and run again. Expected: PASS.
-- [ ] **Step 3: Write** the acceptance test `test_budget_alerts_on_staging`. Use a synthetic top-level category `f"Acceptance Budget {uuid}"` (`is_spend=True`) with a child, and a budget of 100.00 for this month. Add rows of −80.00 and then −25.00 (each created now, booked today), and run `FlowKindStage, AlertsStage` scoped after each. Assert exactly one `budget:<id>:<month>:80` and one `:100`, and that a third run adds none. Delete the notifications, budget, rows and categories.
-- [ ] **Step 4: Run** `make check`. Expected: PASS.
-- [ ] **Step 5: Commit** "Queue weekly and month-end digests and check budget alerts on staging".
+- [x] **Step 1: Write failing tests**: `test_weekly_digest_local_sunday` (key `weekly:2026-W48` for 2026-11-29, nothing on a Monday), `test_month_end_on_first_for_previous_month` (2026-12-01 gives `month_end:2026-11`), and `test_digest_payload_has_totals_no_merchants`.
+- [x] **Step 2: Run** `uv run pytest tests/insights/test_alerts.py -q`. Expected: FAIL. Then implement, and run again. Expected: PASS.
+- [x] **Step 3: Write** the acceptance test `test_budget_alerts_on_staging`. Use a synthetic top-level category `f"Acceptance Budget {uuid}"` (`is_spend=True`) with a child, and a budget of 100.00 for this month. Add rows of −80.00 and then −25.00 (each created now, booked today), and run `FlowKindStage, AlertsStage` scoped after each. Assert exactly one `budget:<id>:<month>:80` and one `:100`, and that a third run adds none. Delete the notifications, budget, rows and categories.
+- [x] **Step 4: Run** `make check`. Expected: PASS.
+- [x] **Step 5: Commit** "Queue weekly and month-end digests and check budget alerts on staging".
 
 ## Chunk 8: Net worth
 

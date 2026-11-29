@@ -1,6 +1,8 @@
 """The ordered stage lists the `sync` and `daily` commands run (spec S4.1 order)."""
 
 from insights.stages import (
+    AlertsStage,
+    DigestsTask,
     PromoWarningsTask,
     SubscriptionsStage,
     ValuationRemindersTask,
@@ -30,10 +32,12 @@ SYNC_STAGES: list[Stage] = [
     CategoriseStage(),
     SubscriptionsStage(),
     TripsStage(),
+    AlertsStage(),
 ]
 DAILY_TASKS: list[Stage] = [
     FxRatesTask(),
     ValuationRemindersTask(),
     SubscriptionsStage(),
     PromoWarningsTask(),
+    DigestsTask(),
 ]

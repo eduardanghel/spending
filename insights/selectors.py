@@ -1,15 +1,27 @@
 """Read layer for insights. Models and domain only (architecture section 3)."""
 
+from calendar import monthrange
 from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
 from django.conf import settings
+from django.db.models import Max
 
 from connections.models import Account, BalanceSnapshot
 from insights.domain import debt
+from insights.domain.budgets import BudgetLine, budget_lines
 from insights.domain.debt import Projection, Terms
 from insights.domain.networth import GROUP_OF, AccountMeta, NetWorthDay, SnapshotPoint, series
+from insights.models import Budget
+from ledger.domain.totals import (
+    CategoryRow,
+    Totals,
+    contributes_to_spend,
+    spend_by_category,
+    totals,
+)
+from ledger.models import Category, Transaction
 
 # Days back from today; None means from the earliest snapshot.
 RANGES: dict[str, int | None] = {"1m": 30, "3m": 91, "1y": 365, "all": None}
@@ -96,3 +108,85 @@ def debts(today: date, *, account_ids: Collection[int] | None = None) -> list[De
             )
         )
     return lines
+
+
+TOP_CATEGORY_COUNT = 5
+
+
+@dataclass(frozen=True, slots=True)
+class MonthSummary:
+    month: date
+    currency: str
+    totals: Totals
+    previous_spend_to_date: int
+    by_category: dict[int | None, int]
+    top_categories: list[tuple[int | None, int]]
+    budgets: list[BudgetLine]
+    uncategorised: int
+
+
+def budget_limits(month: date) -> dict[int, tuple[int, str]]:
+    """`month` must be the 1st. Its own budgets, else the newest earlier month's (not copied)."""
+    own = Budget.objects.filter(month=month)
+    if not own.exists():
+        latest = Budget.objects.filter(month__lt=month).aggregate(m=Max("month"))["m"]
+        if latest is None:
+            return {}
+        own = Budget.objects.filter(month=latest)
+    return {
+        cid: (limit, cur) for cid, limit, cur in own.values_list("category_id", "limit", "currency")
+    }
+
+
+def _category_rows(start: date, end: date) -> list[CategoryRow]:
+    values = Transaction.objects.filter(booked_on__gte=start, booked_on__lte=end).values_list(
+        "amount_reporting",
+        "reporting_currency",
+        "amount",
+        "flow_kind",
+        "status",
+        "needs_review",
+        "category_id",
+    )
+    return [CategoryRow(*v) for v in values]
+
+
+def totals_between(start: date, end: date) -> Totals:
+    """Totals over booked and pending rows from `start` to `end`, both included."""
+    return totals(_category_rows(start, end), currency=settings.REPORTING_CURRENCY)
+
+
+def month_summary(month: date, *, today: date) -> MonthSummary:
+    """Spend, income and budgets from the 1st of `month` up to today (or its last day)."""
+    currency = settings.REPORTING_CURRENCY
+    end = min(today, month.replace(day=monthrange(month.year, month.month)[1]))
+    rows = _category_rows(month, end)
+
+    prev_last = month - timedelta(days=1)
+    prev_start = prev_last.replace(day=1)
+    prev_end = prev_start.replace(day=min(end.day, prev_last.day))
+    previous = totals_between(prev_start, prev_end)
+
+    parents = dict(Category.objects.values_list("id", "parent_id"))
+    by_category = spend_by_category(rows, parents=parents, currency=currency)
+    ranked = sorted(
+        (
+            (key, value)
+            for key, value in by_category.items()
+            if value > 0 and (key is None or parents.get(key) is None)
+        ),
+        key=lambda kv: (-kv[1], kv[0] is None, kv[0] or 0),
+    )
+    uncategorised = sum(
+        1 for r in rows if r.category_id is None and contributes_to_spend(r, currency)
+    )
+    return MonthSummary(
+        month=month,
+        currency=currency,
+        totals=totals(rows, currency=currency),
+        previous_spend_to_date=previous.spend,
+        by_category=by_category,
+        top_categories=ranked[:TOP_CATEGORY_COUNT],
+        budgets=budget_lines(budget_limits(month), by_category, currency),
+        uncategorised=uncategorised,
+    )
