@@ -10,8 +10,8 @@ import csv
 import io
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime
 
+from connections.connectors.files.csv_support import Bad, parse_code, parse_date, parse_money
 from connections.domain.statements import (
     Rejected,
     Statement,
@@ -19,10 +19,8 @@ from connections.domain.statements import (
     StatementError,
     StatementRow,
     card_original,
-    parse_amount,
     statement_account_id,
 )
-from spending.money import currency_code
 
 FORMAT = "ubs_card_csv"
 
@@ -58,14 +56,6 @@ _ACCOUNT, _PURCHASED, _TEXT, _AMOUNT, _ORIGINAL, _CURRENCY, _DEBIT, _CREDIT, _BO
 _ACCOUNT_NUMBER = re.compile(r"[0-9][0-9 ]*", re.ASCII)  # the `Total` lines never match
 
 
-class _Bad(Exception):
-    """Internal: one row can't be read. Carries the `Rejected` reason."""
-
-    def __init__(self, reason: str) -> None:
-        self.reason = reason
-        super().__init__(reason)
-
-
 @dataclass(slots=True)
 class _Account:
     currency: str = ""
@@ -98,52 +88,31 @@ def _records(data: bytes) -> list[list[str]] | None:
         return None
 
 
-def _date(text: str) -> date:
-    try:
-        return datetime.strptime(text.strip(), "%d.%m.%Y").date()
-    except ValueError:
-        raise _Bad("bad_row") from None
-
-
-def _amount(text: str, currency: str) -> int:
-    try:
-        return parse_amount(text, currency)
-    except ValueError as error:
-        raise _Bad("bad_precision" if "decimal places" in str(error) else "bad_row") from None
-
-
-def _code(text: str) -> str:
-    try:
-        return currency_code(text.strip())
-    except ValueError:
-        raise _Bad("bad_currency") from None
-
-
 def _row(cells: list[str], account: _Account) -> StatementRow:
     if len(cells) != len(HEADERS):
-        raise _Bad("bad_row")
-    currency = _code(cells[_CURRENCY])
+        raise Bad("bad_row")
+    currency = parse_code(cells[_CURRENCY])
     if account.currency and currency != account.currency:
-        raise _Bad("bad_currency")
+        raise Bad("bad_currency")
     debit, credit = cells[_DEBIT].strip(), cells[_CREDIT].strip()
     if debit and credit:
-        raise _Bad("ambiguous_direction")
+        raise Bad("ambiguous_direction")
     if not debit and not credit:
-        raise _Bad("bad_row")
-    magnitude = _amount(debit or credit, currency)
+        raise Bad("bad_row")
+    magnitude = parse_money(debit or credit, currency)
     if magnitude < 0:
-        raise _Bad("bad_row")
+        raise Bad("bad_row")
     amount = -magnitude if debit else magnitude
     original_amount, original_currency = None, ""
     foreign = cells[_ORIGINAL].strip().upper()
     if foreign and foreign != currency:
-        code = _code(foreign)
-        original = abs(_amount(cells[_AMOUNT], code))
+        code = parse_code(foreign)
+        original = abs(parse_money(cells[_AMOUNT], code))
         original_amount, original_currency = card_original(amount, original, code, currency)
     description = " ".join(cells[_TEXT].split())
     return StatementRow(
-        booked_on=_date(cells[_BOOKED]),
-        value_on=_date(cells[_PURCHASED]),
+        booked_on=parse_date(cells[_BOOKED], "%d.%m.%Y"),
+        value_on=parse_date(cells[_PURCHASED], "%d.%m.%Y"),
         amount=amount,
         currency=currency,
         description=description,
@@ -180,7 +149,7 @@ class UbsCardCsvImporter:
             account = accounts.setdefault(number, _Account())
             try:
                 row = _row(cells, account)
-            except _Bad as bad:
+            except Bad as bad:
                 account.rejected.append(Rejected(index, bad.reason))
             else:
                 account.currency = account.currency or row.currency

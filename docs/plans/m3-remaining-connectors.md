@@ -477,15 +477,15 @@ CHF `3.00`, foreign GBP `2.60`; posted debit 05.10.2026 CHF `12.40`, no foreign;
 credit 07.10.2026 CHF `-10.00`; pending 09.10.2026 with blank `Currency` and `Amount`,
 foreign GBP `5.00`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - Three rows `[-300, -1240, +1000]`; merchant of the first is `"Cafe Uno"`, description
     `"Cafe Uno, LONDON"`; original `(-260, "GBP")` on the first only;
     `skipped["pending_skipped"] == 1`.
   - A `Debit` row with a negative amount, or a `Credit` row with a positive one, is
     `Rejected("amount_mismatch")`.
   - The same file saved with CRLF and a BOM parses identically.
-- [ ] **Step 2:** FAIL. **Step 3:** implement. Account key from `Card number`.
-- [ ] **Step 4:** PASS. **Step 5: Commit** `Import Swisscard CSV exports`.
+- [x] **Step 2:** FAIL. **Step 3:** implement. Account key from `Card number`.
+- [x] **Step 4:** PASS. **Step 5: Commit** `Import Swisscard CSV exports`.
 
 ### Task 3.5: The money test and acceptance checks for chunk 3
 
