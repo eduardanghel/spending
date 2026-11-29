@@ -38,6 +38,9 @@ class StatementRow:
     flow_hint: str = ""  # "" or a FlowHint value
     original_amount: int | None = None
     original_currency: str = ""
+    # The bank's reference, even when another row of the file shares it and so
+    # `external_id` is None. Normalise keys such rows against the stored ones.
+    reference: str = ""
 
 
 @dataclass(frozen=True, slots=True)

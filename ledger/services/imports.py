@@ -26,7 +26,7 @@ from connections.services.ingest import raw_hash, upsert_account
 from ledger.models import Transaction
 from ledger.pipeline import NormaliseError
 from ledger.services.failures import record_connection_ok
-from ledger.services.normalise import normalise_record, statement_keys
+from ledger.services.normalise import account_keys, normalise_record, statement_rows
 from spending.locks import job_lock
 
 logger = logging.getLogger(__name__)
@@ -97,7 +97,7 @@ def _import(
         counts.update(account.skipped)
         for rejected in account.rejected:
             counts[f"rejected_{rejected.reason}"] += 1
-    keys = statement_keys(statement, now, counts)
+    rows = statement_rows(statement, now, counts)
 
     digest = hashlib.sha256(data).hexdigest()
     with transaction.atomic():
@@ -124,7 +124,11 @@ def _import(
             accounts[account.external_id] = Account.objects.get(
                 connection=connection, external_id=account.external_id
             )
-        # Counted before normalising: a key that already exists is a duplicate.
+        # Keyed against the rows already stored, under the connection's lock, as normalise
+        # will key them. Counted before normalising: a key that already exists is a duplicate.
+        keys = {
+            ext: account_keys(accounts[ext], account_rows) for ext, account_rows in rows.items()
+        }
         counts["duplicates"] = _existing(accounts, keys)
 
     normalised = failed = False
@@ -156,11 +160,11 @@ def _import(
 def _existing(accounts: Mapping[str, Account], keys: Mapping[str, list[str]]) -> int:
     """How many distinct row keys of the statement are already transactions on their account."""
     return sum(
-        Transaction.objects.filter(account=accounts[external_id], dedupe_hash__in=account_keys)
+        Transaction.objects.filter(account=accounts[external_id], dedupe_hash__in=row_keys)
         .values("dedupe_hash")
         .distinct()
         .count()
-        for external_id, account_keys in keys.items()
+        for external_id, row_keys in keys.items()
     )
 
 

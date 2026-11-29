@@ -149,6 +149,9 @@ class NormalisedTransaction:
     # The purchase in its own currency, when the file reports one other than the account's.
     original_amount: int | None = None
     original_currency: str = ""
+    # A statement row's bank reference, set even when its file can't key the row by it;
+    # normalise then keys the row against what is stored (`keyed_by_reference`).
+    reference: str = ""
 
 
 @dataclass(frozen=True, slots=True)

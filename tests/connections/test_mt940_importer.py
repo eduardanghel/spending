@@ -238,12 +238,14 @@ def test_nonref_rows_have_no_external_id() -> None:
     )
     [account] = MT940_IMPORTER.parse(data).accounts
     assert [r.external_id for r in account.rows] == ["REF0001", None, "REF0003", None, "REF0005"]
+    assert [r.reference for r in account.rows] == ["REF0001", "", "REF0003", "", "REF0005"]
 
 
-def test_shared_references_have_no_external_id() -> None:
+def test_shared_references_have_no_external_id_but_keep_their_reference() -> None:
     data = fixture("statement.mt940").replace(b"//REF0004", b"//REF0002")
     [account] = MT940_IMPORTER.parse(data).accounts
     assert [r.external_id for r in account.rows] == ["REF0001", None, "REF0003", None, "REF0005"]
+    assert [r.reference for r in account.rows] == [f"REF000{n}" for n in (1, 2, 3, 2, 5)]
 
 
 def test_references_must_be_unique_across_the_files_statements() -> None:
@@ -255,7 +257,16 @@ def test_references_must_be_unique_across_the_files_statements() -> None:
     )
 
 
-@pytest.mark.parametrize("name", ["statement.mt940", "overlap.mt940", "two_accounts.mt940"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "statement.mt940",
+        "overlap.mt940",
+        "two_accounts.mt940",
+        "reused_monthly.mt940",
+        "reused_export.mt940",
+    ],
+)
 def test_acceptance_copies_match(name: str) -> None:
     # The acceptance suite reads its own copies, so they must not drift from these.
     copy = FIXTURES.parents[1] / "acceptance" / "fixtures" / "statements" / name
