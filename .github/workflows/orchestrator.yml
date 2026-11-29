@@ -98,4 +98,5 @@ jobs:
       - run: pipeline/scripts/orchestrate-loop.sh
         env:
           AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
+          MAX_RUNS: ${{ vars.MAX_RUNS }}   # unset means 10; lower it to spend fewer minutes
           FINISHED_RUN: ${{ inputs.finished_run }}
