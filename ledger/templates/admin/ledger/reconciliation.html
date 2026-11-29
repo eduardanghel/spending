@@ -1,0 +1,65 @@
+{% extends "admin/base_site.html" %}
+{% load money %}
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">Home</a> &rsaquo;
+  <a href="{% url 'admin:ledger_transaction_changelist' %}">Transactions</a> &rsaquo; Reconciliation
+</div>
+{% endblock %}
+{% block content %}
+<form method="get">
+  {{ form.as_p }}
+  <input type="submit" value="Show">
+</form>
+{% if report %}
+{% with t=report.overall %}
+<h2>Totals, {{ report.start|date:"Y-m-d" }} to {{ report.end|date:"Y-m-d" }} ({{ t.currency }})</h2>
+<table>
+  <thead>
+    <tr><th>Spend</th><th>Income</th>{% for kind in t.moved %}<th>Moved: {{ kind }}</th>{% endfor %}
+    <th>Unconverted</th><th>Pending excluded</th><th>Needs review</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>{{ t.spend|minor_to_major:t.currency }} {{ t.currency }}</td>
+      <td>{{ t.income|minor_to_major:t.currency }} {{ t.currency }}</td>
+      {% for kind, value in t.moved.items %}<td>{{ value|minor_to_major:t.currency }} {{ t.currency }}</td>{% endfor %}
+      <td>{{ t.unconverted }}</td><td>{{ t.pending_excluded }}</td><td>{{ t.needs_review }}</td>
+    </tr>
+  </tbody>
+</table>
+{% endwith %}
+<h2>Accounts</h2>
+{% for a in report.accounts %}
+<h3>{{ a.institution }}: {{ a.name }} ({{ a.currency }})</h3>
+<p>Connection {{ a.connection_status }}. History starts {{ a.history_start|default:"unknown" }}.</p>
+<table>
+  <thead>
+    <tr><th>Spend</th><th>Income</th>{% for kind in a.totals.moved %}<th>Moved: {{ kind }}</th>{% endfor %}
+    <th>Unconverted</th><th>Pending excluded</th><th>Needs review</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>{{ a.totals.spend|minor_to_major:a.totals.currency }} {{ a.totals.currency }}</td>
+      <td>{{ a.totals.income|minor_to_major:a.totals.currency }} {{ a.totals.currency }}</td>
+      {% for kind, value in a.totals.moved.items %}<td>{{ value|minor_to_major:a.totals.currency }} {{ a.totals.currency }}</td>{% endfor %}
+      <td>{{ a.totals.unconverted }}</td><td>{{ a.totals.pending_excluded }}</td><td>{{ a.totals.needs_review }}</td>
+    </tr>
+  </tbody>
+</table>
+<table>
+  <thead><tr><th>Net booked</th><th>Opening</th><th>Closing</th><th>Drift</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>{{ a.native_net|minor_to_major:a.currency }} {{ a.currency }}</td>
+      <td>{% if a.opening %}{{ a.opening.0|date:"Y-m-d" }}: {{ a.opening.1|minor_to_major:a.currency }} {{ a.currency }}{% endif %}</td>
+      <td>{% if a.closing %}{{ a.closing.0|date:"Y-m-d" }}: {{ a.closing.1|minor_to_major:a.currency }} {{ a.currency }}{% endif %}</td>
+      <td>{% if a.drift is not None %}{{ a.drift|minor_to_major:a.currency }} {{ a.currency }}{% endif %}</td>
+    </tr>
+  </tbody>
+</table>
+{% empty %}
+<p>No accounts.</p>
+{% endfor %}
+{% endif %}
+{% endblock %}

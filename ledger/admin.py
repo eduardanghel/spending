@@ -1,6 +1,36 @@
+from datetime import date, timedelta
+
+from django import forms
 from django.contrib import admin
+from django.http import HttpRequest, HttpResponse
+from django.template.response import TemplateResponse
+from django.urls import URLPattern, path
+from django.utils import timezone
 
 from ledger.models import Category, FxRate, RefundLink, Rule, Transaction, TransferPair, Trip
+from ledger.selectors import reconcile
+
+
+class ReconciliationForm(forms.Form):
+    """The date range, as `?from=&to=`. `from` is a keyword, so the fields are added here."""
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        self.fields["from"] = forms.DateField(label="From")
+        self.fields["to"] = forms.DateField(label="To")
+
+    def clean(self) -> dict[str, object]:
+        cleaned: dict[str, object] = super().clean() or {}
+        start, end = cleaned.get("from"), cleaned.get("to")
+        if isinstance(start, date) and isinstance(end, date) and start > end:
+            raise forms.ValidationError("The start date must not be after the end date.")
+        return cleaned
+
+
+def previous_month() -> tuple[date, date]:
+    first_of_this = timezone.localdate().replace(day=1)
+    last_of_previous = first_of_this - timedelta(days=1)
+    return last_of_previous.replace(day=1), last_of_previous
 
 
 @admin.register(Category)
@@ -55,6 +85,33 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
     raw_id_fields = ("account", "category", "trip")
     list_select_related = ("account", "category")
     readonly_fields = ("created_at", "updated_at")
+    change_list_template = "admin/ledger/transaction/change_list.html"
+
+    def get_urls(self) -> list[URLPattern]:
+        custom = path(
+            "reconciliation/",
+            self.admin_site.admin_view(self.reconciliation_view),
+            name="ledger_transaction_reconciliation",
+        )
+        return [custom, *super().get_urls()]
+
+    def reconciliation_view(self, request: HttpRequest) -> HttpResponse:
+        if "from" in request.GET or "to" in request.GET:
+            form = ReconciliationForm(request.GET)
+        else:
+            start, end = previous_month()
+            form = ReconciliationForm({"from": start.isoformat(), "to": end.isoformat()})
+        report = None
+        if form.is_valid():
+            report = reconcile(form.cleaned_data["from"], form.cleaned_data["to"])
+        context = {
+            **self.admin_site.each_context(request),
+            "title": "Reconciliation",
+            "opts": self.model._meta,
+            "form": form,
+            "report": report,
+        }
+        return TemplateResponse(request, "admin/ledger/reconciliation.html", context)
 
 
 @admin.register(TransferPair)

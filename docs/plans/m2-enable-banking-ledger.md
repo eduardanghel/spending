@@ -1224,9 +1224,9 @@ formatted from minor units in the template (a small `minor_to_major` template fi
 using `minor_exponent`, no float). Bad dates give a form error, not a 500. A link to it
 sits on the Transaction changelist.
 
-- [ ] **Step 1: Failing tests** — `test_staff_sees_report`, `test_bad_dates_show_error`, `test_api_role_404s` (with the `api` URLconf from `tests/urlconfs/api.py`), `test_amounts_render_without_float` (JPY row shows `1,500`, GBP `302.38`).
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Show reconciliation in the admin`
+- [x] **Step 1: Failing tests** — `test_staff_sees_report`, `test_bad_dates_show_error`, `test_api_role_404s` (with the `api` URLconf from `tests/urlconfs/api.py`), `test_amounts_render_without_float` (JPY row shows `1,500`, GBP `302.38`).
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5: Commit** — `Show reconciliation in the admin`
 
 ### Task 6.4: Acceptance tests for chunk 6 and the prod check notes
 
