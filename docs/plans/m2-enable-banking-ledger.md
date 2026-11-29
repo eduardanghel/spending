@@ -1232,10 +1232,10 @@ sits on the Transaction changelist.
 
 **Files:** extend `expected.json` (totals, drift) and `tests/acceptance/test_scenario.py`; create `tests/acceptance/test_reconcile_live.py`.
 
-- [ ] **Step 1: Write the tests**
+- [x] **Step 1: Write the tests**
   - `test_scenario_totals`: `reconcile(date(2010, 3, 1), date(2010, 3, 12), connection_ids=...)` gives spend 32,238 (row 7 is now a repayment under review, not a refund; task 5.5), income 261,623, drift 0 on A, B, C, E and −500 on D, `unconverted == 0`, `pending_excluded == 0` after round 2.
   - `test_scenario_canary_marker`: print `canary(reversed)=` plus the reversed scenario canary, so the verifier can check it never reached a log.
   - `test_live_reconcile_last_month`: `reconcile()` over the previous calendar month on live staging data returns without error, and every booked row older than 4 days in GBP or an ECB currency is converted.
-- [ ] **Step 2: Run** `uv run pytest tests/test_scenario_harness.py -v` and `make check` — PASS.
-- [ ] **Step 3: Write the prod check** into the PR description (the issue M2-H2 body already holds it): which admin URL, which ranges, what "within £5" compares.
-- [ ] **Step 4: Commit** — `Check the month's totals on staging`
+- [x] **Step 2: Run** `uv run pytest tests/test_scenario_harness.py -v` and `make check` — PASS.
+- [x] **Step 3: Write the prod check** into the PR description (the issue M2-H2 body already holds it): which admin URL, which ranges, what "within £5" compares.
+- [x] **Step 4: Commit** — `Check the month's totals on staging`
