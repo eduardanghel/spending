@@ -501,7 +501,9 @@ on them. Instead:
   passed to the classifier as a provider-neutral hint (`interest`, `fee`,
   `repayment`, `transfer`, `refund`). Undocumented values give no hint. The M2-5 build
   researches BankSync's documented values and records what it found in
-  `docs/research/`.
+  `docs/research/`. It found (R§6) that BankSync documents values only for `type`
+  (`debit`, `credit`, `transfer`, `fee`), so its rows can carry only the `transfer` and
+  `fee` hints. The hint is stored on `Transaction.flow_hint`, written by normalise.
 - **Investing destinations** still come from Eddie's own institutions' names (data, rule
   2's second half). That part is unchanged.
 - **No hint, no guess.** An unpaired credit on a card or loan with no hint is

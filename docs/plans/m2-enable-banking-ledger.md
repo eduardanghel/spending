@@ -809,7 +809,7 @@ def scenario(path: Path) -> Iterator[Scenario]: ...
   row 5 included. Descriptors should be invented names, not real brands.
 - `expected.json` holds, per row, `amount`, `currency`, `status`, `merchant` (where the
   table names one) and `country` for chunk 3; chunks 4–6 add `amount_gbp`, kinds, pairs,
-  review reasons and totals. **Totals** (chunk 6): spend £302.38 (30,238 minor units with GBP as the reporting currency), income
+  review reasons and totals. **Totals** (chunk 6): spend £322.38 (32,238 minor units with GBP as the reporting currency; it was £302.38 until task 5.5 made row 7 a repayment under review), income
   £2,616.23 (261,623), drift 0 on A, B, C and E, and −500 (RON minor) on D. These are
   hand-computed from the table; if the builder's arithmetic disagrees, the PR must say
   which row and why before changing a number.
@@ -984,18 +984,50 @@ and "Who owns `review_reason`". Counts `pairs_created`, `pairs_kept`, `pairs_rem
 - [ ] **Step 2–4:** fail, implement, pass.
 - [ ] **Step 5: Commit** — `Write transfer pairs and flag ambiguous legs`
 
-### Task 5.3: The flow-kind classifier (pure)
+### Task 5.3: Flow hints from the provider's fields, and the flow-kind classifier (pure)
 
-**Files:** Create `ledger/domain/flow.py`, `ledger/domain/flow_hints.py`. Test: `tests/ledger/domain/test_flow.py`.
+> **Rewritten for correction #101 by the M2-5 build.** The keyword lists and
+> `flow_hints.py` are withdrawn (S§4.7). What BankSync documents is in R§6: only `type`
+> has documented values (`debit`, `credit`, `transfer`, `fee`).
+
+**Files:** Create `connections/domain/hints.py`, `ledger/domain/flow.py`; modify
+`connections/domain/banksync.py`, `ledger/models.py` (+ migration), `ledger/services/normalise.py`.
+Test: `tests/connections/domain/test_banksync_hints.py` (or the existing BankSync parser
+tests), `tests/ledger/domain/test_flow.py`, `tests/ledger/test_normalise.py`.
 
 **Interfaces:**
 
 ```python
+# connections/domain/hints.py: provider-neutral, so any connector can map into it
+class FlowHint(StrEnum):
+    INTEREST = "interest"
+    FEE = "fee"
+    REPAYMENT = "repayment"
+    TRANSFER = "transfer"
+    REFUND = "refund"
+
+
+# connections/domain/banksync.py
+def flow_hint(row: Mapping[str, Any]) -> str: ...  # "" or a FlowHint value
+
+
+# NormalisedTransaction gains `flow_hint: str = ""`; `_parse_row` sets it.
+# Only `type`, case-folded and stripped: "transfer" -> transfer, "fee" -> fee. Every other
+# value (debit, credit, undocumented ones such as "card"), and every `category` or
+# `providerCategory` value, gives "".
+
+# ledger/models.py: Transaction.flow_hint = CharField(max_length=20, choices=FlowHint,
+# blank=True, default="", db_default="")  (expand-only migration). Normalise owns it and
+# writes it like `merchant` (add it to `_UPDATE_FIELDS`).
+
+
+# ledger/domain/flow.py
 @dataclass(frozen=True, slots=True)
 class FlowInput:
     amount: int
     account_type: str
-    descriptor: str
+    descriptor: str  # read only to find an investing institution's name (data, never code)
+    hint: str  # "" or a FlowHint value, from the provider's structured fields
     pair_in_account_type: str | None  # set when this row is in a pair
     current_reason: str  # so transfer_ambiguous is respected
 
@@ -1006,18 +1038,47 @@ def classify(
     # (marked is_investing, or with active accounts all broker or pension), minus the row's own;
     # loaded by the stage (S§4.7, #91)
 ) -> tuple[str, str]: ...  # (FlowKind value, review_reason owned by this stage or "")
-def has_hint(
-    descriptor: str, hint: str
-) -> bool: ...  # whole-word, case-folded; hint names: interest, fee, investing, repayment, transfer
+def names_institution(descriptor: str, name: str) -> bool: ...  # whole words, case-folded
 ```
 
-Rules and word lists in S§4.7. `flow_hints.py` holds only generic words (interest, fee,
-repayment, transfer); it names no broker or fund. A row whose `current_reason` is `transfer_ambiguous`
-gets its kind but `""` as this stage's reason, so the stage leaves the reason alone.
+Rules, in order (S§4.7 as corrected):
+1. **Paired:** inflow on `card`/`loan` → `debt_repayment`; on `savings`/`broker`/`pension`
+   → `saving_investing`; else `transfer`. No reason.
+2. **Hints:** `interest` → `interest`; `fee` → `fee`; an outflow whose descriptor names
+   (whole words, case-folded) one of `investing_names` → `saving_investing`.
+3. **Unpaired credit on a card or loan:** `debt_repayment` + `transfer_unmatched`, with or
+   without a `repayment` hint. Only a `refund` hint makes it `refund` (no reason).
+4. **Unpaired `transfer` hint:** kind by sign (rule 5) + `transfer_unmatched`.
+5. **Otherwise by sign:** negative or zero → `spend`, positive → `income`.
 
-- [ ] **Step 1: Failing tests** — table-driven, one case per rule in S§4.7 plus `COSTA COFFEE` (spend), `COFFEE FEE` (fee), `INTEREST CHARGED` negative (interest), card credit without hint (refund), card credit `PAYMENT RECEIVED` unpaired (`debt_repayment`, `transfer_unmatched`), current `TRANSFER` unpaired outflow (spend, `transfer_unmatched`), pair into savings (`saving_investing`), pair into card (`debt_repayment`), pair current→current (`transfer`), zero amount (spend), an outflow naming a synthetic institution in `investing_names` (`saving_investing`), the same outflow with an empty `investing_names` (spend), ambiguous row keeps no reason of its own.
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Classify each transaction's flow kind`
+A row whose `current_reason` is `transfer_ambiguous` gets its kind but `""` as this
+stage's reason, so the stage leaves the reason alone. No list of descriptor words exists
+anywhere in the code, and a descriptor's words never decide a kind; only institution names
+loaded from the database are looked for in it. No broker or fund is named in code (#91).
+
+- [ ] **Step 1: Failing tests.** Hints: parametrised `type` values (`"transfer"`,
+  `" Transfer "`, `"FEE"` give hints; `"debit"`, `"credit"`, `"card"`, `""`, missing, a
+  non-string give none), and a row with `category: "Transfer"` / `providerCategory:
+  "TRANSFER_OUT"` but `type: "debit"` gives none; normalise stores `flow_hint` and updates
+  it when the provider changes `type`. Classifier, table-driven, one case per rule plus:
+  a `MONTHLY ACCOUNT FEE` descriptor with no hint (spend, not fee: words never decide),
+  the `fee` hint on an outflow (fee), `interest` hint negative and positive (interest), an
+  `INTEREST CHARGED` descriptor with no hint (spend), card credit without a hint
+  (`debt_repayment`, `transfer_unmatched`), card credit with a `repayment` hint (same),
+  loan credit without a hint (same), card credit with a `refund` hint (`refund`, no
+  reason), current outflow with the `transfer` hint unpaired (spend, `transfer_unmatched`),
+  current inflow with the `transfer` hint unpaired (income, `transfer_unmatched`), a
+  `TRANSFER` descriptor with no hint (spend, no reason), pair into savings, broker and
+  pension (`saving_investing`), pair into card and loan (`debt_repayment`), pair
+  current→current (`transfer`), zero amount (spend), an outflow naming a synthetic
+  institution in `investing_names` (`saving_investing`, any case), the name only as part
+  of a longer word (spend), an inflow naming it (income), the same outflow with an empty
+  `investing_names` (spend), an ambiguous row keeps no reason of its own (each rule).
+- [ ] **Step 2–4:** fail, implement, pass (`uv run pytest tests/connections tests/ledger -v`,
+  `uv run python manage.py makemigrations --check`).
+- [ ] **Step 5: Commit** — `Carry the provider's documented transaction type as a hint` (hint
+  type, BankSync mapping, column, normalise) and `Classify each transaction's flow kind`
+  (the classifier).
 
 ### Task 5.4: The flow-kind stage
 
@@ -1036,7 +1097,8 @@ stays spend), `test_own_institution_name_is_not_investing`, `test_broker_only_in
 with only an inactive broker account; an outflow naming either stays spend),
 `test_marked_institution_is_investing` (marked `is_investing` with no accounts, and marked
 while holding a card account; both count). Counts by kind and `unmatched`.
-Pending rows keep a blank kind.
+Pending rows keep a blank kind. Each row's `FlowInput.hint` is its `flow_hint` column
+(task 5.3); the descriptor passed in is the row's `description`, else its `merchant`.
 
 - [ ] **Step 1: Failing tests** — `test_locked_row_kept`, `test_both_legs_of_a_pair_share_kind`, `test_rerun_is_idempotent`, `test_unmatched_reason_cleared_once_paired`, `test_never_overwrites_ambiguous_reason`, `test_pending_rows_unclassified`.
 - [ ] **Step 2–4:** fail, implement, pass.
@@ -1044,9 +1106,32 @@ Pending rows keep a blank kind.
 
 ### Task 5.5: Acceptance tests for chunk 5
 
-**Files:** extend `expected.json` (pairs by row number, `flow_kind`, `review_reason` per row) and `tests/acceptance/test_scenario.py`.
+**Files:** modify `tests/acceptance/fixtures/banksync_month/scenario.json` (a `type` per
+row), `tests/acceptance/scenario.py` (the mock sends the row's `type`, else `debit` or
+`credit` by sign, as BankSync always sends one), extend `expected.json` (pairs, and
+`flow_kind`, `review_reason`, `needs_review` per row) and `tests/acceptance/test_scenario.py`.
 
-- [ ] **Step 1: Write the tests** — `test_scenario_pairs` (exactly the pairs of rows 8, 9 and 12, with methods `auto`; none for 13 or 14), `test_scenario_kinds_and_reasons` (every row's kind and reason as in the table), `test_scenario_rerun_changes_nothing` extended to pairs and kinds.
+**Correction #101 for the table in task 3.5.** Descriptors no longer decide kinds, so the
+rows that need a hint carry BankSync's documented `type` (R§6) and the rest follow the
+corrected rules. Row by row, against the task 3.5 table:
+
+| Row | `type` sent | Kind / reason now | Why it changed |
+| --- | --- | --- | --- |
+| 4 | `fee` | fee | Was decided by the word FEE; now by the hint. Same kind. |
+| 7 | (credit) | debt_repayment, `transfer_unmatched` | Was refund. BankSync documents no refund value, and an unpaired card credit with no hint goes to review as a repayment (S§4.7). |
+| 8, 9, 12 | `transfer` | unchanged (paired) | BankSync marks transfers; pairing decides the kind anyway. |
+| 13 out | `transfer` | spend, `transfer_unmatched` | Was spend with no reason. The hint is added so staging checks rule 4: a transfer whose other leg booked 6 days later. |
+| 14 A | `transfer` | spend, `transfer_ambiguous` | unchanged; the ambiguous reason wins. |
+| 17 | (credit) | income | Was interest, decided by the word INTEREST. BankSync documents no interest value. |
+| 18 | (debit) | spend | Was interest. Same effect on totals, since interest charged counted as spend. |
+
+Every other row keeps its kind and has no reason. `needs_review` is true exactly for rows
+7, 13 out and the three legs of 14. Pairs: row 8 at confidence `0.850` (3 days), row 9 at
+`0.850` (1 day, 1% gap), and row 12's two pairs at `1.000`. Row 12's legs are
+interchangeable, so the test checks that each pair joins a row-12 outflow to a row-12
+inflow and that every row-12 leg is in exactly one pair, not which id pairs with which.
+
+- [ ] **Step 1: Write the tests** — `test_scenario_pairs` (exactly the pairs of rows 8, 9 and 12, with methods `auto`; none for 13 or 14), `test_scenario_kinds_and_reasons` (every row's kind, reason and `needs_review` as in the table), `test_scenario_rerun_changes_nothing` extended to pairs and kinds.
 - [ ] **Step 2: Run** `uv run pytest tests/test_scenario_harness.py -v` — PASS.
 - [ ] **Step 3: Commit** — `Check transfer pairs and flow kinds on staging`
 
@@ -1148,7 +1233,7 @@ sits on the Transaction changelist.
 **Files:** extend `expected.json` (totals, drift) and `tests/acceptance/test_scenario.py`; create `tests/acceptance/test_reconcile_live.py`.
 
 - [ ] **Step 1: Write the tests**
-  - `test_scenario_totals`: `reconcile(date(2010, 3, 1), date(2010, 3, 12), connection_ids=...)` gives spend 30,238, income 261,623, drift 0 on A, B, C, E and −500 on D, `unconverted == 0`, `pending_excluded == 0` after round 2.
+  - `test_scenario_totals`: `reconcile(date(2010, 3, 1), date(2010, 3, 12), connection_ids=...)` gives spend 32,238 (row 7 is now a repayment under review, not a refund; task 5.5), income 261,623, drift 0 on A, B, C, E and −500 on D, `unconverted == 0`, `pending_excluded == 0` after round 2.
   - `test_scenario_canary_marker`: print `canary(reversed)=` plus the reversed scenario canary, so the verifier can check it never reached a log.
   - `test_live_reconcile_last_month`: `reconcile()` over the previous calendar month on live staging data returns without error, and every booked row older than 4 days in GBP or an ECB currency is converted.
 - [ ] **Step 2: Run** `uv run pytest tests/test_scenario_harness.py -v` and `make check` — PASS.

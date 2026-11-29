@@ -164,3 +164,52 @@ Source: <https://frankfurter.dev/> and live calls made on 2026-11-28.
   `httpx.MockTransport` covers unit tests, so no `respx`. Architecture section 12 already
   names `httpx` for provider APIs.
 - No other new runtime dependency is needed. `zoneinfo` (stdlib) covers `Europe/London`.
+
+## 6. What BankSync documents for `category`, `type` and `providerCategory` (M2-5)
+
+Gathered on 2026-11-29 for the flow-kind hints (#19, correction #101). The classifier may
+take a hint only from a value BankSync documents, so this note records exactly what the
+documentation says, and where it is silent.
+
+Sources, all read on 2026-11-29:
+- the OpenAPI 3.1 document, <https://banksync.io/docs/api/reference/openapi.json>, the
+  item schema of `GET /v1/banks/{bid}/accounts/{aid}/transactions` (`data[]` and
+  `modified[]`);
+- the full documentation text, <https://banksync.io/docs/llms-full.txt>, which bundles
+  every docs page, including the webhooks page's "Per-data-type payloads" table for
+  `transactions.delta` and the feeds pages' "Available Transaction Fields" lists;
+- <https://banksync.io/docs/api/resources>, <https://banksync.io/docs/api/rest-api> and
+  <https://banksync.io/docs/api/reference>.
+
+**The OpenAPI schema** gives all three fields as a bare `{"type": "string"}`, with no
+`enum`, no description and no examples. `category` and `type` are required, and
+`providerCategory` is optional. No enum anywhere in the document lists transfer, fee,
+interest, refund or payment values.
+
+**`type`** is the only one of the three with documented values. The webhooks page's
+`transactions.delta` table says "`type` | string? | debit / credit / transfer / fee." The
+feeds page lists "**Type** — Debit, credit, transfer". The webhook rows are the same
+camelCase transaction rows the REST API returns (the same field names and notes), so we
+read the REST `type` with the same meaning. `debit` and `credit` only give the direction,
+which we already take from `debitAmount` and `creditAmount`, so they give no hint.
+`transfer` and `fee` do.
+
+**`category`** is documented only as "Categorization" (resources page) and "Auto-categorized
+type" or "Transaction category" (feeds pages), with no list of values. The docs show it
+holding user-facing labels that enrichments can set (examples: "Transportation",
+"Dining", "Fees", "Transfer"), so its values belong to whoever configured the workspace,
+not to BankSync. It gives no hint.
+
+**`providerCategory`** is documented only as "The provider's own category, before
+enrichment", and the webhooks page adds that "Field availability varies by provider
+(Plaid / Fiskil / SaltEdge / SnapTrade)". Its values are the upstream aggregator's own
+taxonomy, which BankSync doesn't list. It gives no hint.
+
+**What this means for M2-5.** The BankSync connector maps `type` case-folded:
+`transfer` gives the `transfer` hint and `fee` gives the `fee` hint. Every other value,
+including `debit`, `credit` and anything undocumented (the test fixtures use `card`),
+gives no hint, and so does every `category` and `providerCategory` value. BankSync
+documents nothing that means interest, repayment or refund, so its rows never carry those
+hints: interest paid or charged counts by its sign, and an unpaired credit on a card or
+loan is a `debt_repayment` sent to review (spec §4.7, correction #101). If BankSync
+documents more values later, only the mapping in `connections/domain/banksync.py` changes.
