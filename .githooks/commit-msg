@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# If this is started as `sh commit-msg msg` by mistake, the next line hands it to python3.
+# Without that line the shell parses the docstring, and a ">" in it creates a stray file.
+''''exec python3 -- "$0" "$@" # '''
 """Enforce the commit format in CLAUDE.md ("Writing > Commits").
 
 Title: imperative, <= 72 chars, no trailing period. Blank line. Body: 1-2

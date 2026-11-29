@@ -39,5 +39,8 @@ partner, so here:
   staging early.
 - `make check` must pass before you finish. (A rebase run is the one exception; its
   prompt says why.)
+- Before any `git add -A`, run `pipeline/scripts/stray-files.sh`. It lists untracked files
+  in the repo root that `.gitignore` doesn't cover. Delete anything a tool left there. A new
+  top-level app or file you created on purpose is fine to commit.
 - Your brief, including the issue or PR, its comments and Eddie's replies, is in `.agent/task.json`.
   Eddie's replies in comments are binding answers.
