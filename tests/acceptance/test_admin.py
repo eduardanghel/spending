@@ -1,3 +1,5 @@
+import pytest
+
 from tests.acceptance.conftest import Fetch
 
 
@@ -5,8 +7,9 @@ def test_admin_url_set(admin_url: str) -> None:
     assert admin_url.startswith("https://") or admin_url.startswith("http://")
 
 
-def test_admin_requires_iap(fetch: Fetch, admin_url: str) -> None:
-    resp = fetch(admin_url + "/admin/", follow_redirects=False)
+@pytest.mark.parametrize("path", ["/admin/", "/admin/insights/review/"])
+def test_admin_requires_iap(fetch: Fetch, admin_url: str, path: str) -> None:
+    resp = fetch(admin_url + path, follow_redirects=False)
     headers = {k.lower(): v for k, v in resp.headers.items()}
     if resp.status == 302:
         assert "accounts.google.com" in headers.get("location", "")

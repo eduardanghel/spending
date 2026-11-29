@@ -9,12 +9,14 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 
 from django.conf import settings
+from django.db.models import Q
 
 from connections.models import Account, BalanceSnapshot
 from ledger.domain.totals import BOOKED, TotalRow, Totals, totals
-from ledger.models import Transaction
+from ledger.models import FlowKind, Transaction
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,3 +134,49 @@ def reconcile(
 
     every_row = [row for r in included_ids for row in rows.get(r, [])]
     return Reconciliation(start, end, results, totals(every_row, currency=currency))
+
+
+# --- review inbox (spec S4.4) ---------------------------------------------------------------
+
+_WAITING = Q(category_review=True) | ~Q(review_reason="")
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewRow:
+    """A transaction waiting on Eddie, with the fields the inbox shows."""
+
+    id: int
+    booked_on: date
+    merchant: str
+    amount: int  # signed minor units of `currency`
+    currency: str
+    review_reason: str  # blank when only the category is waiting
+    suggestion_id: int | None
+    confidence: Decimal | None
+
+
+def review_rows() -> list[ReviewRow]:
+    """Every transaction waiting for a category or a transfer decision, once each."""
+    rows = Transaction.objects.filter(_WAITING).values_list(
+        "id",
+        "booked_on",
+        "merchant",
+        "amount",
+        "currency",
+        "review_reason",
+        "category_suggestion_id",
+        "category_confidence",
+    )
+    return [ReviewRow(*row) for row in rows]
+
+
+def review_row_count() -> int:
+    return Transaction.objects.filter(_WAITING).count()
+
+
+def spend_on(day: date, currency: str) -> list[tuple[str, int]]:
+    """(merchant, size) for each booked spend row on `day` in `currency`."""
+    rows = Transaction.objects.filter(
+        status=BOOKED, flow_kind=FlowKind.SPEND, amount__lt=0, booked_on=day, currency=currency
+    ).values_list("merchant", "amount")
+    return [(merchant, -amount) for merchant, amount in rows]

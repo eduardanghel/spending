@@ -9,6 +9,7 @@ from insights.domain.subscriptions import (
     detect,
     is_ended,
     is_overdue,
+    new_charge_size,
 )
 
 START = date(2025, 1, 1)
@@ -219,3 +220,17 @@ def test_monthly_and_annual_at_one_merchant_both_found() -> None:
         (30, tuple(monthly)),
         (365, tuple(annual)),
     ]
+
+
+# --- new_charge_size: the charge that raised the price (spec S4.4) --------------------------
+
+
+def test_new_charge_size_picks_largest_same_folded_merchant() -> None:
+    charges = [("Gym Club", 3500), ("  GYM   club ", 3600), ("Gym Clubs", 9000), ("Other", 8000)]
+
+    assert new_charge_size("gym club", charges) == 3600
+
+
+def test_new_charge_size_none_without_a_match() -> None:
+    assert new_charge_size("gym club", []) is None
+    assert new_charge_size("gym club", [("Other", 3500), ("", 100)]) is None

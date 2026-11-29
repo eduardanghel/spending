@@ -308,11 +308,11 @@ the Apple sign-in settings, then clear the first inbox.
   changed); `pair_with(txn_id: int, other_id: int) -> None`; `set_kind(txn_id: int, kind: str) -> None`;
   `ReviewStale(SafeError)`.
 
-- [ ] **Step 1: Write failing tests**: `test_learn_first_confirmation_creates`, `test_learn_same_category_strengthens`, `test_learn_switches_on_second_in_a_row`, `test_learn_interrupted_switch_resets` (A, B, A means A stays with pending cleared); DB `test_set_category_creates_learned_rule_exact_merchant`, `test_set_category_never_edits_manual_rule`, `test_apply_to_similar_skips_manual_rows`, `test_blank_merchant_teaches_nothing`, `test_pair_with_creates_manual_pair_and_clears_reasons`, `test_pair_with_refuses_invalid_pair` (same account gives `ValidationError`), `test_set_kind_locks`, `test_resolving_twice_raises_stale` (`set_category` on a row with `category_review=False` and source `manual` gives `ReviewStale`).
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/domain/test_learning.py tests/ledger/test_review_services.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** A learned rule is `Rule(source="learned", match_merchant_exact=fold(merchant), set_category=..., priority=0)`. Each service is one `transaction.atomic()` with `select_for_update` on the row.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Resolve review items and learn rules from Eddie's choices".
+- [x] **Step 1: Write failing tests**: `test_learn_first_confirmation_creates`, `test_learn_same_category_strengthens`, `test_learn_switches_on_second_in_a_row`, `test_learn_interrupted_switch_resets` (A, B, A means A stays with pending cleared); DB `test_set_category_creates_learned_rule_exact_merchant`, `test_set_category_never_edits_manual_rule`, `test_apply_to_similar_skips_manual_rows`, `test_blank_merchant_teaches_nothing`, `test_pair_with_creates_manual_pair_and_clears_reasons`, `test_pair_with_refuses_invalid_pair` (same account gives `ValidationError`), `test_set_kind_locks`, `test_resolving_twice_raises_stale` (`set_category` on a row with `category_review=False` and source `manual` gives `ReviewStale`).
+- [x] **Step 2: Run** `uv run pytest tests/ledger/domain/test_learning.py tests/ledger/test_review_services.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** A learned rule is `Rule(source="learned", match_merchant_exact=fold(merchant), set_category=..., priority=0)`. Each service is one `transaction.atomic()` with `select_for_update` on the row.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Resolve review items and learn rules from Eddie's choices".
 
 ### Task 3.2: Inbox selector and subscription resolutions
 
@@ -327,11 +327,11 @@ the Apple sign-in settings, then clear the first inbox.
   `review_count() -> int`; `resolve(item_id: str, action: str, **params: object) -> None` with actions
   `set_category`, `pair_with`, `set_kind`, `confirm`, `dismiss`. An unknown action or id raises `ReviewStale`.
 
-- [ ] **Step 1: Write failing tests**: `test_items_cover_all_kinds` (one of each S§4.4 kind), `test_count_matches_items`, `test_resolve_each_kind_removes_it`, `test_dismissed_subscription_not_listed`, `test_confirm_price_rise_accepts_new_amount` (`typical_amount` becomes the new amount, flag cleared).
-- [ ] **Step 2: Run** `uv run pytest tests/insights/test_review.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** The selector reads transactions with `Q(category_review=True) | ~Q(review_reason="")` and subscriptions with `status="new"` or `price_rise_pending=True`.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "List everything waiting on Eddie in one inbox".
+- [x] **Step 1: Write failing tests**: `test_items_cover_all_kinds` (one of each S§4.4 kind), `test_count_matches_items`, `test_resolve_each_kind_removes_it`, `test_dismissed_subscription_not_listed`, `test_confirm_price_rise_accepts_new_amount` (`typical_amount` becomes the new amount, flag cleared).
+- [x] **Step 2: Run** `uv run pytest tests/insights/test_review.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** The selector reads transactions with `Q(category_review=True) | ~Q(review_reason="")` and subscriptions with `status="new"` or `price_rise_pending=True`.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "List everything waiting on Eddie in one inbox".
 
 ### Task 3.3: Admin review page and the category branch action
 
@@ -343,11 +343,11 @@ the Apple sign-in settings, then clear the first inbox.
 **Interfaces:**
 - Consumes: `review_items`, `resolve`. `ledger.admin` may not import `insights` (layers), so the page is registered in `insights/admin.py` at `/admin/insights/review/` (S§4.4), with a view added through a `get_urls` override on `SubscriptionAdmin`.
 
-- [ ] **Step 1: Write failing tests**: `test_review_page_lists_items_escaped` (a merchant `<b>x</b>` renders escaped), `test_post_resolves_and_redirects`, `test_stale_post_shows_message`, `test_branch_action_flips_children`.
-- [ ] **Step 2: Run** `uv run pytest tests/insights/test_review_admin.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** with the existing import page (`ledger/templates/admin/ledger/import.html`) as the pattern for layout and CSRF.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Add the review inbox to the admin".
+- [x] **Step 1: Write failing tests**: `test_review_page_lists_items_escaped` (a merchant `<b>x</b>` renders escaped), `test_post_resolves_and_redirects`, `test_stale_post_shows_message`, `test_branch_action_flips_children`.
+- [x] **Step 2: Run** `uv run pytest tests/insights/test_review_admin.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement** with the existing import page (`ledger/templates/admin/ledger/import.html`) as the pattern for layout and CSRF.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Add the review inbox to the admin".
 
 ### Task 3.4: Acceptance
 
@@ -355,9 +355,9 @@ the Apple sign-in settings, then clear the first inbox.
 - Create: `tests/acceptance/test_insights_review.py`
 - Modify: `tests/acceptance/test_admin.py` (add `/admin/insights/review/` to the IAP-protected paths)
 
-- [ ] **Step 1: Write** `test_review_inbox_on_staging`. Create a synthetic row with `category_review=True` and a suggestion, an unpaired outflow with a `transfer` hint (run `FlowKindStage` to flag it), and a `Subscription(status="new")` with a unique merchant. Assert all 3 ids appear in `review_items(limit=500)`. Resolve them (`set_category`, `set_kind` `spend`, `dismiss`), then assert none remain and a learned rule exists for the folded merchant. Clean up the rule too.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check the review inbox on staging".
+- [x] **Step 1: Write** `test_review_inbox_on_staging`. Create a synthetic row with `category_review=True` and a suggestion, an unpaired outflow with a `transfer` hint (run `FlowKindStage` to flag it), and a `Subscription(status="new")` with a unique merchant. Assert all 3 ids appear in `review_items(limit=500)`. Resolve them (`set_category`, `set_kind` `spend`, `dismiss`), then assert none remain and a learned rule exists for the folded merchant. Clean up the rule too.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check the review inbox on staging".
 
 ## Chunk 4: Refund netting
 

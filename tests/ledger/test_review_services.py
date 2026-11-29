@@ -1,0 +1,507 @@
+"""Resolving review items on transactions, and the rules Eddie's choices teach (spec S4.4)."""
+
+from decimal import Decimal
+from itertools import count
+from typing import Any
+
+import pytest
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
+
+from connections.models import Account, Connection, Institution
+from ledger.models import Category, Rule, Transaction, TransferPair
+from ledger.pipeline import StageContext
+from ledger.services.categorise import categorise_window
+from ledger.services.flow import classify_window
+from ledger.services.review import ReviewStale, pair_with, set_category, set_kind
+from spending.errors import SafeError
+
+pytestmark = pytest.mark.django_db
+
+_seq = count()
+
+
+def _account() -> Account:
+    n = next(_seq)
+    inst = Institution.objects.create(name=f"Synthetic Bank {n}", country="GB", connector_type="x")
+    conn = Connection.objects.create(institution=inst, status="active")
+    return Account.objects.create(
+        connection=conn, external_id=f"acc_{n}", name="Synthetic", type="current", currency="GBP"
+    )
+
+
+@pytest.fixture
+def acc() -> Account:
+    return _account()
+
+
+def _txn(account: Account, amount: int = -500, **kw: Any) -> Transaction:
+    fields: dict[str, Any] = {
+        "account": account,
+        "dedupe_hash": f"h-{next(_seq)}",
+        "booked_on": "2026-11-10",
+        "amount": amount,
+        "currency": "GBP",
+        "merchant": "Corner Grocer",
+        "flow_kind": "spend",
+    }
+    fields.update(kw)
+    return Transaction.objects.create(**fields)
+
+
+def _waiting(account: Account, **kw: Any) -> Transaction:
+    """A row in the inbox for a category, carrying the model's doubtful guess."""
+    guess = _cat("Guess")
+    fields: dict[str, Any] = {
+        "category_review": True,
+        "category_suggestion": guess,
+        "category_confidence": Decimal("0.400"),
+    }
+    fields.update(kw)
+    return _txn(account, **fields)
+
+
+def _cat(name: str) -> Category:
+    return Category.objects.get_or_create(name=name)[0]
+
+
+def _fresh(row: Transaction) -> Transaction:
+    return Transaction.objects.get(id=row.id)
+
+
+def _learned() -> list[Rule]:
+    return list(Rule.objects.filter(source="learned"))
+
+
+# --- set_category ---------------------------------------------------------------------------
+
+
+def test_set_category_creates_learned_rule_exact_merchant(acc: Account) -> None:
+    groceries = _cat("Groceries")
+    row = _waiting(acc, merchant="  Corner   GROCER ", description="Card payment ref 991")
+
+    assert set_category(row.id, groceries.id) == 1
+
+    got = _fresh(row)
+    assert got.category_id == groceries.id
+    assert got.category_source == "manual"
+    assert got.category_rule_id is None
+    assert got.category_suggestion_id is None
+    assert got.category_confidence is None
+    assert got.category_review is False
+
+    [rule] = Rule.objects.all()
+    assert rule.source == "learned"
+    assert rule.match_merchant_exact == "corner grocer"
+    assert rule.match_merchant_regex == ""
+    assert rule.match_account_id is None
+    assert rule.match_amount_min is None and rule.match_amount_max is None
+    assert rule.set_category_id == groceries.id
+    assert rule.set_flow_kind == ""
+    assert rule.priority == 0
+    assert rule.confirmations == 1
+    assert rule.pending_category_id is None
+    assert rule.is_active is True
+
+
+def test_set_category_strengthens_existing_learned_rule(acc: Account) -> None:
+    groceries = _cat("Groceries")
+    set_category(_waiting(acc, merchant="Corner Grocer").id, groceries.id)
+    set_category(_waiting(acc, merchant="CORNER grocer").id, groceries.id)
+
+    [rule] = _learned()
+    assert rule.confirmations == 2
+    assert rule.set_category_id == groceries.id
+
+
+def test_set_category_pending_then_switch(acc: Account) -> None:
+    groceries, dining = _cat("Groceries"), _cat("Dining")
+    for _ in range(3):
+        set_category(_waiting(acc).id, groceries.id)
+
+    set_category(_waiting(acc).id, dining.id)
+    [rule] = _learned()
+    assert (rule.set_category_id, rule.confirmations, rule.pending_category_id) == (
+        groceries.id,
+        3,
+        dining.id,
+    )
+
+    set_category(_waiting(acc).id, dining.id)
+    [rule] = _learned()
+    assert (rule.set_category_id, rule.confirmations, rule.pending_category_id) == (
+        dining.id,
+        1,
+        None,
+    )
+
+
+def test_set_category_interrupted_switch_keeps_rule(acc: Account) -> None:
+    groceries, dining = _cat("Groceries"), _cat("Dining")
+    set_category(_waiting(acc).id, groceries.id)
+    set_category(_waiting(acc).id, dining.id)
+    set_category(_waiting(acc).id, groceries.id)
+
+    [rule] = _learned()
+    assert (rule.set_category_id, rule.confirmations, rule.pending_category_id) == (
+        groceries.id,
+        2,
+        None,
+    )
+
+
+def test_set_category_never_edits_manual_rule(acc: Account) -> None:
+    groceries, dining = _cat("Groceries"), _cat("Dining")
+    manual = Rule.objects.create(
+        match_merchant_exact="corner grocer", set_category=groceries, priority=5
+    )
+    before = Rule.objects.filter(id=manual.id).values().get()
+
+    set_category(_waiting(acc).id, dining.id)
+    set_category(_waiting(acc).id, dining.id)
+
+    assert Rule.objects.filter(id=manual.id).values().get() == before
+    [learned] = _learned()
+    assert learned.id != manual.id
+    assert learned.set_category_id == dining.id
+    assert learned.confirmations == 2
+
+
+def test_set_category_does_not_reactivate_disabled_learned_rule(acc: Account) -> None:
+    groceries = _cat("Groceries")
+    rule = Rule.objects.create(
+        source="learned",
+        match_merchant_exact="corner grocer",
+        set_category=groceries,
+        confirmations=4,
+        is_active=False,
+    )
+    set_category(_waiting(acc).id, groceries.id)
+    rule.refresh_from_db()
+    assert rule.is_active is False
+    assert rule.confirmations == 5
+
+
+def test_apply_to_similar_reactivates_disabled_learned_rule(acc: Account) -> None:
+    # The stage loads only active rules. If the rule stayed off, the next categorise run
+    # would clear every row it was just applied to, silently undoing Eddie's bulk choice.
+    groceries = _cat("Groceries")
+    rule = Rule.objects.create(
+        source="learned",
+        match_merchant_exact="corner grocer",
+        set_category=groceries,
+        confirmations=4,
+        is_active=False,
+    )
+    similar = _txn(acc, category=_cat("Other"), category_source="model")
+
+    assert set_category(_waiting(acc).id, groceries.id, apply_to_similar=True) == 2
+    rule.refresh_from_db()
+    assert rule.is_active is True
+
+    categorise_window(StageContext(), categoriser=None)
+    got = _fresh(similar)
+    assert (got.category_id, got.category_source, got.category_rule_id) == (
+        groceries.id,
+        "rule",
+        rule.id,
+    )
+    assert got.category_review is False
+
+
+def test_blank_merchant_teaches_nothing(acc: Account) -> None:
+    groceries = _cat("Groceries")
+    row = _waiting(acc, merchant="", description="Corner Grocer")
+    other = _txn(acc, merchant="", description="Corner Grocer")
+    spaces = _waiting(acc, merchant="   ")
+
+    assert set_category(row.id, groceries.id, apply_to_similar=True) == 1
+    assert set_category(spaces.id, groceries.id, apply_to_similar=True) == 1
+
+    assert not Rule.objects.exists()
+    assert _fresh(row).category_source == "manual"
+    assert _fresh(spaces).category_source == "manual"
+    untouched = _fresh(other)
+    assert untouched.category_id is None and untouched.category_source == ""
+
+
+def test_learning_ignores_description(acc: Account) -> None:
+    groceries = _cat("Groceries")
+    set_category(
+        _waiting(acc, merchant="Corner Grocer", description="Other Thing").id, groceries.id
+    )
+    [rule] = _learned()
+    assert rule.match_merchant_exact == "corner grocer"
+
+
+def test_apply_to_similar_skips_manual_rows(acc: Account) -> None:
+    groceries, other_cat, guess = _cat("Groceries"), _cat("Other"), _cat("Guess")
+    old_rule = Rule.objects.create(match_merchant_regex="nothing-like-it", set_category=other_cat)
+    row = _waiting(acc)
+    by_rule = _txn(
+        acc,
+        merchant="corner  grocer",
+        category=other_cat,
+        category_source="rule",
+        category_rule=old_rule,
+    )
+    by_model = _txn(acc, merchant="CORNER GROCER", category=other_cat, category_source="model")
+    waiting = _waiting(acc, merchant="Corner Grocer ", category_suggestion=guess)
+    income = _txn(acc, amount=900, merchant="Corner Grocer", flow_kind="income")
+    manual = _txn(acc, merchant="Corner Grocer", category=other_cat, category_source="manual")
+    refund = _txn(
+        acc,
+        amount=500,
+        merchant="Corner Grocer",
+        flow_kind="refund",
+        category=other_cat,
+        category_source="refund",
+    )
+    moved = _txn(acc, merchant="Corner Grocer", flow_kind="transfer")
+    pending = _txn(acc, merchant="Corner Grocer", status="pending")
+    elsewhere = _txn(acc, merchant="Corner Grocer Two")
+
+    assert set_category(row.id, groceries.id, apply_to_similar=True) == 5
+
+    [rule] = _learned()
+    for similar in (by_rule, by_model, waiting, income):
+        got = _fresh(similar)
+        assert got.category_id == groceries.id
+        assert got.category_source == "rule"
+        assert got.category_rule_id == rule.id
+        assert got.category_suggestion_id is None
+        assert got.category_confidence is None
+        assert got.category_review is False
+    assert _fresh(row).category_source == "manual"
+
+    for kept in (manual, refund):
+        got = _fresh(kept)
+        assert (got.category_id, got.category_source) == (other_cat.id, kept.category_source)
+    for kept in (moved, pending, elsewhere):
+        got = _fresh(kept)
+        assert (got.category_id, got.category_source) == (None, "")
+
+
+def test_apply_to_similar_switches_the_rule_at_once(acc: Account) -> None:
+    # "Apply to similar" says every row like this is Dining, which is as strong as a second
+    # choice in a row. The rule switches now, so the stage won't flip the rows back.
+    groceries, dining = _cat("Groceries"), _cat("Dining")
+    for _ in range(2):
+        set_category(_waiting(acc).id, groceries.id)
+    similar = _txn(acc, category=groceries, category_source="model")
+    row = _waiting(acc)
+
+    assert set_category(row.id, dining.id, apply_to_similar=True) == 2
+
+    [rule] = _learned()
+    assert (rule.set_category_id, rule.confirmations, rule.pending_category_id) == (
+        dining.id,
+        1,
+        None,
+    )
+    assert _fresh(row).category_id == dining.id
+    got = _fresh(similar)
+    assert (got.category_id, got.category_source, got.category_rule_id) == (
+        dining.id,
+        "rule",
+        rule.id,
+    )
+
+
+def test_apply_to_similar_off_changes_only_the_row(acc: Account) -> None:
+    groceries = _cat("Groceries")
+    similar = _txn(acc, category_source="")
+    assert set_category(_waiting(acc).id, groceries.id) == 1
+    assert _fresh(similar).category_id is None
+
+
+def test_set_category_unknown_category_is_validation_error(acc: Account) -> None:
+    row = _waiting(acc)
+    with pytest.raises(ValidationError):
+        set_category(row.id, 999_999)
+    assert _fresh(row).category_review is True
+    assert not Rule.objects.exists()
+
+
+def test_resolving_twice_raises_stale(acc: Account) -> None:
+    groceries = _cat("Groceries")
+    row = _waiting(acc)
+    set_category(row.id, groceries.id)
+    assert _fresh(row).category_source == "manual"
+
+    with pytest.raises(ReviewStale) as exc:
+        set_category(row.id, groceries.id)
+    assert isinstance(exc.value, SafeError)
+    assert str(row.id) in str(exc.value)
+    [rule] = _learned()
+    assert rule.confirmations == 1
+
+
+def test_set_category_missing_row_is_stale() -> None:
+    with pytest.raises(ReviewStale):
+        set_category(424_242, _cat("Groceries").id)
+
+
+def test_set_category_without_pending_edits_any_row(acc: Account) -> None:
+    groceries = _cat("Groceries")
+    row = _txn(acc, category_source="manual", category=_cat("Other"))
+    assert set_category(row.id, groceries.id, require_pending=False) == 1
+    assert _fresh(row).category_id == groceries.id
+
+
+# --- pair_with ------------------------------------------------------------------------------
+
+
+def test_pair_with_creates_manual_pair_and_clears_reasons(acc: Account) -> None:
+    other_acc = _account()
+    out = _txn(acc, -2500, review_reason="transfer_unmatched", needs_review=True)
+    into = _txn(other_acc, 2500, review_reason="transfer_ambiguous", needs_review=True)
+
+    # Called from the incoming leg: which side is which comes from the sign.
+    pair_with(into.id, out.id)
+
+    [pair] = TransferPair.objects.all()
+    assert (pair.out_txn_id, pair.in_txn_id) == (out.id, into.id)
+    assert pair.method == "manual"
+    assert pair.confidence == Decimal("1")
+    for leg in (out, into):
+        got = _fresh(leg)
+        assert got.review_reason == ""
+        assert got.needs_review is False
+
+
+def test_pair_with_refuses_invalid_pair(acc: Account) -> None:
+    out = _txn(acc, -2500, review_reason="transfer_unmatched", needs_review=True)
+    into = _txn(acc, 2500, review_reason="transfer_unmatched", needs_review=True)
+
+    with pytest.raises(ValidationError):
+        pair_with(out.id, into.id)
+
+    assert not TransferPair.objects.exists()
+    assert _fresh(out).review_reason == "transfer_unmatched"
+    assert _fresh(into).needs_review is True
+
+
+def test_pair_with_refuses_same_sign(acc: Account) -> None:
+    a = _txn(acc, -2500, review_reason="transfer_unmatched", needs_review=True)
+    b = _txn(_account(), -2500)
+    with pytest.raises(ValidationError):
+        pair_with(a.id, b.id)
+    assert not TransferPair.objects.exists()
+
+
+def test_pair_with_refuses_itself(acc: Account) -> None:
+    a = _txn(acc, -2500, review_reason="transfer_unmatched", needs_review=True)
+    with pytest.raises(ValidationError):
+        pair_with(a.id, a.id)
+
+
+def test_pair_with_refuses_leg_already_paired(acc: Account) -> None:
+    other_acc = _account()
+    out = _txn(acc, -2500, review_reason="transfer_ambiguous", needs_review=True)
+    taken = _txn(other_acc, 2500)
+    spare_out = _txn(acc, -2500)
+    TransferPair.objects.create(
+        out_txn=spare_out, in_txn=taken, method="auto", confidence=Decimal("0.9")
+    )
+
+    with pytest.raises(ValidationError):
+        pair_with(out.id, taken.id)
+    assert TransferPair.objects.count() == 1
+    assert _fresh(out).review_reason == "transfer_ambiguous"
+
+
+def test_pair_with_requires_pending(acc: Account) -> None:
+    out = _txn(acc, -2500)
+    into = _txn(_account(), 2500)
+    with pytest.raises(ReviewStale):
+        pair_with(out.id, into.id)
+    with pytest.raises(ReviewStale):
+        pair_with(out.id, 424_242)
+    assert not TransferPair.objects.exists()
+
+    pair_with(out.id, into.id, require_pending=False)
+    assert TransferPair.objects.filter(method="manual").count() == 1
+
+
+def test_pair_with_unlocks_both_legs_so_both_become_transfers(acc: Account) -> None:
+    # Eddie's newest decision wins: pairing overrides an earlier "not a transfer" lock, so
+    # neither leg is left counted as spend.
+    other_acc = _account()
+    out = _txn(acc, -2500, review_reason="transfer_unmatched", needs_review=True)
+    into = _txn(other_acc, 2500, flow_kind="spend", flow_kind_locked=True)
+
+    pair_with(out.id, into.id)
+
+    for leg in (out, into):
+        assert _fresh(leg).flow_kind_locked is False
+    classify_window(StageContext())
+    for leg in (out, into):
+        got = _fresh(leg)
+        assert got.flow_kind == "transfer"
+
+
+def test_pair_with_refuses_unbooked_leg(acc: Account) -> None:
+    out = _txn(acc, -2500, review_reason="transfer_unmatched", needs_review=True)
+    pending = _txn(_account(), 2500, status="pending", flow_kind_locked=True)
+
+    for a, b in ((out.id, pending.id), (pending.id, out.id)):
+        with pytest.raises(ValidationError):
+            pair_with(a, b, require_pending=False)
+
+    assert not TransferPair.objects.exists()
+    assert _fresh(out).review_reason == "transfer_unmatched"
+    assert _fresh(out).needs_review is True
+    assert _fresh(pending).flow_kind_locked is True
+
+
+# --- set_kind -------------------------------------------------------------------------------
+
+
+def test_set_kind_locks(acc: Account) -> None:
+    row = _txn(acc, -2500, flow_kind="", review_reason="transfer_unmatched", needs_review=True)
+
+    set_kind(row.id, "spend")
+
+    got = _fresh(row)
+    assert got.flow_kind == "spend"
+    assert got.flow_kind_locked is True
+    assert got.review_reason == ""
+    assert got.needs_review is False
+
+    with pytest.raises(ReviewStale):
+        set_kind(row.id, "spend")
+
+
+@pytest.mark.parametrize("kind", ["transfer", "not_a_kind", ""])
+def test_set_kind_refuses_transfer_and_unknown(acc: Account, kind: str) -> None:
+    row = _txn(acc, -2500, flow_kind="", review_reason="transfer_unmatched", needs_review=True)
+    with pytest.raises(ValidationError):
+        set_kind(row.id, kind)
+    got = _fresh(row)
+    assert (got.flow_kind, got.flow_kind_locked, got.review_reason) == (
+        "",
+        False,
+        "transfer_unmatched",
+    )
+
+
+def test_set_kind_missing_row_is_stale() -> None:
+    with pytest.raises(ReviewStale):
+        set_kind(424_242, "spend")
+
+
+# --- the learned-rule constraint --------------------------------------------------------------
+
+
+def test_one_learned_rule_per_merchant() -> None:
+    groceries = _cat("Groceries")
+    Rule.objects.create(
+        source="learned", match_merchant_exact="corner grocer", set_category=groceries
+    )
+    # Manual rules may share the merchant.
+    Rule.objects.create(match_merchant_exact="corner grocer", set_category=groceries)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Rule.objects.create(
+            source="learned", match_merchant_exact="corner grocer", set_category=groceries
+        )

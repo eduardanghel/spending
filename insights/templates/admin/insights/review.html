@@ -1,0 +1,79 @@
+{% extends "admin/base_site.html" %}
+{% load money %}
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">Home</a> &rsaquo;
+  <a href="{% url 'admin:app_list' app_label='insights' %}">Insights</a> &rsaquo; Review inbox
+</div>
+{% endblock %}
+{% block content %}
+<p>{{ total }} item{{ total|pluralize }} waiting. Each one needs a decision before its numbers are final.</p>
+<p class="help">Confirm keeps tracking a subscription, and accepts its new price if the price went up. Dismiss stops tracking that subscription for good: detection never brings it back.</p>
+{% if lines %}
+<table>
+  <thead>
+    <tr><th>Date</th><th>Kind</th><th>Merchant</th><th>Amount</th><th>Suggestion</th><th>Confidence</th><th>Action</th></tr>
+  </thead>
+  <tbody>
+  {% for line in lines %}{% with item=line.item %}
+    <tr>
+      <td>{{ item.created|date:"j M Y" }}</td>
+      <td>{% if item.kind == "category" %}Category{% elif item.kind == "transfer_ambiguous" %}Transfer: more than one match{% elif item.kind == "transfer_unmatched" %}Transfer: no match{% elif item.kind == "subscription_new" %}New subscription{% elif item.kind == "subscription_price" %}Subscription price rise{% else %}{{ item.kind }}{% endif %}</td>
+      <td>{{ item.merchant }}{% if item.transaction_id %} <span class="help">(transaction {{ item.transaction_id }})</span>{% endif %}</td>
+      <td>{{ item.amount|minor_to_major:item.currency }} {{ item.currency }}</td>
+      <td>{{ line.suggestion|default:"" }}</td>
+      <td>{{ item.confidence|default_if_none:"" }}</td>
+      <td>
+        {% if item.kind == "category" %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="item_id" value="{{ item.id }}">
+          <input type="hidden" name="action" value="set_category">
+          <select name="category" aria-label="Category" required>
+            <option value="">Choose…</option>
+            {% for category in categories %}<option value="{{ category.pk }}"{% if category.pk == item.suggestion_id %} selected{% endif %}>{{ category }}</option>{% endfor %}
+          </select>
+          <label><input type="checkbox" name="apply_to_similar" value="on"> Apply to similar</label>
+          <input type="submit" value="Set category">
+        </form>
+        {% elif item.kind == "transfer_ambiguous" or item.kind == "transfer_unmatched" %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="item_id" value="{{ item.id }}">
+          <input type="hidden" name="action" value="pair_with">
+          <label>Pair with transaction id <input type="number" name="other_id" min="1" required></label>
+          <input type="submit" value="Pair">
+        </form>
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="item_id" value="{{ item.id }}">
+          <input type="hidden" name="action" value="set_kind">
+          <label>Not a transfer, it's
+            <select name="kind" required>
+              <option value="">Choose…</option>
+              {% for value, label in kinds %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+            </select>
+          </label>
+          <input type="submit" value="Set kind">
+        </form>
+        {% else %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="item_id" value="{{ item.id }}">
+          <button type="submit" name="action" value="confirm">Confirm</button>
+          <button type="submit" name="action" value="dismiss">Dismiss</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+  {% endwith %}{% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>Nothing is waiting.</p>
+{% endif %}
+<p>
+  {% if paged %}<a href="{% url 'insights_review' %}">First page</a>{% endif %}
+  {% if next_cursor %}<a href="?before={{ next_cursor|urlencode:"" }}">Next page</a>{% endif %}
+</p>
+{% endblock %}
