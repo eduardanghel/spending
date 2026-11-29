@@ -24,6 +24,9 @@ run-name: "Agent ${{ inputs.mode }} #${{ inputs.number }}"
 #              for the staging deployer or a Claude GitHub App token.
 #   work:      the agent, with read-only GitHub access. It commits but can't push; its
 #              branch is bundled into an artifact when it ends, timeout included.
+#              In review and arbitrate runs it never runs the PR's code (no uv sync, hooks
+#              or tooling, and a read-only tool allowlist), and the verdict leaves as a job
+#              output, so nothing that runs after Claude can rewrite it.
 #   publish:   trusted steps from staging, with write access: push the bundled branch
 #              (claude/issue-<n> only, leased against its head when the brief was taken), then
 #              act on the result with agent-report.sh.
@@ -131,8 +134,9 @@ jobs:
   # An access token for the read-only staging account, handed to work as an artifact.
   # Job outputs drop values that are masked as secrets, and the token is masked. It lasts an
   # hour, the most GCP allows without an org policy, and hand-back deletes the artifact.
+  # Review and arbitrate runs can't run gcloud or terraform, so they get no token.
   gcp:
-    if: vars.GCP_STAGING_PROJECT != ''
+    if: vars.GCP_STAGING_PROJECT != '' && inputs.mode != 'review' && inputs.mode != 'arbitrate'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -180,6 +184,10 @@ jobs:
       statuses: read
     outputs:
       outcome: ${{ steps.claude.outcome }}
+      # Review and arbitrate verdicts go to publish this way, not through the artifact.
+      # A step's outputs are fixed when it ends, so nothing later in this job can change
+      # them, whatever the agent wrote to $GITHUB_ENV or $GITHUB_PATH.
+      result: ${{ (inputs.mode == 'review' || inputs.mode == 'arbitrate') && steps.claude.outputs.structured_output || '' }}
     services:
       postgres:
         image: postgres:16
@@ -219,8 +227,20 @@ jobs:
           # Start from the head the lease is taken against.
           if [ "$CHECKOUT" != staging ]; then git checkout -B "$CHECKOUT" "${BASE:-origin/$CHECKOUT}"; fi
           if [ "$CHECKOUT" = staging ] && [ "$BRANCH" != staging ]; then git checkout -b "$BRANCH"; fi
+          # A branch can commit its own .agent/; the mv would then nest the real brief
+          # under it, and the agent would read the planted one.
+          rm -rf .agent
           mv "$RUNNER_TEMP/agent" .agent
-          git config core.hooksPath .githooks
+          case "$MODE" in
+            review|arbitrate)
+              # The PR's code is only read here, never run. Its hooks stay off, and so does
+              # its Claude Code config: a .claude/settings.json can carry hooks and
+              # permissions, and .claude/skills can grant tools. The reviewer reads those
+              # files from git.
+              find . -path ./.git -prune -o -name .claude \( -type d -o -type l \) -prune -exec rm -rf {} +
+              rm -rf .mcp.json ;;
+            *) git config core.hooksPath .githooks ;;
+          esac
 
       - name: Compose prompt
         id: prompt
@@ -239,33 +259,57 @@ jobs:
           for k in OWNER NUMBER BRANCH SHA MILESTONE MSLUG; do text=${text//"{{$k}}"/${!k}}; done
           text=${text//"{{REVIEW_KIND}}"/$kind}
           { echo 'text<<__PROMPT__'; echo "$text"; echo '__PROMPT__'; } >> "$GITHUB_OUTPUT"
+          # Review and arbitrate runs read; they don't edit or run anything. The deny list
+          # wins over any allow a skill or settings file could add, and project settings
+          # and MCP servers aren't loaded at all. git's --output (in diff, log, show and
+          # range-diff) is the one way the allowed commands write a file, and a file like
+          # $GITHUB_OUTPUT would forge the verdict, so it's denied. The env scrub strips
+          # credentials other than the read-only GitHub token from the agent's commands.
+          case "$MODE" in
+            review|arbitrate)
+              tools='Read,Glob,Grep,WebFetch,WebSearch,TodoWrite,Skill,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git range-diff:*),Bash(git status:*),Bash(git rev-parse:*),Bash(git merge-base:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh issue view:*),Bash(gh api:*),Bash(gh run view:*),Bash(cat:*),Bash(ls:*)'
+              extra='--disallowedTools "Edit,Write,MultiEdit,NotebookEdit,Task,Agent,Bash(git *--out*)" --setting-sources user --strict-mcp-config'
+              echo CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 >> "$GITHUB_ENV" ;;
+            *)
+              tools='Bash,Read,Edit,Write,MultiEdit,Glob,Grep,WebFetch,WebSearch,TodoWrite,Task,Agent,Skill'
+              extra='' ;;
+          esac
+          { echo "tools=$tools"; echo "extra=$extra"; } >> "$GITHUB_OUTPUT"
 
       # Caches are restored but never saved here. This run's ref is staging, so a cache it
       # saved would be restored by staging deploys, after the agent could have tampered with it.
+      # None of the tooling is set up for review or arbitrate: uv sync runs the PR's build
+      # backend and dependencies, and those runs can't use any of it. CI runs the code.
       - uses: astral-sh/setup-uv@v10.4.0
+        if: inputs.mode != 'review' && inputs.mode != 'arbitrate'
         with:
           enable-cache: true
           cache-python: true
           save-cache: false
       - run: uv sync --frozen
+        if: inputs.mode != 'review' && inputs.mode != 'arbitrate'
       - uses: hashicorp/setup-terraform@v4
+        if: inputs.mode != 'review' && inputs.mode != 'arbitrate'
         with:
           terraform_wrapper: false
       - uses: actions/cache/restore@v5
+        if: inputs.mode != 'review' && inputs.mode != 'arbitrate'
         with:
           path: ~/.terraform.d/plugin-cache
           key: tf-plugins-${{ hashFiles('infra/**/.terraform.lock.hcl') }}
       - run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+        if: inputs.mode != 'review' && inputs.mode != 'arbitrate'
 
       # Read-only staging access: terraform plan, logs, Error Reporting. Never prod.
       # gcloud reads the token file, terraform (provider and gcs backend) the env var.
       - uses: actions/download-artifact@v5
-        if: needs.gcp.result == 'success'
+        if: needs.gcp.result == 'success' && inputs.mode != 'review' && inputs.mode != 'arbitrate'
         continue-on-error: true
         with:
           name: gcp-token-${{ github.run_attempt }}
           path: ${{ runner.temp }}/gcp
       - name: GCP token
+        if: inputs.mode != 'review' && inputs.mode != 'arbitrate'
         env:
           PROJECT: ${{ vars.GCP_STAGING_PROJECT }}
         run: |
@@ -283,7 +327,7 @@ jobs:
             echo "GCP_TOKEN_EXPIRES=$(cat "$RUNNER_TEMP/gcp/expires")"
           } >> "$GITHUB_ENV"
       - uses: google-github-actions/setup-gcloud@v3
-        if: vars.GCP_STAGING_PROJECT != ''
+        if: vars.GCP_STAGING_PROJECT != '' && inputs.mode != 'review' && inputs.mode != 'arbitrate'
 
       - uses: anthropics/claude-code-action@v1
         id: claude
@@ -311,24 +355,46 @@ jobs:
           claude_args: >-
             --model ${{ needs.brief.outputs.model }}
             --max-turns ${{ needs.brief.outputs.max_turns }}
-            --allowedTools "Bash,Read,Edit,Write,MultiEdit,Glob,Grep,WebFetch,WebSearch,TodoWrite,Task,Agent,Skill"
+            --allowedTools "${{ steps.prompt.outputs.tools }}"
+            ${{ steps.prompt.outputs.extra }}
             --json-schema '{"type":"object","required":["status","summary"],"properties":{"status":{"description":"Only the statuses your mode prompt names. wait is verify-only; no_change is build-only, for bugs; human uses done or incomplete","enum":["done","incomplete","blocked","needs_approval","approve","changes","pass","fail","wait","no_change","merge","fix"]},"title":{"type":"string","description":"PR title (plan/build): imperative, under 70 chars, human-sounding"},"summary":{"type":"string","description":"Markdown for a human reader: PR description, review, fix report or verification report, as the mode asks"},"why":{"type":"string","description":"plan/build: 2-3 sentences on why this PR exists, used as the merge commit body"},"retry_after":{"type":"string","description":"verify wait: earliest UTC time (ISO 8601) the remaining criteria can be checked"},"question":{"type":"string","description":"needs_approval/blocked: a self-contained question or request for Eddie, with options and your recommendation"},"followups":{"type":"array","description":"arbitrate: issues to file for parked findings","items":{"type":"object","required":["title","body"],"properties":{"title":{"type":"string"},"body":{"type":"string"}}}}}}'
 
       # Everything publish needs, as files: the result can be too big for a job output.
       # The branch is bundled only if the agent left commits on it beyond staging. The
       # transcript (execution.json) stays here 7 days for diagnosing odd runs.
+      # The agent may have written $GITHUB_ENV and $GITHUB_PATH, which reach every later
+      # step. So these steps clear the variables that would run its code (the runner already
+      # refuses NODE_OPTIONS from $GITHUB_ENV), and bash is called by its full path so a
+      # planted one on $GITHUB_PATH isn't. In review and arbitrate runs publish ignores
+      # this artifact's result.json anyway and takes the job output.
       - name: Bundle the agent's work
         if: always()
         timeout-minutes: 5
+        shell: /usr/bin/bash --noprofile --norc -eo pipefail {0}
         env:
+          BASH_ENV: ""
+          ENV: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          NODE_OPTIONS: ""
           BRANCH: ${{ needs.brief.outputs.branch }}
           RESULT: ${{ steps.claude.outputs.structured_output }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          # Where claude-code-action v1 always writes the transcript
+          # (base-action/src/execution-file.ts: $RUNNER_TEMP/claude-execution-output.json).
+          # From the runner context, so $GITHUB_ENV can't move it.
+          ACTION_TRANSCRIPT: ${{ runner.temp }}/claude-execution-output.json
         run: |
           out="$RUNNER_TEMP/out"
           mkdir -p "$out"
           printf '%s' "$RESULT" > "$out/result.json"
-          if [ -n "$EXECUTION_FILE" ] && [ -f "$EXECUTION_FILE" ]; then cp "$EXECUTION_FILE" "$out/execution.json"; fi
+          # A review or arbitrate agent can forge the step's execution_file output, so those
+          # runs take the transcript from the action's own path. Publish reads it for a usage
+          # limit even when the step failed.
+          case "$MODE" in
+            review|arbitrate) EXECUTION_FILE="$ACTION_TRANSCRIPT" ;;
+          esac
+          if [ -n "$EXECUTION_FILE" ] && [ -f "$EXECUTION_FILE" ]; then cp -- "$EXECUTION_FILE" "$out/execution.json"; fi
           case "$MODE" in
             plan|build|fix|rebase)
               if git rev-parse -q --verify "refs/heads/$BRANCH^{commit}" >/dev/null &&
@@ -338,6 +404,10 @@ jobs:
           esac
       - uses: actions/upload-artifact@v5
         if: always()
+        env:
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          NODE_OPTIONS: ""
         with:
           name: agent-out-${{ github.run_attempt }}
           path: ${{ runner.temp }}/out
@@ -454,7 +524,8 @@ jobs:
         if: always()
         env:
           SHA: ${{ needs.brief.outputs.sha }}
-          OUTCOME: ${{ needs.work.outputs.outcome }}
+          OUTCOME: ${{ needs.work.outputs.outcome || needs.work.result }}
+          VERDICT: ${{ needs.work.outputs.result }}
           PUSH: ${{ steps.push.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EDDIE_GATHERED: ${{ needs.brief.outputs.eddie_gathered }}
@@ -465,6 +536,12 @@ jobs:
           CORRECTION_ERROR: ${{ needs.brief.outputs.correction_error }}
         run: |
           export RESULT_FILE="$RUNNER_TEMP/out/result.json" EXECUTION_FILE="$RUNNER_TEMP/out/execution.json"
+          # agent-report.sh also drops a review or arbitrate result unless the Claude step
+          # succeeded: the agent can write its step's outputs itself.
+          case "$MODE" in
+            # The verdict comes from work's job output only; see its outputs.
+            review|arbitrate) export RESULT="$VERDICT" RESULT_FILE="" ;;
+          esac
           if [ "$PUSH" != success ]; then
             # The branch doesn't hold the agent's work, so nothing from the run is acted on,
             # not even a usage limit. The bundle stays in this run's agent-out artifact for 7 days.

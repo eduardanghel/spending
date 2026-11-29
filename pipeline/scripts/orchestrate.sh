@@ -121,14 +121,25 @@ fi
 # agent's. Either way it becomes a pipeline bug carrying the last runs' logs, and the item
 # waits on it (blocked-by-pipeline) instead of looping. The fix agent works out the cause.
 file_capped() {  # $1 = mode, $2 = issue or PR, $3 = runs so far
-  local err logs id url bug
+  local err logs id url bug jobs jid jname
   err=$(mktemp); logs=$(mktemp)
   echo "agent-$1 run ended without a result $3 times for #$2" > "$err"
   gh run list -R "$R" --workflow agent.yml --limit 100 --json databaseId,displayTitle,url |
     jq -r --arg t "Agent $1 #$2" '[.[] | select(.displayTitle == $t)][:3][] | "\(.databaseId) \(.url)"' |
     while read -r id url; do
-      echo "=== $url (last 50 lines of the failed steps)"
-      { gh run view "$id" -R "$R" --log-failed 2>/dev/null || true; } | tail -n 50 | cut -c1-300
+      # Each failed job gets its own tail. Tailing the whole run showed only publish's
+      # Report, which comes last and buried the work job's error.
+      jobs=$(gh run view "$id" -R "$R" --json jobs </dev/null 2>/dev/null \
+               --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | "\(.databaseId) \(.name)"') || jobs=""
+      if [ -z "$jobs" ]; then
+        echo "=== $url (last 50 lines of the failed steps)"
+        { gh run view "$id" -R "$R" --log-failed </dev/null 2>/dev/null || true; } | tail -n 50 | cut -c1-300
+        continue
+      fi
+      while read -r jid jname; do
+        echo "=== $url, job $jname (last 50 lines of its failed steps)"
+        { gh run view --job "$jid" -R "$R" --log-failed </dev/null 2>/dev/null || true; } | tail -n 50 | cut -c1-300
+      done <<<"$jobs"
     done > "$logs"
   bug=$(file_bug "agent-$1" "$err" "$logs" "$2")
   log "#$2: the $1 agent ended without a result $3 times; it waits on pipeline bug #$bug"

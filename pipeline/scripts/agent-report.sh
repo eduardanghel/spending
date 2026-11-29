@@ -12,6 +12,14 @@ R="$GITHUB_REPOSITORY"
 json="${RESULT:-}"
 if [ -z "$json" ] && [ -n "${RESULT_FILE:-}" ] && [ -f "$RESULT_FILE" ]; then json=$(cat "$RESULT_FILE"); fi
 [ -n "$json" ] || json='{}'
+# A review or arbitrate agent can write its own step's outputs (through $GITHUB_OUTPUT), so
+# a verdict from a Claude step that didn't succeed may be forged. It counts as no result.
+# The transcript is still read for a usage limit: agent.yml copies it from the action's
+# fixed path, not from the step's output, and limit_reset caps how far off a reset can be.
+case "$MODE" in
+  review|arbitrate)
+    if [ "${OUTCOME:-}" != success ]; then json='{}'; fi ;;
+esac
 field() { jq -r --arg k "$1" '.[$k] // empty' <<<"$json"; }
 status=$(field status); title=$(field title); summary=$(field summary)
 question=$(field question); why=$(field why)
@@ -59,6 +67,10 @@ limit_reset() {  # prints the reset epoch if this run died on a usage limit, els
   local epoch
   epoch=$(grep -oE 'limit reached\|[0-9]{10}' <<<"$final" | grep -oE '[0-9]{10}' | head -1 || true)
   [ -n "$epoch" ] || epoch=$(( $(date +%s) + 3600 ))   # unknown reset time: look again in an hour
+  # Usage limits reset within hours. A later time is wrong or forged, and would park the
+  # pipeline indefinitely.
+  local cap=$(( $(date +%s) + 6 * 3600 ))
+  [ "$epoch" -le "$cap" ] || epoch=$cap
   echo "$epoch"
 }
 

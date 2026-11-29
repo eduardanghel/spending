@@ -25,7 +25,7 @@ with open(os.environ["FAKE_STATE"]) as f:
     state = json.load(f)
 
 VALUED = {"-R", "--label", "--state", "--json", "--jq", "--limit", "--workflow", "--commit",
-          "--branch", "--status", "--head", "--milestone", "-H", "--search"}
+          "--branch", "--status", "--head", "--milestone", "-H", "--search", "--job"}
 pos, opts = [], {}
 i = 0
 while i < len(args):
@@ -68,6 +68,11 @@ def find(kind, n):
 verb = " ".join(pos[:2])
 if verb == "run list":
     data = state.get("runs", {}).get(one("--workflow"), [])
+elif verb == "run view" and one("--job") is not None:
+    sys.stdout.write(state.get("job_logs", {}).get(one("--job"), ""))
+    sys.exit(0)
+elif verb == "run view":
+    data = {"jobs": state.get("run_jobs", {}).get(pos[2], [])}
 elif verb == "issue list":
     data = [it for it in state["issues"] if matches(it, "OPEN")]
 elif verb == "pr list":
@@ -98,10 +103,12 @@ else:
     sys.stdout.write(out.stdout)
 """
 
-FAKE_PIPELINE_BUG = """import os, sys
+FAKE_PIPELINE_BUG = """import os, shutil, sys
 if "--open-steps" in sys.argv:
     sys.stdout.write(os.environ.get("FAKE_OPEN_STEPS", ""))
     sys.exit(int(os.environ.get("FAKE_OPEN_STEPS_RC", "0")))
+if os.environ.get("FAKE_BUG_LOGS"):
+    shutil.copy(sys.argv[sys.argv.index("--log-file") + 1], os.environ["FAKE_BUG_LOGS"])
 print("0")
 """
 
@@ -360,3 +367,43 @@ def test_unreadable_open_steps_runs_every_side_step(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "couldn't read the open pipeline bugs" in result.stdout
     assert "nothing to do" in result.stdout
+
+
+# --- an agent run that keeps ending without a result -----------------------------------------
+
+
+def test_capped_run_tails_each_failed_job(tmp_path: Path) -> None:
+    # publish's long Report log used to bury the work job's error, because the last 50
+    # lines of the whole run were all publish.
+    state = _state([_issue(1, "ready", "kind:chunk", "attempt-1", "attempt-2", "attempt-3")])
+    run = {
+        "databaseId": 500,
+        "displayTitle": "Agent build #1",
+        "url": "https://x/runs/500",
+        "status": "completed",
+        "event": "workflow_dispatch",
+    }
+    state["runs"]["agent.yml"] = [run]
+    state["run_jobs"] = {
+        "500": [
+            # A job that hits its timeout-minutes ends as cancelled.
+            {"databaseId": 51, "name": "work", "conclusion": "cancelled"},
+            {"databaseId": 52, "name": "publish", "conclusion": "failure"},
+            {"databaseId": 53, "name": "brief", "conclusion": "success"},
+        ]
+    }
+    state["job_logs"] = {
+        "51": "work: uv sync failed\n",
+        "52": "".join(f"publish report line {i}\n" for i in range(200)),
+        "53": "brief should not be read\n",
+    }
+    logs = tmp_path / "bug-logs.txt"
+    result, _ = _run(tmp_path, state, FAKE_BUG_LOGS=str(logs))
+    assert result.returncode == 10, result.stderr
+    text = logs.read_text()
+    assert "work: uv sync failed" in text
+    assert "=== https://x/runs/500, job work" in text
+    assert "=== https://x/runs/500, job publish" in text
+    assert "publish report line 199" in text
+    assert "publish report line 149" not in text  # each job is capped on its own
+    assert "brief should not be read" not in text

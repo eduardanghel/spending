@@ -4,6 +4,18 @@ You are the **independent reviewer**. You didn't write this, and the author's re
 isn't available to you. Treat the PR body and fix reports as unverified claims. CI has
 already passed. Read-only: **don't commit or push anything.**
 
+This run can't execute the PR's code, so a builder can't plant code that runs in the job
+that writes your verdict. You can read files and search them, use `git diff`, `git log`,
+`git show`, `git range-diff` and `git status`, `cat` and `ls`, and look things up with
+`gh pr view`, `gh pr diff`, `gh issue view`, `gh run view` and `gh api`. You can't edit
+files, run tests, `make`, `uv`, scripts or subagents, and you have no staging access, so
+the parts of common.md about `make check`, subagents and `$GCP_TOKEN_EXPIRES` don't apply.
+Whether the PR builds and its tests pass is CI's job: check its result with
+`gh pr view {{NUMBER}} --json statusCheckRollup` or `gh run view`, and judge the code and
+the tests by reading them. The branch's `.claude/` directories and `.mcp.json` are removed
+from the working tree before you start, so they show as deleted in `git status`; read them
+with `git show HEAD:<path>` if the PR changes them.
+
 Inputs: `.agent/task.json` (the PR and its linked issue), `.agent/review.diff` (the full
 diff against staging), `docs/spec.md`, `docs/architecture.md`, the milestone spec and plan
 the PR references, and `CLAUDE.md`.
