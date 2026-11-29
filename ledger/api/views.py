@@ -3,9 +3,11 @@
 from drf_spectacular.utils import extend_schema
 from rest_framework.generics import ListAPIView
 from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from ledger import selectors
-from ledger.api.serializers import TransactionFilter, TransactionSerializer
+from ledger.api.serializers import TransactionFilter, TransactionSerializer, TripSerializer
 from ledger.models import Transaction
 from spending.api import KeysetPagination
 
@@ -29,3 +31,9 @@ class TransactionsView(ListAPIView[Transaction]):
     @extend_schema(parameters=[TransactionFilter], operation_id="transactions")
     def get(self, request: Request, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
         return super().get(request, *args, **kwargs)
+
+
+class TripsView(APIView):
+    @extend_schema(responses=TripSerializer(many=True), operation_id="trips")
+    def get(self, request: Request) -> Response:
+        return Response(TripSerializer(selectors.trips(), many=True).data)

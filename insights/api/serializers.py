@@ -2,9 +2,10 @@
 
 from typing import Any
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from insights.selectors import SummaryReport
+from insights.selectors import BudgetReport, DebtLine, SummaryReport
 from spending.api import MoneyField, MoneyMapField
 
 
@@ -49,3 +50,127 @@ class WidgetSerializer(serializers.Serializer[Any]):
     month_spend = MoneyField("month_spend", "currency")
     budget_percent = serializers.IntegerField(allow_null=True)
     top_categories = TopCategorySerializer(many=True)
+
+
+class BudgetLineSerializer(serializers.Serializer[Any]):
+    category = CategoryRef()
+    limit = MoneyField("limit", "limit_currency")
+    spent = MoneyField("spent", "spent_currency")
+    percent = serializers.IntegerField(allow_null=True)
+    status = serializers.ChoiceField(choices=["ok", "currency_mismatch", "unbudgeted"])
+
+
+class BudgetsSerializer(serializers.Serializer[Any]):
+    month = serializers.SerializerMethodField()
+    currency = serializers.CharField()
+    lines = BudgetLineSerializer(many=True)
+    unconverted = serializers.IntegerField()
+    pending_excluded = serializers.IntegerField()
+
+    def get_month(self, obj: BudgetReport) -> str:
+        return obj.month.strftime("%Y-%m")
+
+
+class ReviewItemSerializer(serializers.Serializer[Any]):
+    id = serializers.CharField()
+    kind = serializers.CharField()
+    created = serializers.DateField()
+    transaction_id = serializers.IntegerField(allow_null=True)
+    subscription_id = serializers.IntegerField(allow_null=True)
+    merchant = serializers.CharField()
+    amount = MoneyField("amount", "currency")
+    suggestion_id = serializers.IntegerField(allow_null=True)
+    confidence = serializers.DecimalField(
+        max_digits=4, decimal_places=3, allow_null=True, coerce_to_string=True
+    )
+
+
+class ReviewPageSerializer(serializers.Serializer[Any]):
+    count = serializers.IntegerField()
+    next = serializers.URLField(allow_null=True)
+    results = ReviewItemSerializer(many=True)
+
+
+class NetWorthPointSerializer(serializers.Serializer[Any]):
+    day = serializers.DateField()
+    total = MoneyField("total", "currency")
+    unconverted = serializers.IntegerField()
+
+
+class NetWorthLatestSerializer(serializers.Serializer[Any]):
+    day = serializers.DateField()
+    by_group = MoneyMapField()
+    by_country = MoneyMapField()
+    unconverted = serializers.IntegerField()
+
+
+class NetWorthSerializer(serializers.Serializer[Any]):
+    currency = serializers.CharField()
+    series = NetWorthPointSerializer(many=True)
+    latest = NetWorthLatestSerializer(allow_null=True)
+
+
+class DebtTermsSerializer(serializers.Serializer[Any]):
+    apr = serializers.DecimalField(
+        max_digits=6, decimal_places=3, allow_null=True, coerce_to_string=True
+    )
+    promo_apr = serializers.DecimalField(
+        max_digits=6, decimal_places=3, allow_null=True, coerce_to_string=True
+    )
+    promo_ends_on = serializers.DateField(allow_null=True)
+    min_payment = MoneyField("min_payment", "currency")
+
+
+class DebtProjectionSerializer(serializers.Serializer[Any]):
+    payoff_on = serializers.DateField(allow_null=True)
+    months = serializers.IntegerField(allow_null=True)
+    balance_at_promo_end = MoneyField("balance_at_promo_end", "currency")
+    total_interest = MoneyField("total_interest", "currency")
+
+
+class DebtSerializer(serializers.Serializer[Any]):
+    account_id = serializers.IntegerField()
+    name = serializers.CharField()
+    owed = MoneyField("owed", "currency")
+    terms = serializers.SerializerMethodField()
+    monthly_payment = MoneyField("monthly_payment", "currency")
+    projection = serializers.SerializerMethodField()
+    promo_warning = serializers.BooleanField()
+
+    @extend_schema_field(DebtTermsSerializer(allow_null=True))
+    def get_terms(self, obj: DebtLine) -> dict[str, Any] | None:
+        if obj.terms is None:
+            return None
+        return DebtTermsSerializer(_WithCurrency(obj.terms, obj.currency)).data
+
+    @extend_schema_field(DebtProjectionSerializer(allow_null=True))
+    def get_projection(self, obj: DebtLine) -> dict[str, Any] | None:
+        if obj.projection is None:
+            return None
+        return DebtProjectionSerializer(_WithCurrency(obj.projection, obj.currency)).data
+
+
+class _WithCurrency:
+    """Lends a dataclass the account's currency so MoneyField can read it."""
+
+    def __init__(self, inner: object, currency: str) -> None:
+        self._inner = inner
+        self.currency = currency
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+class SubscriptionSerializer(serializers.Serializer[Any]):
+    id = serializers.IntegerField()
+    merchant = serializers.CharField()
+    interval_days = serializers.IntegerField()
+    typical = MoneyField("typical_amount", "currency")
+    last_seen = serializers.DateField()
+    status = serializers.ChoiceField(choices=["new", "active", "dismissed", "ended"])
+    price_rise_pending = serializers.BooleanField()
+    monthly_equivalent = MoneyField(
+        "monthly_equivalent",
+        "currency",
+        help_text="Approximate: typical amount x 30 / interval_days, rounded down (30-day month).",
+    )

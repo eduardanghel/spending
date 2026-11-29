@@ -751,8 +751,8 @@ the Apple sign-in settings, then clear the first inbox.
 **Interfaces:**
 - Produces: `GET /api/v1/review?cursor` gives `ReviewItem`s and `count`. `GET /api/v1/budgets?month` gives budget lines, including categories without a budget but with spend (`limit: null`).
 
-- [ ] **Step 1: Write failing tests**: `test_review_lists_items_and_count`, `test_budgets_roll_forward_visible`. Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Commit** "Serve the review inbox and budgets".
+- [x] **Step 1: Write failing tests**: `test_review_lists_items_and_count`, `test_budgets_roll_forward_visible`. Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Commit** "Serve the review inbox and budgets".
 
 ### Task 12.2: Net worth, debts, subscriptions and trips
 
@@ -763,14 +763,14 @@ the Apple sign-in settings, then clear the first inbox.
 **Interfaces:**
 - Produces: `GET /api/v1/net-worth?range=1m|3m|1y|all` gives `{series: [{day, total}], latest: {by_group, by_country}}`, thinned to weekly (Sundays plus the last day) beyond 1y. `GET /api/v1/debts`, `GET /api/v1/subscriptions` (`{id, merchant, interval_days, typical{...}, last_seen, status, price_rise_pending, monthly_equivalent}`, where `monthly_equivalent` is `typical × 30 // interval_days` in integer minor units, labelled approximate in the schema). `GET /api/v1/trips` gives `{id, name, start, end, countries, spend{...}, unconverted}`.
 
-- [ ] **Step 1: Write failing tests**: `test_net_worth_range_and_thinning`, `test_bad_range_400`, `test_debts_payload`, `test_subscription_monthly_equivalent_integer`, `test_trip_spend_equals_totals`. Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Regenerate** `openapi.yaml` (`make schema`) and commit "Serve net worth, debts, subscriptions and trips".
+- [x] **Step 1: Write failing tests**: `test_net_worth_range_and_thinning`, `test_bad_range_400`, `test_debts_payload`, `test_subscription_monthly_equivalent_integer`, `test_trip_spend_equals_totals`. Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Regenerate** `openapi.yaml` (`make schema`) and commit "Serve net worth, debts, subscriptions and trips".
 
 ### Task 12.3: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_api_insights.py`. For each of `/review`, `/budgets`, `/net-worth?range=1m`, `/debts`, `/subscriptions` and `/trips`, build the matching synthetic data (reuse helpers from the chunk 3–9 acceptance modules, moved into `tests/acceptance/insights_data.py`), GET with `api_token`, and compare with the selector's result computed in the test.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check the insight endpoints on staging".
+- [x] **Step 1: Write** `tests/acceptance/test_api_insights.py`. For each of `/review`, `/budgets`, `/net-worth?range=1m`, `/debts`, `/subscriptions` and `/trips`, build the matching synthetic data (reuse helpers from the chunk 3–9 acceptance modules, moved into `tests/acceptance/insights_data.py`), GET with `api_token`, and compare with the selector's result computed in the test.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check the insight endpoints on staging".
 
 ## Chunk 13: API edits, devices and sync
 

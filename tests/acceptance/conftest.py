@@ -6,6 +6,7 @@ import os
 import sys
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -145,6 +146,36 @@ def db_connection(django_settings: None) -> Iterator[BaseDatabaseWrapper]:
     from django.db import connection
 
     yield connection
+
+
+@pytest.fixture
+def api_token(db_connection: BaseDatabaseWrapper) -> Iterator[str]:
+    """An access token for a throwaway user. Deleting the user removes its refresh tokens."""
+    from django.contrib.auth import get_user_model
+
+    from identity.services import issue_tokens
+
+    username = f"acceptance-{uuid.uuid4().hex[:12]}"
+    user = get_user_model().objects.create_user(username, password=None)
+    try:
+        yield issue_tokens(user).access
+    finally:
+        user.delete()
+
+
+@pytest.fixture
+def sync_lock(db_connection: BaseDatabaseWrapper) -> Iterator[None]:
+    """Runs under the sync lock, so a real sync can't change the rows the test counts."""
+    from ops.locks import job_lock
+    from tests.acceptance.scenario import LOCK_WAIT_SECONDS
+
+    with job_lock("sync", wait_seconds=LOCK_WAIT_SECONDS) as got:
+        if not got:
+            pytest.fail(
+                f"another sync held the job lock for {LOCK_WAIT_SECONDS}s; the check "
+                "can't run alongside it"
+            )
+        yield
 
 
 @dataclass(frozen=True, slots=True)

@@ -58,3 +58,13 @@ class TransactionSerializer(serializers.ModelSerializer[Transaction]):
 
     def get_needs_review(self, obj: Transaction) -> bool:
         return obj.needs_review or obj.category_review
+
+
+class TripSerializer(serializers.Serializer[Any]):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    start = serializers.DateField()
+    end = serializers.DateField(allow_null=True)
+    countries = serializers.ListField(child=serializers.CharField())
+    spend = MoneyField("spend", "currency")
+    unconverted = serializers.IntegerField()

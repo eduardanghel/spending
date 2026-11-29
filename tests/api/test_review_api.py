@@ -1,0 +1,93 @@
+import datetime as dt
+from collections.abc import Callable
+from typing import Any
+from urllib.parse import urlparse
+
+import pytest
+
+from insights.models import Subscription
+from insights.selectors import review_count, review_items
+from ledger.models import Transaction
+from tests.api.conftest import CheckedClient
+
+pytestmark = [pytest.mark.django_db, pytest.mark.urls("tests.urlconfs.api")]
+
+MakeTxn = Callable[..., Transaction]
+
+
+def _sub(merchant: str, last_seen: dt.date) -> Subscription:
+    return Subscription.objects.create(
+        merchant=merchant,
+        interval_days=30,
+        typical_amount=999,
+        currency="GBP",
+        last_seen=last_seen,
+        status=Subscription.Status.NEW,
+    )
+
+
+def _setup(make_txn: MakeTxn) -> None:
+    make_txn(
+        booked_on=dt.date(2026, 11, 8),
+        amount=-10000,
+        review_reason="transfer_unmatched",
+        needs_review=True,
+        flow_kind="spend",
+        merchant="Synthetic Mover",
+    )
+    _sub("streamco", dt.date(2026, 11, 6))
+    _sub("gym club", dt.date(2026, 11, 4))
+
+
+def test_review_lists_items_and_count(make_txn: MakeTxn, api_client: CheckedClient) -> None:
+    _setup(make_txn)
+    expected = review_items()
+    assert len(expected) == 3
+
+    body = api_client.get("/api/v1/review").json()
+
+    assert body["count"] == review_count() == 3
+    assert body["next"] is None
+    assert [r["id"] for r in body["results"]] == [i.id for i in expected]
+    first = body["results"][0]
+    assert first["kind"] == "transfer_unmatched"
+    assert first["created"] == "2026-11-08"
+    assert first["amount"] == {"amount": -10000, "currency": "GBP"}
+    assert first["merchant"] == "Synthetic Mover"
+    assert first["subscription_id"] is None and first["confidence"] is None
+    assert body["results"][1]["subscription_id"] is not None
+    assert body["results"][1]["amount"] == {"amount": -999, "currency": "GBP"}
+
+    page1 = api_client.get("/api/v1/review", {"limit": 2}).json()
+    assert [r["id"] for r in page1["results"]] == [i.id for i in expected[:2]]
+    assert page1["count"] == 3
+    url = urlparse(page1["next"])
+    assert url.path == "/api/v1/review" and "limit=2" in url.query
+    page2 = api_client.get(page1["next"]).json()
+    assert [r["id"] for r in page2["results"]] == [expected[2].id]
+    assert page2["next"] is None
+
+    assert api_client.get("/api/v1/review", {"cursor": "nonsense"}).status_code == 400
+    assert api_client.get("/api/v1/review", {"cursor": "2026-11-01|bad:1"}).status_code == 400
+
+
+@pytest.mark.parametrize("limit", ["0", "-1", "abc"])
+def test_review_bad_limit_is_400(limit: str, api_client: CheckedClient) -> None:
+    assert api_client.get("/api/v1/review", {"limit": limit}).status_code == 400
+
+
+def test_review_limit_is_capped(api_client: CheckedClient) -> None:
+    Subscription.objects.bulk_create(
+        Subscription(
+            merchant=f"cap{n}",
+            interval_days=30,
+            typical_amount=100,
+            currency="GBP",
+            last_seen=dt.date(2026, 11, 1),
+            status=Subscription.Status.NEW,
+        )
+        for n in range(105)
+    )
+    body: dict[str, Any] = api_client.get("/api/v1/review", {"limit": 1000}).json()
+    assert len(body["results"]) == 100
+    assert body["next"] is not None and body["count"] == 105

@@ -5,13 +5,24 @@ import re
 
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
-from rest_framework.exceptions import ParseError
+from rest_framework.exceptions import ParseError, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.utils.urls import replace_query_param
 from rest_framework.views import APIView
 
 from insights import selectors
-from insights.api.serializers import SummarySerializer, WidgetSerializer
+from insights.api.serializers import (
+    BudgetsSerializer,
+    DebtSerializer,
+    NetWorthSerializer,
+    ReviewItemSerializer,
+    ReviewPageSerializer,
+    SubscriptionSerializer,
+    SummarySerializer,
+    WidgetSerializer,
+)
+from spending.api import KeysetPagination
 
 _MONTH = re.compile(r"(\d{4})-(\d{2})")
 
@@ -43,3 +54,76 @@ class WidgetView(APIView):
     @extend_schema(responses=WidgetSerializer, operation_id="widget")
     def get(self, request: Request) -> Response:
         return Response(WidgetSerializer(selectors.widget(timezone.localdate())).data)
+
+
+class BudgetsView(APIView):
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("month", str, description="YYYY-MM. Defaults to the current month.")
+        ],
+        responses=BudgetsSerializer,
+        operation_id="budgets",
+    )
+    def get(self, request: Request) -> Response:
+        today = timezone.localdate()
+        raw = request.query_params.get("month")
+        month = parse_month(raw) if raw is not None else today.replace(day=1)
+        return Response(BudgetsSerializer(selectors.budget_report(month, today=today)).data)
+
+
+class ReviewView(APIView):
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("limit", int, description="Items per page, 1 to 100. Default 50."),
+            OpenApiParameter("cursor", str, description="From `next` on the previous page."),
+        ],
+        responses=ReviewPageSerializer,
+        operation_id="review",
+    )
+    def get(self, request: Request) -> Response:
+        limit = KeysetPagination().get_limit(request)
+        before = request.query_params.get("cursor")
+        if before is not None:
+            try:
+                selectors.validate_cursor(before)
+            except ValueError:
+                raise ValidationError({"cursor": "Invalid cursor."}) from None
+        page, next_cursor = selectors.review_page(limit=limit, before=before)
+        next_url = None
+        if next_cursor is not None:
+            next_url = replace_query_param(request.build_absolute_uri(), "cursor", next_cursor)
+        return Response(
+            {
+                "count": selectors.review_count(),
+                "next": next_url,
+                "results": ReviewItemSerializer(page, many=True).data,
+            }
+        )
+
+
+class NetWorthView(APIView):
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("range", str, enum=list(selectors.RANGES), description="Default 1m.")
+        ],
+        responses=NetWorthSerializer,
+        operation_id="net_worth",
+    )
+    def get(self, request: Request) -> Response:
+        range_key = request.query_params.get("range", "1m")
+        if range_key not in selectors.RANGES:
+            raise ValidationError({"range": f"Must be one of {', '.join(selectors.RANGES)}."})
+        report = selectors.net_worth_report(range_key, timezone.localdate())
+        return Response(NetWorthSerializer(report).data)
+
+
+class DebtsView(APIView):
+    @extend_schema(responses=DebtSerializer(many=True), operation_id="debts")
+    def get(self, request: Request) -> Response:
+        return Response(DebtSerializer(selectors.debts(timezone.localdate()), many=True).data)
+
+
+class SubscriptionsView(APIView):
+    @extend_schema(responses=SubscriptionSerializer(many=True), operation_id="subscriptions")
+    def get(self, request: Request) -> Response:
+        return Response(SubscriptionSerializer(selectors.subscriptions_list(), many=True).data)

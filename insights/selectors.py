@@ -7,13 +7,20 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.conf import settings
-from django.db.models import Max, Q
+from django.db.models import Max, Min, Q
 
 from connections.models import Account, BalanceSnapshot
 from insights.domain import debt, subscriptions
 from insights.domain.budgets import BudgetLine, budget_lines, percent
 from insights.domain.debt import Projection, Terms
-from insights.domain.networth import GROUP_OF, AccountMeta, NetWorthDay, SnapshotPoint, series
+from insights.domain.networth import (
+    GROUP_OF,
+    AccountMeta,
+    NetWorthDay,
+    SnapshotPoint,
+    series,
+    thin,
+)
 from insights.models import Budget, Subscription
 from ledger import selectors as ledger_selectors
 from ledger.domain.totals import (
@@ -54,6 +61,60 @@ def net_worth(
     )
     points = [SnapshotPoint(*row) for row in rows]
     return series(points, metas, start=start, end=end, currency=settings.REPORTING_CURRENCY)
+
+
+@dataclass(frozen=True, slots=True)
+class Amount:
+    amount: int
+    currency: str
+
+
+@dataclass(frozen=True, slots=True)
+class NetWorthPoint:
+    day: date
+    total: int
+    currency: str
+    unconverted: int
+
+
+@dataclass(frozen=True, slots=True)
+class NetWorthLatest:
+    day: date
+    by_group: dict[str, Amount]
+    by_country: dict[str, Amount]
+    unconverted: int
+
+
+@dataclass(frozen=True, slots=True)
+class NetWorthReport:
+    currency: str
+    series: list[NetWorthPoint]  # thinned for long ranges
+    latest: NetWorthLatest | None  # the last day of the unthinned series
+
+
+def net_worth_report(range_key: str, today: date) -> NetWorthReport:
+    """Net worth over one of `RANGES`, ending today. `all` starts at the first snapshot."""
+    currency = settings.REPORTING_CURRENCY
+    days_back = RANGES[range_key]
+    if days_back is not None:
+        start = today - timedelta(days=days_back)
+    else:
+        first = BalanceSnapshot.objects.aggregate(m=Min("as_of"))["m"]
+        if first is None or first > today:
+            return NetWorthReport(currency, [], None)
+        start = first
+    days = net_worth(start, today)
+    last = days[-1]
+    return NetWorthReport(
+        currency,
+        [NetWorthPoint(d.day, d.total, currency, d.unconverted) for d in thin(days)],
+        NetWorthLatest(
+            last.day,
+            {k: Amount(v, currency) for k, v in last.by_group.items()},
+            {k: Amount(v, currency) for k, v in last.by_country.items()},
+            last.unconverted,
+        ),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,6 +307,11 @@ def _parse_cursor(before: str) -> SortKey:
     return _key(date.fromisoformat(day), item_id)
 
 
+def validate_cursor(before: str) -> None:
+    """Raise `ValueError` if `before` is not a cursor `cursor()` could have made."""
+    _parse_cursor(before)
+
+
 def _new_charge_size(sub: Subscription) -> int:
     """The size of the charge that raised a subscription's price, else its typical amount."""
     if sub.price_rise_on is None:
@@ -311,6 +377,13 @@ def review_items(*, limit: int = 50, before: str | None = None) -> list[ReviewIt
     return items[:limit]
 
 
+def review_page(*, limit: int, before: str | None) -> tuple[list[ReviewItem], str | None]:
+    """One page of `review_items`, and the cursor for the next page (None on the last)."""
+    items = review_items(limit=limit + 1, before=before)
+    page = items[:limit]
+    return page, cursor(page[-1]) if len(items) > limit else None
+
+
 def review_count() -> int:
     """How many items `review_items` lists in total: the inbox badge."""
     return (
@@ -346,12 +419,6 @@ class BudgetItem:
     spent_currency: str
     percent: int | None
     status: str
-
-
-@dataclass(frozen=True, slots=True)
-class Amount:
-    amount: int
-    currency: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,6 +490,67 @@ def summary_report(month: date, *, today: date) -> SummaryReport:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class BudgetReportLine:
+    category: NamedCategory
+    limit: int | None
+    limit_currency: str | None
+    spent: int
+    spent_currency: str
+    percent: int | None
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetReport:
+    month: date
+    currency: str
+    lines: list[BudgetReportLine]
+    unconverted: int
+    pending_excluded: int
+
+
+def budget_report(month: date, *, today: date) -> BudgetReport:
+    """Budgeted categories (rolled forward), then top-level categories with spend and no budget."""
+    s = month_summary(month, today=today)
+    parents = dict(Category.objects.values_list("id", "parent_id"))
+    budgeted = {line.category_id for line in s.budgets}
+    unbudgeted = sorted(
+        (
+            (cid, spent)
+            for cid, spent in s.by_category.items()
+            if cid is not None and spent > 0 and parents.get(cid) is None and cid not in budgeted
+        ),
+        key=lambda kv: (-kv[1], kv[0]),
+    )
+    names = _names([*budgeted, *(cid for cid, _ in unbudgeted)])
+    lines = [
+        BudgetReportLine(
+            NamedCategory(line.category_id, names[line.category_id]),
+            line.limit,
+            line.currency,
+            line.spent,
+            s.currency,
+            line.percent,
+            line.status,
+        )
+        for line in s.budgets
+    ]
+    lines += [
+        BudgetReportLine(
+            NamedCategory(cid, names[cid]), None, None, spent, s.currency, None, "unbudgeted"
+        )
+        for cid, spent in unbudgeted
+    ]
+    return BudgetReport(
+        month=s.month,
+        currency=s.currency,
+        lines=lines,
+        unconverted=s.totals.unconverted,
+        pending_excluded=s.totals.pending_excluded,
+    )
+
+
 def widget(today: date) -> Widget:
     """This month's spend, its share of the budget, and the top three categories."""
     s = month_summary(today.replace(day=1), today=today)
@@ -440,3 +568,34 @@ def widget(today: date) -> Widget:
         budget_percent=percent(s.totals.spend, limit_sum) if limit_sum > 0 else None,
         top_categories=_top(s, WIDGET_CATEGORY_COUNT),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class SubscriptionLine:
+    id: int
+    merchant: str
+    interval_days: int
+    typical_amount: int
+    currency: str
+    last_seen: date
+    status: str
+    price_rise_pending: bool
+    monthly_equivalent: int
+
+
+def subscriptions_list() -> list[SubscriptionLine]:
+    """Every subscription, by merchant then id."""
+    return [
+        SubscriptionLine(
+            id=s.id,
+            merchant=s.merchant,
+            interval_days=s.interval_days,
+            typical_amount=s.typical_amount,
+            currency=s.currency,
+            last_seen=s.last_seen,
+            status=s.status,
+            price_rise_pending=s.price_rise_pending,
+            monthly_equivalent=subscriptions.monthly_equivalent(s.typical_amount, s.interval_days),
+        )
+        for s in Subscription.objects.order_by("merchant", "id")
+    ]

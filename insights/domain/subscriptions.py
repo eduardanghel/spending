@@ -162,3 +162,8 @@ def new_charge_size(merchant: str, charges: Iterable[tuple[str, int]]) -> int | 
     merchant folds to `merchant` wins; with none, the answer is None.
     """
     return max((size for name, size in charges if fold(name) == merchant), default=None)
+
+
+def monthly_equivalent(typical_amount: int, interval_days: int) -> int:
+    """Rough cost per 30-day month in minor units, rounded down. Integer maths only."""
+    return typical_amount * 30 // interval_days

@@ -1,30 +1,13 @@
 """The first API reads on the deployed stack: the month summary, a transaction page, and 401s."""
 
 import uuid
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from django.db.backends.base.base import BaseDatabaseWrapper
 
 from tests.acceptance.conftest import Fetch
 
 SUMMARY_ATTEMPTS = 3
-
-
-@pytest.fixture
-def api_token(db_connection: BaseDatabaseWrapper) -> Iterator[str]:
-    """An access token for a throwaway user. Deleting the user removes its refresh tokens."""
-    from django.contrib.auth import get_user_model
-
-    from identity.services import issue_tokens
-
-    username = f"acceptance-{uuid.uuid4().hex[:12]}"
-    user = get_user_model().objects.create_user(username, password=None)
-    try:
-        yield issue_tokens(user).access
-    finally:
-        user.delete()
 
 
 def expected_summary(month: Any) -> dict[str, Any]:
