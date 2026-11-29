@@ -14,6 +14,13 @@ from spending.money import minor_units
 
 @dataclass(frozen=True, slots=True)
 class Rejected:
+    """A row that couldn't be imported.
+
+    `index` is the row's 0-based position among the file's data rows, in file order.
+    Skipped, pending and rejected rows all take a position. Headers, blank lines and
+    summary lines don't.
+    """
+
     index: int
     reason: str  # ambiguous_direction | amount_mismatch | bad_currency | bad_precision | bad_row
 

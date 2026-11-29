@@ -178,12 +178,31 @@ def test_a_row_too_short_to_have_a_card_refuses_the_file() -> None:
     assert refusal(data) == "bad_file"
 
 
-def test_a_pending_row_without_a_card_number_is_skipped() -> None:
+def test_a_pending_row_without_a_card_number_is_skipped_and_counted() -> None:
     data = edited('"Cafe Due","3700 00**** *0002"', '"Cafe Due",""')
     [account] = SWISSCARD_CSV_IMPORTER.parse(data).accounts
     assert [r.amount for r in account.rows] == [-300, -1240, 1000]
     assert account.rejected == []
-    assert account.skipped == {}
+    assert account.skipped == {"pending_skipped": 1}
+
+
+def test_a_cardless_pending_row_counts_on_the_first_card_of_two() -> None:
+    data = edited('"Cafe Due","3700 00**** *0002"', '"Cafe Due",""')
+    data = data.replace(b'"3700 00**** *0002","CHF","3.00"', b'"3700 00**** *0003","CHF","3.00"')
+    first, second = SWISSCARD_CSV_IMPORTER.parse(data).accounts
+    assert [first.name, second.name] == ["Card …0003", "Card …0002"]
+    assert (first.skipped, second.skipped) == ({"pending_skipped": 1}, {})
+
+
+def test_rejection_index_counts_pending_rows_before_it() -> None:
+    lines = fixture().decode().splitlines(keepends=True)
+    cardless = lines[4].replace('"3700 00**** *0002"', '""')
+    bad = lines[2].replace('"12.40"', '"-12.40"')
+    data = "".join([lines[0], cardless, lines[4], bad, lines[1]]).encode()
+    [account] = SWISSCARD_CSV_IMPORTER.parse(data).accounts
+    assert account.rejected == [Rejected(2, "amount_mismatch")]
+    assert account.skipped == {"pending_skipped": 2}
+    assert [r.amount for r in account.rows] == [-300]
 
 
 def test_a_row_in_another_currency_than_its_card_is_rejected() -> None:

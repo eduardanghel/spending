@@ -2,8 +2,9 @@
 
 Excel re-saves the file with a BOM and CRLF line ends, and may add a `sep=` line, so those
 are all read the same way. Pending rows have no amount in the card's currency, so they are
-skipped and counted. Amounts are mostly magnitudes but some carry a minus sign, so the
-direction comes from `Debit/Credit` and the sign has to agree with it.
+skipped and counted; one with no card number is counted under the file's first card.
+Amounts are mostly magnitudes but some carry a minus sign, so the direction comes from
+`Debit/Credit` and the sign has to agree with it.
 """
 
 import csv
@@ -117,6 +118,7 @@ class SwisscardCsvImporter:
         if records is None:
             raise StatementError("bad_file")
         accounts: dict[str, _Account] = {}
+        cardless_pending = 0
         index = 0
         for cells in records:
             if not any(cell.strip() for cell in cells):
@@ -126,6 +128,8 @@ class SwisscardCsvImporter:
             if wide and cells[_STATUS].strip().lower() == "pending":
                 if number:  # skipped before anything else is checked
                     accounts.setdefault(number, _Account()).pending += 1
+                else:
+                    cardless_pending += 1
                 index += 1
                 continue
             if not number or (not wide and not _CARD_NUMBER.fullmatch(number)):
@@ -146,13 +150,12 @@ class SwisscardCsvImporter:
                 account.rows.append(row)
             finally:
                 index += 1
-        result = [
-            self._account(number, account) for number, account in accounts.items() if account.rows
-        ]
-        if not result:
+        kept = [(number, account) for number, account in accounts.items() if account.rows]
+        if not kept:
             rejected = any(account.rejected for account in accounts.values())
             raise StatementError("no_valid_rows" if rejected else "no_accounts")
-        return Statement(format=FORMAT, accounts=result)
+        kept[0][1].pending += cardless_pending
+        return Statement(format=FORMAT, accounts=[self._account(*pair) for pair in kept])
 
     @staticmethod
     def _account(number: str, account: _Account) -> StatementAccount:

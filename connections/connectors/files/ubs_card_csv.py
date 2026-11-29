@@ -3,7 +3,10 @@
 The export may start with a `sep=;` hint line for Excel, and Excel re-saves it as UTF-8
 with a BOM and CRLF line ends, so those are all read the same way. Below the rows come a
 blank line, a `Total` line and a sums line. The sums don't match the rows' own, so they
-are never used, and nothing after the first blank line is read.
+are never used, and nothing after the first blank line or the `Total` line is read.
+
+A row whose account number isn't one can't be filed under its own account, so it is
+rejected as `bad_row` under the file's first account, where it is still counted.
 """
 
 import csv
@@ -53,7 +56,7 @@ _ACCOUNT, _PURCHASED, _TEXT, _AMOUNT, _ORIGINAL, _CURRENCY, _DEBIT, _CREDIT, _BO
         "Booked",
     )
 )
-_ACCOUNT_NUMBER = re.compile(r"[0-9][0-9 ]*", re.ASCII)  # the `Total` lines never match
+_ACCOUNT_NUMBER = re.compile(r"[0-9][0-9 ]*", re.ASCII)
 
 
 @dataclass(slots=True)
@@ -137,14 +140,15 @@ class UbsCardCsvImporter:
         if records is None:
             raise StatementError("bad_file")
         accounts: dict[str, _Account] = {}
-        skipped = 0
-        index = 0
-        for cells in records:
+        unfiled: list[Rejected] = []  # rows with no account number to file them under
+        for index, cells in enumerate(records):
             if not any(cell.strip() for cell in cells):
                 break  # what follows is the `Total` line and the sums
             number = cells[_ACCOUNT].strip()
+            if number.casefold().startswith("total"):
+                break  # the same, when the blank line before it is missing
             if not _ACCOUNT_NUMBER.fullmatch(number):
-                skipped += 1
+                unfiled.append(Rejected(index, "bad_row"))
                 continue
             account = accounts.setdefault(number, _Account())
             try:
@@ -154,14 +158,13 @@ class UbsCardCsvImporter:
             else:
                 account.currency = account.currency or row.currency
                 account.rows.append(row)
-            index += 1
-        result = [
-            self._account(number, account) for number, account in accounts.items() if account.rows
-        ]
-        if not result:
-            rejected = any(account.rejected for account in accounts.values())
+        kept = [(number, account) for number, account in accounts.items() if account.rows]
+        if not kept:
+            rejected = unfiled or any(account.rejected for account in accounts.values())
             raise StatementError("no_valid_rows" if rejected else "no_accounts")
-        return Statement(format=FORMAT, accounts=result)
+        first = kept[0][1]
+        first.rejected = sorted([*first.rejected, *unfiled], key=lambda r: r.index)
+        return Statement(format=FORMAT, accounts=[self._account(*pair) for pair in kept])
 
     @staticmethod
     def _account(number: str, account: _Account) -> StatementAccount:

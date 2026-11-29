@@ -497,6 +497,18 @@ def test_rejected_rows_mark_the_connection_failed(monkeypatch: pytest.MonkeyPatc
     assert connection.last_synced_at is None
 
 
+def test_card_rows_the_importer_drops_show_in_the_counts() -> None:
+    cards = FIXTURES.parent
+    ubs = (cards / "ubs_card_csv" / "card.csv").read_bytes()
+    ubs = ubs.replace(b"1234 5678 9012;5100 00XX XXXX 0001;Anna Muster;06.10", b"?;x;y;06.10")
+    result = import_statement(filename="u.csv", data=ubs, new_institution="UBS card", now=NOW)
+    assert (result.counts["rows"], result.counts["rejected_bad_row"]) == (4, 1)
+    swiss = (cards / "swisscard_csv" / "card.csv").read_bytes()
+    swiss = swiss.replace(b'"Cafe Due","3700 00**** *0002"', b'"Cafe Due",""')
+    result = import_statement(filename="s.csv", data=swiss, new_institution="Swisscard", now=NOW)
+    assert (result.counts["rows"], result.counts["pending_skipped"]) == (3, 1)
+
+
 NOREF = (FIXTURES / "noref.mt940").read_bytes()
 NOREF_OVERLAP = (FIXTURES / "noref_overlap.mt940").read_bytes()
 
