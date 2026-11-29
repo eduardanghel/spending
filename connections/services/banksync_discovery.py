@@ -34,14 +34,25 @@ class DiscoveryResult:
     revoked: int
     # Banks BankSync reports as not connected: connection id -> (status, last_error).
     unavailable: dict[int, tuple[str, str]] = field(default_factory=dict)
+    name_taken: int = 0  # banks skipped because no free institution name was left
+    empty_bank_list: bool = False  # BankSync listed nothing, so nothing was changed
+
+
+class NameTaken(Exception):
+    """Every candidate institution name for a bank is already in use."""
 
 
 def discover(client: BankSyncClient, *, secret_ref: str) -> DiscoveryResult:
     banks = parse_banks(client.get("/v1/banks").body)  # outside the transaction
+    if not banks:
+        # An empty list means BankSync glitched or the key lost its scope, not that every
+        # bank was unlinked. Revoke and create nothing; ingest reads the known banks anyway.
+        logger.warning("BankSync listed no banks; leaving every connection as it is")
+        return DiscoveryResult([], 0, 0, 0, empty_bank_list=True)
     with transaction.atomic():
         ids: list[int] = []
         unavailable: dict[int, tuple[str, str]] = {}
-        created = institutions_created = 0
+        created = institutions_created = name_taken = 0
         for bank in banks:
             connection = (
                 Connection.objects.filter(institution__connector_type=BANKSYNC, external_id=bank.id)
@@ -49,7 +60,12 @@ def discover(client: BankSyncClient, *, secret_ref: str) -> DiscoveryResult:
                 .first()
             )
             if connection is None:
-                institution, new = _institution_for(bank)
+                try:
+                    institution, new = _institution_for(bank)
+                except NameTaken:
+                    logger.error("no free institution name for BankSync bank %s", bank.id)
+                    name_taken += 1
+                    continue
                 institutions_created += new
                 connection = Connection.objects.create(
                     institution=institution,
@@ -70,7 +86,7 @@ def discover(client: BankSyncClient, *, secret_ref: str) -> DiscoveryResult:
             .exclude(id__in=ids)
             .update(status=Connection.Status.REVOKED, updated_at=timezone.now())
         )
-    return DiscoveryResult(ids, created, institutions_created, revoked, unavailable)
+    return DiscoveryResult(ids, created, institutions_created, revoked, unavailable, name_taken)
 
 
 def _institution_for(bank: BankInfo) -> tuple[Institution, bool]:
@@ -88,9 +104,7 @@ def _institution_for(bank: BankInfo) -> tuple[Institution, bool]:
         return adoptable, False
     name = bank.name[:_NAME_MAX]
     if Institution.objects.filter(name=name).exists():
-        suffix = f" ({bank.institution_id or bank.id})"
-        name = bank.name[: max(_NAME_MAX - len(suffix), 0)] + suffix
-        name = name[:_NAME_MAX]
+        name = _free_name(bank.name, f" ({bank.institution_id or bank.id})")
     institution = Institution.objects.create(
         name=name, connector_type=BANKSYNC, external_id=bank.institution_id, country=""
     )
@@ -101,6 +115,16 @@ def _institution_for(bank: BankInfo) -> tuple[Institution, bool]:
         institution.name,
     )
     return institution, True
+
+
+def _free_name(base: str, suffix: str) -> str:
+    """The first unused name: base + suffix, then base + " (2)" ... " (99)". Raises NameTaken."""
+    candidates = [suffix, *(f" ({n})" for n in range(2, 100))]
+    for tail in candidates:
+        name = base[: max(_NAME_MAX - len(tail), 0)] + tail
+        if not Institution.objects.filter(name=name[:_NAME_MAX]).exists():
+            return name[:_NAME_MAX]
+    raise NameTaken(base)
 
 
 def _apply_status(connection: Connection, status: str, last_error: str, secret_ref: str) -> None:
@@ -154,6 +178,10 @@ def prepare_run(
             "institutions_created": result.institutions_created,
             "connections_revoked": result.revoked,
         }
+        if result.empty_bank_list:
+            counts["empty_bank_list"] = 1
+        if result.name_taken:
+            counts["name_taken"] = result.name_taken
 
     # A hand-made connection with no BankSync bank id can't be read, and failing it would
     # fail every scheduled sync until someone fixes the row. Leave it alone and say so.

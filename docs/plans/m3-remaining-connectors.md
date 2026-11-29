@@ -92,7 +92,7 @@ pension entry on prod; after chunks 2–5 reach prod).
 - Produces: `_free_name(base: str, suffix: str) -> str` in the same module; `RunPlan.counts`
   may carry `empty_bank_list` and `name_taken`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_taken_suffixed_name_gets_a_counter`: institutions "Bank" (external id
     `inst-0`) and "Bank (inst-1)" (external id `inst-9`) exist; a new BankSync bank named
     "Bank" with `institutionId="inst-1"` matches neither by external id nor by adoption,
@@ -107,12 +107,12 @@ pension entry on prod; after chunks 2–5 reach prod).
     returns `{"data": []}`; after `prepare_run(all_connections=True)` both are still
     `active`, `plan.counts["empty_bank_list"] == 1`, `plan.error is None`, and
     `plan.factory` builds connectors for both, so they are still ingested.
-- [ ] **Step 2:** `uv run pytest tests/connections/test_banksync_discovery.py -k "counter or taken or empty" -v` — FAIL.
-- [ ] **Step 3: Implement.** `_free_name` tries the id suffix, then ` (2)` … ` (99)`,
+- [x] **Step 2:** `uv run pytest tests/connections/test_banksync_discovery.py -k "counter or taken or empty" -v` — FAIL.
+- [x] **Step 3: Implement.** `_free_name` tries the id suffix, then ` (2)` … ` (99)`,
   cutting the base so the whole fits 100 characters. An empty list skips every revoke
   and create, logs a warning, and returns the usual plan with `counts={"empty_bank_list": 1}`.
-- [ ] **Step 4:** run the same command — PASS.
-- [ ] **Step 5: Commit** `Keep discovery going when a bank's name is taken`.
+- [x] **Step 4:** run the same command — PASS.
+- [x] **Step 5: Commit** `Keep discovery going when a bank's name is taken`.
 
 ### Task 1.2: BankSync error codes reach `last_error`
 
