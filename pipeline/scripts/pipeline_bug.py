@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -41,6 +42,15 @@ LABELS = {
 MAX_ERROR = 4000
 MAX_LINE = 500
 MAX_BODY = 60000
+# Tries for one gh call that fails outright. GitHub's API has outages of a minute or two
+# (504s from GraphQL), and those are what usually fail a pass, so the filer has to ride
+# them out rather than give up on the first one.
+GH_TRIES = 4
+RETRY_SLEEP = float(os.environ.get("RETRY_SLEEP", "5"))
+
+
+class GhError(Exception):
+    """gh failed on every try. The message is gh's own, without the command's arguments."""
 
 
 @dataclass(frozen=True)
@@ -124,14 +134,25 @@ def body(step: str, error: str, log_tail: str, run_url: str, related: str | None
     return text
 
 
-def gh(*args: str) -> str:
+def gh(*args: str, tries: int = GH_TRIES) -> str:
+    """gh's output, trying again when a call fails for a moment.
+
+    Creating the bug passes tries=1: create_bug() decides itself whether a failed
+    create needs another go, so a retry can't open a second bug. Any other call may be
+    repeated. At worst a comment whose 504 hid that it landed is posted twice.
+    """
     cmd = ["gh", *args]  # gh is resolved from PATH on the runner
-    try:
-        return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()  # noqa: S603
-    except subprocess.CalledProcessError as e:
-        # Not the command: it carries the whole issue body.
-        print(f"pipeline_bug: gh {' '.join(args[:2])} failed: {e.stderr.strip()}", file=sys.stderr)
-        sys.exit(1)
+    error = ""
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(RETRY_SLEEP * attempt)
+        try:
+            return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()  # noqa: S603
+        except subprocess.CalledProcessError as e:
+            # Not the whole command: it carries the issue body.
+            error = f"gh {' '.join(args[:2])} failed: {(e.stderr or '').strip()}"
+            print(f"pipeline_bug: {error}", file=sys.stderr)
+    raise GhError(error)
 
 
 def _parse_time(text: str) -> datetime:
@@ -203,6 +224,34 @@ def join_bug(repo: str, number: str, related: str) -> None:
         gh("issue", "comment", number, "-R", repo, "--body", note)
 
 
+def create_bug(repo: str, title: str, text: str, sig: str) -> str:
+    """Open the bug and return its number, without ever opening two.
+
+    A 504 doesn't say whether GitHub made the issue, so before each retry the open bugs
+    are read again. If one with this signature is there now, the failed create landed.
+    """
+    for attempt in range(GH_TRIES):
+        if attempt:
+            time.sleep(RETRY_SLEEP * attempt)
+            verb, arg = decide(open_bugs(repo), sig, datetime.now(UTC))
+            if verb != "create":
+                print(f"pipeline_bug: the failed create landed as #{arg}", file=sys.stderr)
+                return arg
+        try:
+            url = gh(
+                *("issue", "create", "-R", repo, "--title", title, "--body", text),
+                *("--label", "pipeline", "--label", "bug", "--label", "ready"),
+                tries=1,
+            )
+        except GhError:
+            continue
+        number = url.rstrip("/").rsplit("/", 1)[-1]
+        if not number.isdigit():
+            raise GhError(f"unexpected gh output: {url[:200]!r}")
+        return number
+    raise GhError("gh issue create failed on every try")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--open-steps", action="store_true")
@@ -236,14 +285,7 @@ def main() -> None:
             print("0")
             return
         ensure_labels(repo)
-        url = gh(
-            *("issue", "create", "-R", repo, "--title", title, "--body", text),
-            *("--label", "pipeline", "--label", "bug", "--label", "ready"),
-        )
-        number = url.rstrip("/").rsplit("/", 1)[-1]
-        if not number.isdigit():
-            print(f"pipeline_bug: unexpected gh output: {url[:200]!r}", file=sys.stderr)
-            sys.exit(1)
+        number = create_bug(repo, title, text, sig)
     else:
         number = arg
         print(f"pipeline_bug: {verb} on #{number}", file=sys.stderr)
@@ -263,4 +305,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except GhError as e:
+        sys.exit(f"pipeline_bug: {e}")
