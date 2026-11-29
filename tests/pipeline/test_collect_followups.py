@@ -85,6 +85,12 @@ with open(path) as f:
     state = json.load(f)
 state["calls"].append(args)
 out = ""
+if args[:2] == ["pr", "view"] and state.get("fail_view", 0) > 0:
+    state["fail_view"] -= 1  # a transient API error, as right after a merge
+    with open(path, "w") as f:
+        json.dump(state, f)
+    print("HTTP 502: Bad Gateway (https://api.github.com/graphql)", file=sys.stderr)
+    sys.exit(1)
 if args[:2] == ["pr", "view"]:
     out = json.dumps({"body": "## Follow-ups\n- Retry the bank sync\n", "comments": []})
 elif args[:2] == ["issue", "list"]:
@@ -100,13 +106,17 @@ print(out)
 """
 
 
-def _main(tmp_path: Path, drop: int) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+def _main(
+    tmp_path: Path, drop: int, fail_view: int = 0
+) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "gh").write_text(FAKE_GH)
     (bin_dir / "gh").chmod(0o755)
     state = tmp_path / "state.json"
-    state.write_text(json.dumps({"calls": [], "body": TRACKER, "drop": drop}))
+    state.write_text(
+        json.dumps({"calls": [], "body": TRACKER, "drop": drop, "fail_view": fail_view})
+    )
     proc = subprocess.run(
         [sys.executable, "-I", str(SCRIPT), "20"],
         capture_output=True,
@@ -133,3 +143,18 @@ def test_main_fails_when_every_write_is_lost(tmp_path: Path) -> None:
     proc, state = _main(tmp_path, drop=9)
     assert proc.returncode != 0
     assert sum(c[:2] == ["issue", "edit"] for c in state["calls"]) == 3
+
+
+def test_main_retries_a_read_that_fails_for_a_moment(tmp_path: Path) -> None:
+    proc, state = _main(tmp_path, drop=0, fail_view=1)
+    assert proc.returncode == 0, proc.stderr
+    assert "- [ ] Retry the bank sync (from #20)" in state["body"]
+    assert sum(c[:2] == ["pr", "view"] for c in state["calls"]) == 2
+
+
+def test_main_reports_what_gh_said_when_a_read_keeps_failing(tmp_path: Path) -> None:
+    proc, state = _main(tmp_path, drop=0, fail_view=99)
+    assert proc.returncode != 0
+    assert "HTTP 502: Bad Gateway" in proc.stderr
+    assert "gh pr view" in proc.stderr
+    assert state["body"] == TRACKER
