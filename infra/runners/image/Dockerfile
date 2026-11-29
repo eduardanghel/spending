@@ -24,7 +24,7 @@ RUN apt-get update \
       docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
       gh git jq make python3 python3-venv python3-pip \
       iptables iproute2 e2fsprogs util-linux \
-      unzip zip xz-utils zstd shellcheck openssh-client rsync wget sudo \
+      unzip zip xz-utils zstd shellcheck openssh-client rsync wget sudo bubblewrap \
  && usermod -aG docker runner \
  && rm -rf /var/lib/apt/lists/*
 
