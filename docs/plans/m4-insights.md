@@ -489,9 +489,9 @@ the Apple sign-in settings, then clear the first inbox.
 
 ### Task 6.3: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_insights_trips.py::test_trip_tagged_on_staging`. If no `Residence` exists, create `Residence(country="GB", since=2000-01-01)` and remember it. Rows: country `JP` on 3 consecutive days 20–18 days ago, then `GB` on the next 2 days. Run `TripsStage` scoped and assert one trip named `trip_name("JP", start)`, holding the 3 JP rows and no GB row. A re-run changes nothing. Delete the trip, the rows and the residence only if this test created it.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check trip tagging on staging".
+- [x] **Step 1: Write** `tests/acceptance/test_insights_trips.py::test_trip_tagged_on_staging`. If no `Residence` exists, create `Residence(country="GB", since=2000-01-01)` and remember it. Rows: country `JP` on 3 consecutive days 20–18 days ago, then `GB` on the next 2 days. Run `TripsStage` scoped and assert one trip named `trip_name("JP", start)`, holding the 3 JP rows and no GB row. A re-run changes nothing. Delete the trip, the rows and the residence only if this test created it.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check trip tagging on staging".
 
 ## Chunk 7: Budgets and alerts
 
