@@ -7,10 +7,12 @@ every pass exit with that code instead, and FAKE_RCS="a b ..." makes pass N exit
 Nth (the last repeats). FAKE_FRESH is what the first pass writes as its fresh wait.
 """
 
+import importlib.util
 import os
 import shutil
 import subprocess
 from pathlib import Path
+from types import ModuleType
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "pipeline" / "scripts"
 BUG = "77"
@@ -271,6 +273,53 @@ def test_broken_bug_filer_files_a_plain_issue(tmp_path: Path) -> None:
     dispatches = _dispatches(calls)
     assert len(dispatches) == 1
     assert "-f number=78" in dispatches[0]
+
+
+def _pipeline_bug() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("pipeline_bug", SCRIPTS / "pipeline_bug.py")
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_plain_issue_carries_the_bug_filers_marker(tmp_path: Path) -> None:
+    # When the outage is over, pipeline_bug.py must find this bug for the same failure
+    # and not file a second one: the marker is how it recognises its own bugs.
+    result, _ = _run(tmp_path, FAKE_BUG_RC="1")
+    assert result.returncode == 0, result.stderr
+    body = (tmp_path / "calls.log.body").read_text()
+    pb = _pipeline_bug()
+    error = "orchestrate: pass exited 1 three times in a row"
+    assert pb.parse_signature(body) == pb.signature("orchestrate", error)
+
+
+def test_marker_matches_the_filers_for_awkward_errors(tmp_path: Path) -> None:
+    # The shell and Python must agree on every first line, or the filers miss each other.
+    pb = _pipeline_bug()
+    awkward = ["  a > b && c --> d  ", "é" * 130, '"quoted" \\ back']
+    for first in awkward:
+        err = tmp_path / "err.txt"
+        err.write_text(f"\n  \n{first}\nsecond line\n")
+        script = f'source <(sed -n "/^failure_marker()/,/^}}/p" {SCRIPTS / "orchestrate-loop.sh"})'
+        out = subprocess.run(
+            ["bash", "-c", f'{script}; failure_marker "$1"', "_", str(err)],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**os.environ, "LC_ALL": "C.UTF-8"},
+        ).stdout.strip()
+        assert out == f"<!-- pipeline-failure: {pb._escape(pb.signature('orchestrate', first))} -->"
+        assert pb.parse_signature(out) == pb.signature("orchestrate", first)
+
+
+def test_plain_issue_reuses_a_bug_the_filer_made(tmp_path: Path) -> None:
+    # The reverse: a bug pipeline_bug.py filed for this failure counts, whatever its title.
+    result, calls = _run(tmp_path, FAKE_BUG_RC="1", FAKE_FALLBACK_OPEN="80")
+    assert result.returncode == 0, result.stderr
+    listing = next(c for c in calls if c.startswith("issue list"))
+    assert "<!-- pipeline-failure: orchestrate:orchestrate: pass exited 1" in listing
 
 
 def test_fallback_body_is_capped(tmp_path: Path) -> None:
