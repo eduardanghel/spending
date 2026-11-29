@@ -783,3 +783,20 @@ def test_old_release_inserts_without_new_columns(account: Account) -> None:
     txn = Transaction.objects.get(dedupe_hash="raw-1")
     assert (txn.review_reason, txn.flow_kind_locked) == ("", False)
     assert Connection.objects.filter(external_id="").exists()
+
+
+def test_clean_dangling_leg_is_validation_error(make_txn: MakeTxn) -> None:
+    real = make_txn()
+    missing = real.pk + 1000
+    with pytest.raises(ValidationError) as exc:
+        TransferPair(out_txn_id=real.pk, in_txn_id=missing).clean()
+    assert list(exc.value.message_dict) == ["in_txn"]
+    with pytest.raises(ValidationError) as exc:
+        TransferPair(out_txn_id=missing, in_txn_id=missing + 1).clean()
+    assert set(exc.value.message_dict) == {"out_txn", "in_txn"}
+    with pytest.raises(ValidationError) as exc:
+        RefundLink(refund_txn_id=missing, original_txn_id=real.pk).clean()
+    assert list(exc.value.message_dict) == ["refund_txn"]
+    with pytest.raises(ValidationError) as exc:
+        RefundLink(refund_txn_id=real.pk, original_txn_id=missing).clean()
+    assert list(exc.value.message_dict) == ["original_txn"]

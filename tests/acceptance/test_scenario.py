@@ -19,6 +19,8 @@ from tests.acceptance.scenario import (
     failed_stages,
     load_expected,
     no_network_fx,
+    pair_mismatches,
+    pairs_touching,
     pending_rule_problems,
     reporting_mismatch,
     round_1_problems,
@@ -60,6 +62,20 @@ def test_scenario_normalises_as_expected(month: Month) -> None:
     assert snapshot_mismatches(month.sc, EXPECTED) == []
     # Rows 15 and 16: exactly one booked row 15, and no row 16.
     assert pending_rule_problems(month.sc) == []
+
+
+def test_scenario_pairs(month: Month) -> None:
+    # Rows 8, 9 and 12 pair, all by the auto matcher. Rows 13 (6 days apart) and 14
+    # (three legs, ambiguous) never do.
+    assert pair_mismatches(month.sc, EXPECTED) == []
+    assert pairs_touching(month.sc, [13, 14], EXPECTED) == []
+
+
+def test_scenario_kinds_and_reasons(month: Month) -> None:
+    # Every row's flow_kind, review_reason and needs_review, as in expected.json.
+    assert transaction_mismatches(month.sc, EXPECTED) == []
+    wanted = {"flow_kind", "review_reason", "needs_review"}
+    assert all(wanted <= want.keys() for want in EXPECTED["transactions"].values())
 
 
 def test_scenario_rerun_changes_nothing(month: Month) -> None:

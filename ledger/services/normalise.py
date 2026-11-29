@@ -34,6 +34,7 @@ _UPDATE_FIELDS = [
     "merchant",
     "country",
     "status",
+    "flow_hint",
 ]
 _ALWAYS_COUNTED = ("records", "upserted", "changed", "pending_replaced", "pending_swept")
 
@@ -165,6 +166,7 @@ def _transaction(account: Account, row: NormalisedTransaction) -> Transaction:
         merchant=merchant_name(row.merchant_raw),
         country=country_code(row.location),
         status=Transaction.Status.PENDING if row.pending else Transaction.Status.BOOKED,
+        flow_hint=row.flow_hint,
     )
 
 

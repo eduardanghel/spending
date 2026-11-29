@@ -251,6 +251,7 @@ class Scenario:
             "debitAmount": -amount if amount < 0 else 0,
             "creditAmount": amount if amount > 0 else 0,
             "currency": account["currency"],
+            "type": row.get("type", "debit" if amount < 0 else "credit"),
             "pending": row.get("pending", False),
             "accountId": account["external_id"],
             "bankId": bank_id,
@@ -457,6 +458,86 @@ def transaction_mismatches(sc: Scenario, expected: Mapping[str, Any]) -> list[st
     return problems
 
 
+def pair_mismatches(sc: Scenario, expected: Mapping[str, Any]) -> list[str]:
+    """Every difference between the scenario's transfer pairs and `expected["pairs"]`.
+
+    An entry with `out` and `in` names its two legs. An entry with `row` is one of several
+    interchangeable pairs among that row's legs: each must join an outflow to an inflow of
+    the row, and between them every leg of the row is used exactly once.
+    """
+    from ledger.models import TransferPair
+
+    txns = _transactions(sc)
+    actual = list(TransferPair.objects.filter(out_txn__in=txns).select_related("out_txn", "in_txn"))
+    rows = {ext: want["row"] for ext, want in expected["transactions"].items()}
+    left = {p.id: p for p in actual}
+    problems: list[str] = []
+
+    def meta(label: str, pair: Any, want: Mapping[str, Any]) -> None:
+        problems.extend(_field_mismatches(label, pair, {"method": want["method"]}))
+        problems.extend(_field_mismatches(label, pair, {"confidence": want["confidence"]}))
+
+    for want in (w for w in expected["pairs"] if "out" in w):
+        label = f"pair {want['out']} -> {want['in']}"
+        found = next(
+            (
+                p
+                for p in left.values()
+                if (p.out_txn.external_id, p.in_txn.external_id) == (want["out"], want["in"])
+            ),
+            None,
+        )
+        if found is None:
+            problems.append(f"{label}: missing")
+            continue
+        del left[found.id]
+        meta(label, found, want)
+
+    by_row: dict[int, list[Mapping[str, Any]]] = {}
+    for want in (w for w in expected["pairs"] if "row" in w):
+        by_row.setdefault(want["row"], []).append(want)
+    for row, wants in sorted(by_row.items()):
+        label = f"row {row} pairs"
+        mine = [
+            p
+            for p in left.values()
+            if rows.get(p.out_txn.external_id or "") == row
+            and rows.get(p.in_txn.external_id or "") == row
+        ]
+        for p in mine:
+            del left[p.id]
+        if len(mine) != len(wants):
+            problems.append(f"{label}: {len(mine)} found, expected {len(wants)}")
+            continue
+        for p, want in zip(mine, wants, strict=True):
+            meta(f"{label} ({p.out_txn.external_id} -> {p.in_txn.external_id})", p, want)
+        legs = [leg for p in mine for leg in (p.out_txn.external_id, p.in_txn.external_id)]
+        every = sorted(ext for ext, r in rows.items() if r == row)
+        if sorted(e or "" for e in legs) != every:
+            problems.append(f"{label}: legs used {sorted(e or '' for e in legs)}, expected {every}")
+        outs = [p.out_txn.amount < 0 and p.in_txn.amount > 0 for p in mine]
+        if not all(outs):
+            problems.append(f"{label}: a pair doesn't join an outflow to an inflow")
+
+    problems += [
+        f"unexpected pair {p.out_txn.external_id} -> {p.in_txn.external_id} ({p.method})"
+        for p in left.values()
+    ]
+    return problems
+
+
+def pairs_touching(sc: Scenario, rows: Sequence[int], expected: Mapping[str, Any]) -> list[str]:
+    """Pairs with a leg in any of the given scenario rows."""
+    from django.db.models import Q
+
+    from ledger.models import TransferPair
+
+    ids = [ext for ext, want in expected["transactions"].items() if want["row"] in rows]
+    txns = _transactions(sc).filter(external_id__in=ids)
+    found = TransferPair.objects.filter(Q(out_txn__in=txns) | Q(in_txn__in=txns))
+    return [f"{p.out_txn.external_id} -> {p.in_txn.external_id}" for p in found]
+
+
 def snapshot_mismatches(sc: Scenario, expected: Mapping[str, Any]) -> list[str]:
     from connections.models import BalanceSnapshot
 
@@ -490,8 +571,26 @@ def _plain_rows(qs: QuerySet[Any]) -> list[tuple[Any, ...]]:
     return list(qs.order_by("id").values_list(*names))
 
 
+def _pair_state(sc: Scenario) -> list[tuple[Any, ...]]:
+    from ledger.models import TransferPair
+
+    pairs = TransferPair.objects.filter(out_txn__in=_transactions(sc)).select_related(
+        "out_txn", "in_txn"
+    )
+    return sorted(
+        (p.out_txn.external_id, p.in_txn.external_id, p.method, p.confidence) for p in pairs
+    )
+
+
+def _kind_state(sc: Scenario) -> list[tuple[Any, ...]]:
+    rows = _transactions(sc).order_by("external_id")
+    return list(rows.values_list("external_id", "flow_kind", "review_reason", "needs_review"))
+
+
 def state(sc: Scenario) -> dict[str, list[tuple[Any, ...]]]:
     """Every column a stage may write, for the scenario's rows (ids included)."""
     rows = _scenario_rows(sc.connection_ids, sc.institution_ids, {})
     kinds = ["transfer_pairs", "refund_links", "transactions", "snapshots", "accounts"]
-    return {kind: _plain_rows(rows[kind]) for kind in [*kinds, "connections"]}
+    columns = {kind: _plain_rows(rows[kind]) for kind in [*kinds, "connections"]}
+    # Pairs by external id (not row id), so a rerun that swapped two interchangeable pairs shows.
+    return {**columns, "pairs": _pair_state(sc), "kinds": _kind_state(sc)}
