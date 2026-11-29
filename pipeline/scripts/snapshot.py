@@ -52,7 +52,7 @@ query($owner: String!, $name: String!, $cursor: String) {
     }
     merged: pullRequests(states: MERGED, first: 100,
                          orderBy: {field: CREATED_AT, direction: DESC}) {
-      nodes { number headRefName mergeCommit { oid } }
+      nodes { number headRefName mergeCommit { oid } labels(first: 100) { nodes { name } } }
     }
   }
 }
@@ -220,12 +220,14 @@ def snapshot(repo: str, stop_below: int) -> dict[str, Any]:
     )
     pr_pages = graphql(PRS_QUERY, owner, name)
     snap["prs"] = [shape_pr(n, ci_runs) for p in pr_pages for n in p["open"]["nodes"]]
-    # The merge commit says whether a deploy has taken the PR yet (verification waits for it).
+    # The merge commit says whether a deploy has taken the PR yet (verification waits for it),
+    # and the label followups-pending that its merge didn't collect its follow-ups.
     snap["merged_prs"] = [
         {
             "number": n["number"],
             "headRefName": n["headRefName"],
             "mergeCommit": (n.get("mergeCommit") or {}).get("oid"),
+            "labels": _labels(n),
         }
         for n in pr_pages[0]["merged"]["nodes"]
     ]

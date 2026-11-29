@@ -121,7 +121,8 @@ elif pos[:2] == ["api", "graphql"]:
     prs = state["prs"]
     if "pullRequests" in fields["query"]:
         merged = [{"number": p["number"], "headRefName": p["headRefName"],
-                   "mergeCommit": {"oid": p["mergeCommit"]} if p.get("mergeCommit") else None}
+                   "mergeCommit": {"oid": p["mergeCommit"]} if p.get("mergeCommit") else None,
+                   "labels": conn(p["labels"])}
                   for p in prs if p.get("state") == "MERGED"]
         repo = {"open": {"pageInfo": page, "nodes": [pr_node(p) for p in prs if is_open(p)]},
                 "merged": {"nodes": merged}}
@@ -1285,6 +1286,41 @@ def test_other_merges_skip_a_step_with_an_open_bug(tmp_path: Path) -> None:
         assert _merged(result) == [str(pr)]
         assert f"{COLLECT} {pr}" not in _acts(result)
         assert f"not collecting follow-ups from #{pr}" in result.stdout
+        # Marked, so a later pass collects them once the step works again.
+        assert PENDING.format(pr=pr) in _acts(result)
+
+
+PENDING = "gh pr edit {pr} -R o/r --add-label followups-pending"
+UNPEND = "gh pr edit {pr} -R o/r --remove-label followups-pending"
+
+
+def _pending(*issues: dict[str, Any]) -> dict[str, Any]:
+    """Nothing to merge, and merged PRs #50 and #51 whose merge skipped their follow-ups."""
+    state = _state(list(issues))
+    pending = ("agent-pr", "followups-pending")
+    state["prs"] = [_pr(n, 100 + n, *pending, state="MERGED") for n in (50, 51)]
+    state["prs"].append(_pr(52, 152, "agent-pr", state="MERGED"))  # collected at its merge
+    return state
+
+
+def test_skipped_follow_ups_are_collected_once_the_step_is_clear(tmp_path: Path) -> None:
+    # #160's follow-ups were lost because nothing ever came back for a skipped merge.
+    result, _ = _run(tmp_path, _pending())
+    assert result.returncode == 0, result.stderr
+    acts = _acts(result)
+    for pr in (50, 51):
+        assert f"{COLLECT} {pr}" in acts, result.stdout
+        # The mark comes off only after the collection worked.
+        assert acts.index(f"{COLLECT} {pr}") < acts.index(UNPEND.format(pr=pr))
+    assert f"{COLLECT} 52" not in acts
+
+
+def test_skipped_follow_ups_wait_while_the_step_is_broken(tmp_path: Path) -> None:
+    # Its fix's merge is the one that tests the step; until then, the marks stay.
+    state = _pending(_bug(7, "collect-followups", "ready"))
+    result, _ = _run(tmp_path, state, FAKE_OPEN_STEPS="collect-followups\n")
+    assert result.returncode == 0, result.stderr
+    assert not [a for a in _acts(result) if COLLECT in a or "followups-pending" in a]
 
 
 def test_merge_collects_follow_ups_when_no_bug_is_open(tmp_path: Path) -> None:

@@ -20,10 +20,12 @@
 #   1. A staging deploy running or queued       -> no merge, verify or bug filing this pass
 #      (a rebase of the next PR in line still goes out, so it's ready when the deploy ends)
 #   2. Release work blocked by a pipeline bug that has since closed, or whose fix merged.
-#      Hold or release work around Eddie's priority issue (hold.py): held PRs and partial
-#      builds take no steps, and items whose run was in flight when the hold began are held
-#      too. Then each agent PR's next step is worked out, and at most one PR merges: the
-#      oldest approved one that's ready (merge_next). Ready means CI green on its head,
+#      Collect the follow-ups of merged PRs labelled followups-pending, which a merge
+#      skipped or failed to collect, once that step has no open bug. Hold or release work
+#      around Eddie's priority issue (hold.py): held PRs and partial builds take no steps,
+#      and items whose run was in flight when the hold began are held too. Then each agent
+#      PR's next step is worked out, and at most one PR merges: the oldest approved one
+#      that's ready (merge_next). Ready means CI green on its head,
 #      agent-review success, mergeable, no unread feedback from Eddie, not held, staging not
 #      broken, fewer than MAX_UNDEPLOYED merged PRs waiting for a deploy (none at all for a
 #      migration, which deploys on its own), and on top of the current staging (behind.sh,
@@ -169,6 +171,28 @@ own_bug() {  # $1 = step, $2 = issue number
     [.issues[] | select(.number == $n and any(.labels[]; .name == "pipeline"))
      | [(.body // "") | scan("<!-- pipeline-failure: ([^:]*):")] | last | .[0]]
     | index($s) != null' >/dev/null
+}
+
+# Put a merged PR's follow-ups on the tracker. If that fails, file the step's pipeline bug
+# and return 1. Only ever called after a merge, so it must not stop the pass itself.
+collect_followups() {  # $1 = PR
+  local err rc bug
+  if [ "$DRY_RUN" = true ]; then log "→ python3 collect-followups.py $1"; return 0; fi
+  err=$(mktemp)
+  rc=0; python3 -I "$HERE/collect-followups.py" "$1" 2>"$err" || rc=$?
+  cat "$err" >&2   # either way: a retry that then succeeded still says what failed
+  if [ "$rc" -ne 0 ]; then
+    { echo "collect-followups: collect-followups.py failed"; echo; cat "$err"; } > "$err.error"
+    bug=$(file_bug collect-followups "$err.error" "$err") || bug="(couldn't file one)"
+    log "couldn't collect follow-ups from #$1; pipeline bug #$bug"
+    return 1
+  fi
+}
+# A merged PR whose follow-ups weren't collected, so they aren't lost: step 2 of a later
+# pass collects them once the step has no open bug, and only then takes the label off.
+mark_followups_pending() {  # $1 = PR
+  { ensure_label followups-pending C5DEF5 && act gh pr edit "$1" -R "$R" --add-label followups-pending; } ||
+    log "couldn't label #$1 followups-pending; its follow-ups need collecting by hand"
 }
 
 if [ "${AGENTS_PAUSED:-false}" = true ]; then log "paused (repo variable AGENTS_PAUSED=true)"; exit 0; fi
@@ -397,6 +421,19 @@ open_steps=$(python3 -I "$HERE/pipeline_bug.py" --open-steps) ||
   { log "couldn't read the open pipeline bugs, so no side step is skipped"; open_steps=""; }
 if [ -n "$open_steps" ]; then log "open pipeline bugs for: $(tr '\n' ' ' <<<"$open_steps")"; fi
 
+# Follow-ups that a merge didn't collect, because the step's bug was open or the step failed
+# (merge_pr marked them). Once the step works again they're collected here. A failure files
+# the bug again, so the rest wait for its fix.
+if side_step_ok collect-followups; then
+  for pr in $(snap '.merged_prs[] | select(any(.labels[]?; .name == "followups-pending")) | .number'); do
+    log "collecting follow-ups from #$pr, which its merge didn't"
+    collect_followups "$pr" || break
+    # Collecting twice adds nothing, so a label left on is retried harmlessly next pass.
+    act gh pr edit "$pr" -R "$R" --remove-label followups-pending ||
+      log "couldn't take followups-pending off #$pr"
+  done
+fi
+
 # Hold or release work around Eddie's priority issue first, so the loop below sees the
 # labels it set. It prints what it does, and only prints in a dry run. It also writes the
 # priority issues holding the pipeline, which the start list reads, and the merged
@@ -577,7 +614,7 @@ classify_pr() {  # $1 = PR
 # The merge queue picked this PR. Unless Eddie left feedback no review has read, it merges
 # and deploys, and always ends the pass.
 merge_pr() {  # $1 = PR, $2 = the files it changes
-  local pr="$1" info sha seen linked unread title why err bug branch issue rc
+  local pr="$1" info sha seen linked unread title why branch issue
   info=$(snap --argjson n "$pr" '.prs[] | select(.number == $n)')
   sha=$(jq -r .headRefOid <<<"$info")
   # Feedback from Eddie that no review has read yet: it landed after the last review
@@ -610,21 +647,13 @@ merge_pr() {  # $1 = PR, $2 = the files it changes
     fi
   fi
   # After the verifying label, so a fix for this step that fails again reopens its bug.
-  # The step's own fix runs it despite the open bug: its merge is the test of the fix, and
-  # skipping it would lose that PR's follow-ups for good.
+  # The step's own fix runs it despite the open bug: its merge is the test of the fix.
+  # A merge that doesn't collect marks the PR, and a later pass collects it (step 2).
   if ! side_step_ok collect-followups && ! own_bug collect-followups "${issue:-}"; then
     log "not collecting follow-ups from #$pr while its pipeline bug is open"
-  elif [ "$DRY_RUN" = true ]; then
-    log "→ python3 collect-followups.py $pr"
-  else
-    err=$(mktemp)
-    rc=0; python3 -I "$HERE/collect-followups.py" "$pr" 2>"$err" || rc=$?
-    cat "$err" >&2   # either way: a retry that then succeeded still says what failed
-    if [ "$rc" -ne 0 ]; then
-      { echo "collect-followups: collect-followups.py failed"; echo; cat "$err"; } > "$err.error"
-      bug=$(file_bug collect-followups "$err.error" "$err") || bug="(couldn't file one)"
-      log "couldn't collect follow-ups from #$pr; pipeline bug #$bug"
-    fi
+    mark_followups_pending "$pr"
+  elif ! collect_followups "$pr"; then
+    mark_followups_pending "$pr"
   fi
   # Docs-only merges (plans, spec amendments) ship nothing, so skip the deploy.
   if ships <<<"$2"; then

@@ -113,8 +113,14 @@ def _responses() -> dict[str, Any]:
                                 "number": 9,
                                 "headRefName": "claude/issue-3",
                                 "mergeCommit": {"oid": "m9"},
+                                "labels": _labels("agent-pr", "followups-pending"),
                             },
-                            {"number": 8, "headRefName": "claude/issue-2", "mergeCommit": None},
+                            {
+                                "number": 8,
+                                "headRefName": "claude/issue-2",
+                                "mergeCommit": None,
+                                "labels": _labels("agent-pr"),
+                            },
                         ]
                     },
                 }
@@ -299,10 +305,21 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
     # No statuses on the head, and no CI run in the listing for it.
     assert pr20["statuses"] == {"agent-review": None, "agent-arbiter": None, "rebase-clean": None}
     assert pr20["ci"] is None
-    # The merge commit tells the orchestrator whether a deploy has taken the PR yet.
+    # The merge commit tells the orchestrator whether a deploy has taken the PR yet, and
+    # followups-pending that its merge didn't collect its follow-ups.
     assert snap["merged_prs"] == [
-        {"number": 9, "headRefName": "claude/issue-3", "mergeCommit": "m9"},
-        {"number": 8, "headRefName": "claude/issue-2", "mergeCommit": None},
+        {
+            "number": 9,
+            "headRefName": "claude/issue-3",
+            "mergeCommit": "m9",
+            "labels": [{"name": "agent-pr"}, {"name": "followups-pending"}],
+        },
+        {
+            "number": 8,
+            "headRefName": "claude/issue-2",
+            "mergeCommit": None,
+            "labels": [{"name": "agent-pr"}],
+        },
     ]
 
     # Both pages of issues, newest first as GitHub gave them.
