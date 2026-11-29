@@ -146,6 +146,16 @@ def test_statements_for_one_account_merge() -> None:
     assert (account.since, account.until) == (date(2026, 10, 2), date(2026, 11, 3))
 
 
+def test_a_last_statement_without_movements_ends_the_window_at_its_closing() -> None:
+    # A re-normalise picks records by the window's end, so it must reach the newest
+    # closing balance even when that statement booked nothing.
+    data = fixture("statement.mt940") + fixture("empty.mt940")
+    [account] = MT940_IMPORTER.parse(data).accounts
+    assert len(account.rows) == 5
+    assert account.closing == StatementBalance(date(2026, 11, 30), 100000, "CHF")
+    assert (account.since, account.until) == (date(2026, 10, 2), date(2026, 11, 30))
+
+
 def test_each_statement_is_checked() -> None:
     # The second statement is off by a centime; the first is fine.
     data = fixture("statement.mt940") + fixture("overlap.mt940").replace(b"3137,85", b"3137,86")

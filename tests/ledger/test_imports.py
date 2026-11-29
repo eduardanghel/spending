@@ -862,3 +862,13 @@ def test_rejections_of_a_card_account_with_no_kept_rows_mark_the_connection_fail
         connection = Connection.objects.get(id=result.connection_id)
         assert (connection.status, connection.last_error) == ("error", f"normalise:{reason}")
         assert connection.last_synced_at is None
+
+
+def test_a_renormalise_from_a_quiet_statements_closing_date_picks_the_file_up() -> None:
+    # The file's last statement has a closing balance but no movements.
+    data = STATEMENT + (FIXTURES / "empty.mt940").read_bytes()
+    import_statement(filename="a.sta", data=data, new_institution="H", now=NOW)
+
+    result = normalise(StageContext(since=date(2026, 11, 30)), today=NOW.date())
+
+    assert result.counts["records"] == 1
