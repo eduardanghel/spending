@@ -7,6 +7,7 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import F, Q
 
+from ledger.domain.country import country_code
 from ledger.domain.hints import FlowHint
 from ledger.domain.links import Leg, refund_link_errors, transfer_pair_errors
 from spending.constraints import currency_check, reporting_amount_checks
@@ -76,10 +77,22 @@ class Category(models.Model):
 class Trip(models.Model):
     """Auto-created from foreign spend; editable in the app. `end` is null while open."""
 
+    class Source(models.TextChoices):
+        AUTO = "auto", "Auto"
+        MANUAL = "manual", "Manual"
+
     name = models.CharField(max_length=100)
     start = models.DateField()
     end = models.DateField(null=True, blank=True)
     countries = ArrayField(models.CharField(max_length=2), default=list, blank=True)
+    # The trips stage owns auto trips and creates them as such. One made by hand, or one
+    # from before this column existed, is manual and never deleted by the stage.
+    source = models.CharField(
+        max_length=10, choices=Source.choices, default=Source.MANUAL, db_default=Source.MANUAL
+    )
+    auto_name = models.CharField(max_length=100, blank=True, default="", db_default="")
+    # Set when Eddie renames the trip; the stage then keeps his name.
+    name_edited = models.BooleanField(default=False, db_default=False)
 
     class Meta:
         ordering = ["-start"]
@@ -91,6 +104,28 @@ class Trip(models.Model):
 
     def __str__(self) -> str:
         return self.name
+
+
+class Residence(models.Model):
+    """The home country from `since` on. Entered by hand in the admin, never seeded."""
+
+    country = models.CharField(max_length=2, help_text="ISO 3166-1 alpha-2")
+    since = models.DateField(unique=True)
+
+    class Meta:
+        ordering = ["since"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(country__regex=r"^[A-Z]{2}$"), name="residence_country_iso3166"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.country} since {self.since}"
+
+    def clean(self) -> None:
+        if country_code(self.country) != self.country:
+            raise ValidationError({"country": "Use an ISO 3166-1 alpha-2 code, such as GB."})
 
 
 class FxRate(models.Model):
@@ -204,6 +239,8 @@ class Transaction(models.Model):
         max_length=30, choices=ReviewReason.choices, blank=True, default="", db_default=""
     )
     flow_kind_locked = models.BooleanField(default=False, db_default=False)
+    # Set when Eddie puts a row on a trip (or off one) by hand; the trips stage skips it.
+    trip_locked = models.BooleanField(default=False, db_default=False)
     # What the provider's own type field says (see connections.domain.hints). Normalise owns it.
     flow_hint = models.CharField(
         max_length=20,

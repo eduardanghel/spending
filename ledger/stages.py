@@ -22,6 +22,7 @@ from ledger.services.flow import classify_window
 from ledger.services.fx import convert_to_reporting, ensure_rates
 from ledger.services.normalise import normalise
 from ledger.services.transfers import match_window
+from ledger.services.trips import tag_trips
 
 logger = logging.getLogger(__name__)
 
@@ -206,6 +207,15 @@ class CategoriseStage:
 
     def run(self, ctx: StageContext) -> StageResult:
         return categorise_window(ctx)
+
+
+class TripsStage:
+    """Find trips in foreign spend and tag their rows, keeping Eddie's edits (spec S4.7)."""
+
+    name = "trips"
+
+    def run(self, ctx: StageContext) -> StageResult:
+        return tag_trips(ctx, today=timezone.localdate())
 
 
 class FxRatesTask:

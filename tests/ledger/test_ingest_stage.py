@@ -274,4 +274,5 @@ def test_sync_stages_follow_the_spec_order() -> None:
         "flow_kind",
         "categorise",
         "subscriptions",
+        "trips",
     ]

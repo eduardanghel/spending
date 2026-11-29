@@ -11,6 +11,7 @@ from ledger.stages import (
     IngestStage,
     NormaliseStage,
     TransfersStage,
+    TripsStage,
 )
 
 SYNC_STAGES: list[Stage] = [
@@ -23,5 +24,6 @@ SYNC_STAGES: list[Stage] = [
     FlowKindStage(),
     CategoriseStage(),
     SubscriptionsStage(),
+    TripsStage(),
 ]
 DAILY_TASKS: list[Stage] = [FxRatesTask(), ValuationRemindersTask(), SubscriptionsStage()]

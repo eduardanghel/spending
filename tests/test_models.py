@@ -39,8 +39,8 @@ def our_models() -> list[type[Model]]:
 # --- shape of the schema ------------------------------------------------------------
 
 
-def test_there_are_19_models() -> None:
-    assert len(our_models()) == 19
+def test_there_are_20_models() -> None:
+    assert len(our_models()) == 20
 
 
 def test_jobrun_defaults() -> None:

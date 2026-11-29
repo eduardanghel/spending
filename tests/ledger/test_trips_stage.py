@@ -1,0 +1,375 @@
+"""The trips stage (spec S4.7): residence, detection, naming, and keeping Eddie's edits."""
+
+from datetime import date, timedelta
+from itertools import count
+from typing import Any
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
+from django.test import Client
+from django.utils import timezone
+
+from connections.models import Account, Connection, Institution
+from ledger.models import Residence, Transaction, Trip
+from ledger.pipeline import StageContext
+from ledger.services.trips import tag_trips
+from ledger.stages import TripsStage
+
+pytestmark = pytest.mark.django_db
+
+TODAY = date(2026, 11, 20)
+SEP = date(2026, 9, 1)
+_seq = count()
+
+ZERO = {
+    "trips_created": 0,
+    "trips_updated": 0,
+    "trips_removed": 0,
+    "rows_tagged": 0,
+    "rows_untagged": 0,
+    "no_residence": 0,
+}
+
+
+def _account() -> Account:
+    n = next(_seq)
+    institution = Institution.objects.create(
+        name=f"Synthetic Bank {n}", country="GB", connector_type="banksync"
+    )
+    conn = Connection.objects.create(institution=institution, status="active")
+    return Account.objects.create(
+        connection=conn, external_id=f"acc_{n}", name="Synthetic", type="current", currency="GBP"
+    )
+
+
+def _txn(account: Account, booked_on: date, country: str = "", **kw: Any) -> Transaction:
+    fields: dict[str, Any] = {
+        "account": account,
+        "dedupe_hash": f"h-{next(_seq)}",
+        "booked_on": booked_on,
+        "amount": -1000,
+        "currency": "GBP",
+        "country": country,
+        "flow_kind": "spend",
+        "status": "booked",
+    }
+    fields.update(kw)
+    return Transaction.objects.create(**fields)
+
+
+def _home(country: str = "GB", since: date = date(2000, 1, 1)) -> Residence:
+    return Residence.objects.create(country=country, since=since)
+
+
+def _japan(account: Account, start: date = SEP) -> list[Transaction]:
+    """Three JP days from `start`, then two GB days: a closed three-day trip."""
+    rows = [_txn(account, start + timedelta(days=i), "JP") for i in range(3)]
+    for i in (3, 4):
+        _txn(account, start + timedelta(days=i), "GB")
+    return rows
+
+
+def _run(**kw: Any) -> dict[str, int]:
+    result = tag_trips(StageContext(**kw), today=TODAY)
+    assert result.name == "trips"
+    assert result.ok
+    return dict(result.counts)
+
+
+def _trip_of(row: Transaction) -> int | None:
+    return Transaction.objects.get(id=row.id).trip_id
+
+
+def test_creates_named_trip_and_tags_rows() -> None:
+    _home()
+    a = _account()
+    jp = _japan(a)
+    blank = _txn(a, SEP + timedelta(days=1))
+    counts = _run()
+    assert counts == {**ZERO, "trips_created": 1, "rows_tagged": 4}
+    trip = Trip.objects.get()
+    assert (trip.name, trip.auto_name) == ("Japan, Sep 2026", "Japan, Sep 2026")
+    assert (trip.start, trip.end, trip.countries) == (SEP, SEP + timedelta(days=2), ["JP"])
+    assert (trip.source, trip.name_edited) == ("auto", False)
+    assert {r.id for r in trip.transactions.all()} == {r.id for r in [*jp, blank]}
+
+
+def test_home_country_rows_not_tagged() -> None:
+    _home()
+    a = _account()
+    _japan(a)
+    home_row = _txn(a, SEP + timedelta(days=1), "GB")
+    _run()
+    assert Trip.objects.count() == 1
+    assert _trip_of(home_row) is None
+
+
+def test_rerun_idempotent() -> None:
+    _home()
+    a = _account()
+    _japan(a)
+    _txn(a, SEP + timedelta(days=1))
+    _run()
+    stamps = dict(Transaction.objects.values_list("id", "updated_at"))
+    trip_before = Trip.objects.values().get()
+    assert _run() == ZERO
+    assert dict(Transaction.objects.values_list("id", "updated_at")) == stamps
+    assert Trip.objects.values().get() == trip_before
+
+
+def test_edited_name_survives() -> None:
+    _home()
+    a = _account()
+    _japan(a)
+    _run()
+    Trip.objects.update(name="Tokyo with friends", name_edited=True)
+    # One more foreign day before the trip moves its start into August.
+    early = _txn(a, SEP - timedelta(days=1), "JP")
+    counts = _run()
+    assert counts == {**ZERO, "trips_updated": 1, "rows_tagged": 1}
+    trip = Trip.objects.get()
+    assert trip.name == "Tokyo with friends"
+    assert trip.auto_name == "Japan, Aug 2026"
+    assert trip.start == SEP - timedelta(days=1)
+    assert _trip_of(early) == trip.id
+
+
+def test_unedited_name_follows_auto_name() -> None:
+    _home()
+    a = _account()
+    _japan(a)
+    _run()
+    _txn(a, SEP - timedelta(days=1), "JP")
+    _run()
+    trip = Trip.objects.get()
+    assert trip.name == trip.auto_name == "Japan, Aug 2026"
+
+
+def test_locked_row_keeps_trip() -> None:
+    _home()
+    a = _account()
+    _japan(a)
+    manual = Trip.objects.create(name="By hand", start=date(2026, 1, 1), source="manual")
+    on_manual = _txn(a, SEP + timedelta(days=1), "JP", trip=manual, trip_locked=True)
+    untripped = _txn(a, SEP + timedelta(days=1), "JP", trip_locked=True)
+    _run()
+    auto = Trip.objects.get(source="auto")
+    assert _trip_of(on_manual) == manual.id
+    assert _trip_of(untripped) is None
+    assert auto.transactions.count() == 3
+
+
+def test_row_on_manual_trip_not_reassigned() -> None:
+    _home()
+    a = _account()
+    _japan(a)
+    manual = Trip.objects.create(name="By hand", start=date(2026, 1, 1), source="manual")
+    row = _txn(a, SEP + timedelta(days=1), "JP", trip=manual)
+    _run()
+    assert _trip_of(row) == manual.id
+
+
+def test_manual_trip_covering_span_gets_no_auto_twin() -> None:
+    _home()
+    a = _account()
+    manual = Trip.objects.create(name="By hand", start=SEP, source="manual")
+    jp = _japan(a)
+    Transaction.objects.filter(id__in=[r.id for r in jp]).update(trip=manual)
+    blank = _txn(a, SEP + timedelta(days=1))
+    counts = _run()
+    assert counts == ZERO
+    assert list(Trip.objects.values_list("id", flat=True)) == [manual.id]
+    assert _trip_of(blank) is None
+
+
+def test_renamed_trip_back_after_a_gap_gets_no_twin() -> None:
+    _home()
+    a = _account()
+    jp = _japan(a)
+    _run()
+    Trip.objects.update(name="Tokyo", name_edited=True)
+    ids = [r.id for r in jp]
+    Transaction.objects.filter(id__in=ids).update(flow_kind="transfer")
+    assert _run() == {**ZERO, "trips_updated": 1}
+    Transaction.objects.filter(id__in=ids).update(flow_kind="spend")
+    assert _run() == ZERO
+    trip = Trip.objects.get()
+    assert (trip.name, trip.source) == ("Tokyo", "manual")
+    assert trip.transactions.count() == 3
+
+
+def test_span_with_nothing_to_tag_creates_no_trip() -> None:
+    _home()
+    a = _account()
+    jp = _japan(a)
+    Transaction.objects.filter(id__in=[r.id for r in jp]).update(trip_locked=True)
+    assert _run() == ZERO
+    assert not Trip.objects.exists()
+
+
+def test_small_manual_trip_inside_span_does_not_hide_it() -> None:
+    _home()
+    a = _account()
+    jp = _japan(a)
+    dinner = Trip.objects.create(name="Work dinner", start=SEP, source="manual")
+    Transaction.objects.filter(id=jp[0].id).update(trip=dinner)
+    counts = _run()
+    assert counts == {**ZERO, "trips_created": 1, "rows_tagged": 2}
+    assert _trip_of(jp[0]) == dinner.id
+
+
+def test_undetected_auto_trip_removed_unless_edited() -> None:
+    _home()
+    a = _account()
+    plain = Trip.objects.create(name="Plain", auto_name="Plain", start=SEP, source="auto")
+    edited = Trip.objects.create(name="Mine", start=SEP, source="auto", name_edited=True)
+    locked = Trip.objects.create(name="Held", auto_name="Held", start=SEP, source="auto")
+    plain_row = _txn(a, SEP, "GB", trip=plain)
+    edited_row = _txn(a, SEP, "GB", trip=edited)
+    locked_row = _txn(a, SEP, "GB", trip=locked, trip_locked=True)
+    other_row = _txn(a, SEP, "GB", trip=locked)
+    counts = _run()
+    assert counts == {**ZERO, "trips_updated": 2, "trips_removed": 1, "rows_untagged": 1}
+    assert not Trip.objects.filter(id=plain.id).exists()
+    assert _trip_of(plain_row) is None
+    assert Trip.objects.get(id=edited.id).source == "manual"
+    assert Trip.objects.get(id=locked.id).source == "manual"
+    assert _trip_of(edited_row) == edited.id
+    assert _trip_of(locked_row) == locked.id
+    assert _trip_of(other_row) == locked.id
+
+
+def test_moved_auto_trip_untags_rows_outside_span() -> None:
+    _home()
+    a = _account()
+    jp = _japan(a)
+    _run()
+    trip = Trip.objects.get()
+    # The first day turns out to be a transfer: the trip shrinks and drops the row.
+    Transaction.objects.filter(id=jp[0].id).update(flow_kind="transfer")
+    _txn(a, SEP + timedelta(days=3), "JP")
+    counts = _run()
+    assert counts == {**ZERO, "trips_updated": 1, "rows_tagged": 1, "rows_untagged": 1}
+    assert Trip.objects.get().id == trip.id
+    assert Trip.objects.get().start == SEP + timedelta(days=1)
+    assert _trip_of(jp[0]) is None
+
+
+def test_no_residence_does_nothing() -> None:
+    a = _account()
+    jp = _japan(a)
+    assert _run() == {**ZERO, "no_residence": 1}
+    assert not Trip.objects.exists()
+    assert _trip_of(jp[0]) is None
+
+
+def test_move_between_residences() -> None:
+    _home("GB")
+    _home("FR", since=date(2026, 10, 1))
+    a = _account()
+    before = [_txn(a, SEP + timedelta(days=i), "FR") for i in range(3)]
+    for i in (3, 4):
+        _txn(a, SEP + timedelta(days=i), "GB")
+    after = [_txn(a, date(2026, 10, 5) + timedelta(days=i), "FR") for i in range(3)]
+    counts = _run()
+    assert counts["trips_created"] == 1
+    trip = Trip.objects.get()
+    assert trip.name == "France, Sep 2026"
+    assert all(_trip_of(r) == trip.id for r in before)
+    assert all(_trip_of(r) is None for r in after)
+
+
+def test_non_spend_rows_ignored() -> None:
+    _home()
+    a = _account()
+    moved = [
+        _txn(a, SEP + timedelta(days=i), "JP", flow_kind="transfer", amount=-5000) for i in range(3)
+    ]
+    pending = [_txn(a, SEP + timedelta(days=i), "JP", status="pending") for i in range(3)]
+    assert _run() == ZERO
+    assert not Trip.objects.exists()
+    assert all(_trip_of(r) is None for r in [*moved, *pending])
+
+
+def test_scoped_run_leaves_other_trips() -> None:
+    _home()
+    mine, other = _account(), _account()
+    _japan(mine, start=date(2026, 6, 1))
+    stale = Trip.objects.create(name="Stale", auto_name="Stale", start=SEP, source="auto")
+    other_row = _txn(other, SEP, "GB", trip=stale)
+    counts = _run(connection_ids=(mine.connection_id,))
+    assert counts == {**ZERO, "trips_created": 1, "rows_tagged": 3}
+    assert Trip.objects.filter(id=stale.id, source="auto").exists()
+    assert _trip_of(other_row) == stale.id
+    # Unscoped, the same trip is no longer detected and goes.
+    _run()
+    assert not Trip.objects.filter(id=stale.id).exists()
+
+
+def test_scoped_run_reads_only_its_rows() -> None:
+    _home()
+    mine, other = _account(), _account()
+    _txn(mine, SEP, "JP")
+    _txn(other, SEP + timedelta(days=1), "JP")
+    assert _run(connection_ids=(mine.connection_id,)) == ZERO
+    assert not Trip.objects.exists()
+
+
+def test_spans_match_the_trip_they_overlap_most() -> None:
+    _home()
+    a = _account()
+    _japan(a)
+    _japan(a, start=date(2026, 10, 1))
+    _run()
+    sep, oct_ = Trip.objects.order_by("start")
+    # Swap the stored dates so each span's best overlap is the other trip's id.
+    Trip.objects.filter(id=sep.id).update(start=date(2026, 10, 2), end=date(2026, 10, 3))
+    Trip.objects.filter(id=oct_.id).update(start=SEP, end=SEP)
+    _run()
+    assert Trip.objects.get(id=oct_.id).start == SEP
+    assert Trip.objects.get(id=sep.id).start == date(2026, 10, 1)
+    assert Trip.objects.count() == 2
+
+
+def test_open_trip_has_no_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(timezone, "localdate", lambda *a, **k: TODAY)
+    _home()
+    a = _account()
+    rows = [_txn(a, TODAY - timedelta(days=i), "JP") for i in (2, 1)]
+    result = TripsStage().run(StageContext())
+    assert (result.name, result.ok) == ("trips", True)
+    assert dict(result.counts) == {**ZERO, "trips_created": 1, "rows_tagged": 2}
+    trip = Trip.objects.get()
+    assert (trip.start, trip.end) == (TODAY - timedelta(days=2), None)
+    assert all(_trip_of(r) == trip.id for r in rows)
+
+
+def test_residence_rejects_unknown_country() -> None:
+    with pytest.raises(ValidationError):
+        Residence(country="ZZ", since=date(2020, 1, 1)).full_clean()
+    Residence(country="GB", since=date(2020, 1, 1)).full_clean()
+
+
+def test_residence_country_checked_in_the_database() -> None:
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Residence.objects.create(country="gb", since=date(2020, 1, 1))
+
+
+def test_admin_name_change_marks_edited(client: Client) -> None:
+    user = get_user_model().objects.create_superuser("staff", "staff@example.com", "pw")
+    client.force_login(user)
+    trip = Trip.objects.create(
+        name="Japan, Sep 2026", auto_name="Japan, Sep 2026", start=SEP, source="auto"
+    )
+    url = f"/admin/ledger/trip/{trip.id}/change/"
+    form = {"name": "Japan, Sep 2026", "start": "2026-09-01", "end": "", "countries": "JP"}
+    form["source"] = "auto"
+    response = client.post(url, form)
+    assert response.status_code == 302
+    assert Trip.objects.get(id=trip.id).name_edited is False
+    response = client.post(url, {**form, "name": "Tokyo"})
+    assert response.status_code == 302
+    trip.refresh_from_db()
+    assert (trip.name, trip.name_edited) == ("Tokyo", True)

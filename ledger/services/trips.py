@@ -1,0 +1,204 @@
+"""Find trips in booked spend and tag their rows (spec S4.7). Detection is in `ledger.domain`.
+
+The stage owns auto trips only. It never touches a manual trip, a row on one, or a row
+Eddie locked. A scoped run (`connection_ids`) reads only its own rows and handles only
+the auto trips made entirely of them. Logs carry no transaction contents.
+"""
+
+from bisect import bisect_right
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import date
+
+from django.db import transaction
+from django.db.models import Count, Q
+from django.utils import timezone
+
+from ledger.domain.trips import Span, country_counts, detect_trips, trip_name
+from ledger.models import FlowKind, Residence, Transaction, Trip
+from ledger.pipeline import StageContext, StageResult
+
+NAME = "trips"
+_COUNTS = (
+    "trips_created",
+    "trips_updated",
+    "trips_removed",
+    "rows_tagged",
+    "rows_untagged",
+    "no_residence",
+)
+
+
+@dataclass(frozen=True)
+class _Row:
+    id: int
+    booked_on: date
+    country: str
+    trip_id: int | None
+    locked: bool
+
+
+@dataclass
+class _Found:
+    span: Span
+    rows: list[_Row] = field(default_factory=list)
+
+
+def _home_lookup() -> tuple[list[date], list[str]] | None:
+    found = list(Residence.objects.order_by("since").values_list("since", "country"))
+    if not found:
+        return None
+    return [since for since, _ in found], [country for _, country in found]
+
+
+def _overlap(span: Span, trip: Trip, today: date) -> int:
+    """Days the span and the trip share, an open end counting as today."""
+    end = min(span.end or today, trip.end or today)
+    return max(0, (end - max(span.start, trip.start)).days + 1)
+
+
+def _candidates(ctx: StageContext) -> list[Trip]:
+    auto = Trip.objects.filter(source=Trip.Source.AUTO).order_by("id")
+    if ctx.connection_ids:
+        in_scope = Q(transactions__account__connection_id__in=ctx.connection_ids)
+        auto = auto.annotate(
+            inside=Count("transactions", filter=in_scope),
+            outside=Count("transactions", filter=~in_scope),
+        ).filter(inside__gt=0, outside=0)
+    return list(auto)
+
+
+def tag_trips(ctx: StageContext, *, today: date) -> StageResult:
+    """Detect trips over all booked spend in scope and keep auto trips and rows in step."""
+    counts: Counter[str] = Counter(dict.fromkeys(_COUNTS, 0))
+    with transaction.atomic():
+        lookup = _home_lookup()
+        if lookup is None:
+            counts["no_residence"] = 1
+            return StageResult(NAME, ok=True, counts=dict(counts))
+        sinces, homes = lookup
+
+        def home_on(day: date) -> str | None:
+            i = bisect_right(sinces, day)
+            return homes[i - 1] if i else None
+
+        scope = Transaction.objects.all()
+        if ctx.connection_ids:
+            scope = scope.filter(account__connection_id__in=ctx.connection_ids)
+        fields = ("id", "booked_on", "country", "trip_id", "trip_locked")
+        spend = [
+            _Row(*values)
+            for values in scope.filter(
+                status=Transaction.Status.BOOKED, flow_kind=FlowKind.SPEND
+            ).values_list(*fields)
+        ]
+
+        days: dict[date, set[str]] = {}
+        for row in spend:
+            if row.country:
+                days.setdefault(row.booked_on, set()).add(row.country)
+        spans = detect_trips({d: frozenset(c) for d, c in days.items()}, home_on, today=today)
+
+        found = [_Found(span) for span in spans]
+        for row in spend:
+            if row.country and row.country == home_on(row.booked_on):
+                continue
+            for f in found:
+                if row.booked_on >= f.span.start and (
+                    f.span.end is None or row.booked_on <= f.span.end
+                ):
+                    f.rows.append(row)
+                    break
+
+        # Pair each span, oldest first, with the free auto trip it overlaps most.
+        candidates = _candidates(ctx)
+        free = {t.id: t for t in candidates}
+        owned = set(free)  # the auto trips this run may change, matched or not
+        trip_of: dict[int, int] = {}  # row id -> the trip it belongs to
+        handled: set[int] = set()
+        for f in found:
+            # Rows locked or on a trip this run doesn't own stay put. When they outnumber
+            # the rest, Eddie's trip already covers the span, and an auto twin would list
+            # the same days again (often with no rows at all).
+            movable = sum(
+                1 for r in f.rows if not r.locked and (r.trip_id is None or r.trip_id in owned)
+            )
+            if movable == 0 or len(f.rows) - movable >= movable:
+                continue
+            best: Trip | None = None
+            best_days = 0
+            for trip in free.values():  # ids ascending, so a tie keeps the lower id
+                days_shared = _overlap(f.span, trip, today)
+                if days_shared > best_days:
+                    best, best_days = trip, days_shared
+            countries = list(country_counts(r.country for r in f.rows))
+            auto_name = trip_name((countries or list(f.span.countries))[0], f.span.start)
+            if best is None:
+                trip = Trip.objects.create(
+                    source=Trip.Source.AUTO,
+                    name=auto_name,
+                    auto_name=auto_name,
+                    start=f.span.start,
+                    end=f.span.end,
+                    countries=countries,
+                )
+                counts["trips_created"] += 1
+            else:
+                trip = free.pop(best.id)
+                wanted = {
+                    "start": f.span.start,
+                    "end": f.span.end,
+                    "countries": countries,
+                    "auto_name": auto_name,
+                }
+                if not trip.name_edited:
+                    wanted["name"] = auto_name
+                changed = [k for k, v in wanted.items() if getattr(trip, k) != v]
+                if changed:
+                    for k in changed:
+                        setattr(trip, k, wanted[k])
+                    trip.save(update_fields=changed)
+                    counts["trips_updated"] += 1
+            handled.add(trip.id)
+            for row in f.rows:
+                trip_of[row.id] = trip.id
+
+        # Auto trips no longer detected: kept as manual when Eddie touched them.
+        to_delete: list[int] = []
+        held = set(
+            Transaction.objects.filter(trip_id__in=free, trip_locked=True).values_list(
+                "trip_id", flat=True
+            )
+        )
+        for trip in free.values():
+            if trip.name_edited or trip.id in held:
+                trip.source = Trip.Source.MANUAL
+                trip.save(update_fields=["source"])
+                counts["trips_updated"] += 1
+            else:
+                to_delete.append(trip.id)
+        handled.update(to_delete)
+
+        # Rows on a handled trip that aren't spend any more still need untagging.
+        rows = {r.id: r for r in spend}
+        for values in scope.filter(trip_id__in=handled).values_list(*fields):
+            rows.setdefault(values[0], _Row(*values))
+
+        writes: dict[int | None, list[int]] = {}
+        for row in rows.values():
+            if row.locked or (row.trip_id is not None and row.trip_id not in handled):
+                continue
+            target = trip_of.get(row.id)
+            if target != row.trip_id:
+                writes.setdefault(target, []).append(row.id)
+        now = timezone.now()
+        for target, ids in writes.items():
+            written = Transaction.objects.filter(id__in=ids, trip_locked=False).update(
+                trip_id=target, updated_at=now
+            )
+            counts["rows_tagged" if target is not None else "rows_untagged"] += written
+
+        if to_delete:
+            Trip.objects.filter(id__in=to_delete).delete()
+            counts["trips_removed"] += len(to_delete)
+    return StageResult(NAME, ok=True, counts=dict(counts))
