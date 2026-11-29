@@ -158,17 +158,17 @@ pension entry on prod; after chunks 2–5 reach prod).
 - Create: `tests/acceptance/test_banksync_readiness.py`
 - Modify: `tests/acceptance/test_banksync_live.py` (`test_live_sync_ingests`)
 
-- [ ] **Step 1:** `test_live_sync_ingests` filters raw records on `fetched_at >= begun`,
+- [x] **Step 1:** `test_live_sync_ingests` filters raw records on `fetched_at >= begun`,
   where `begun` is taken before the run starts.
-- [ ] **Step 2:** `test_name_collisions_on_staging`: using the scenario's mock-transport
+- [x] **Step 2:** `test_name_collisions_on_staging`: using the scenario's mock-transport
   pattern (`tests/acceptance/scenario.py`), serve `/v1/banks` with three banks named
   `acceptance-<uuid> Bank`, the second and third with ids whose suffixed name is
   pre-created; assert three institutions and three connections exist, names distinct,
   then serve `{"data": []}` and assert all three stay `active` and the stage counts
   `empty_bank_list`.
   Clean up everything created, in a `finally`.
-- [ ] **Step 3:** run locally against the dev DB: `uv run pytest -c tests/acceptance/pytest.ini tests/acceptance/test_banksync_readiness.py -v` (skips without `API_URL` the way the other DB tests do; it must not fail).
-- [ ] **Step 4:** `make check` — PASS. **Commit** `Check discovery name collisions on staging`.
+- [x] **Step 3:** run locally against the dev DB: `uv run pytest -c tests/acceptance/pytest.ini tests/acceptance/test_banksync_readiness.py -v` (skips without `API_URL` the way the other DB tests do; it must not fail).
+- [x] **Step 4:** `make check` — PASS. **Commit** `Check discovery name collisions on staging`.
 
 ---
 

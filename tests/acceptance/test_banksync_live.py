@@ -86,22 +86,34 @@ def test_staging_key_scopes_are_known(django_settings: None) -> None:
 
 
 def test_live_sync_ingests(acceptance_sync: SyncRun) -> None:
-    from connections.models import Account, Connection, RawRecord
+    from connections.models import Connection, RawRecord
+    from connections.services.ingest import _local_day_bounds
+    from tests.acceptance.conftest import live_banksync_accounts
 
-    connections = Connection.objects.filter(
-        institution__connector_type="banksync", status=Connection.Status.ACTIVE
-    )
-    assert connections.exists(), NO_BANKS
-    accounts = Account.objects.filter(connection__in=connections, is_active=True)
+    accounts = live_banksync_accounts()
     assert accounts.exists(), NO_BANKS
+    # Only the live connections: the synthetic `acceptance-` scenario ones could satisfy
+    # the checks below without any live data.
+    connections = Connection.objects.filter(id__in=accounts.values("connection_id"))
     # Counts and failure codes only: they carry no merchants, amounts or keys.
     assert acceptance_sync.status == "ok", (
         f"sync status {acceptance_sync.status}; ingest counts: {acceptance_sync.ingest_counts()}"
     )
+    counts = acceptance_sync.ingest_counts()
+    # Ingest doesn't store a read that equals the newest same-kind read from the same local
+    # day (it counts it as unchanged), and sandbox data rarely changes between the syncs
+    # staging runs every 6 hours and on each deploy. So a fresh sync may add no new rows,
+    # and a bound of `begun` would fail although the sync worked. The bound is the start of
+    # the local day instead, which is the window ingest compares against. The run's own
+    # counts then show that this sync did read something, so a stale database can't pass.
+    day_start, _ = _local_day_bounds(acceptance_sync.begun)
     for kind in (RawRecord.Kind.ACCOUNTS, RawRecord.Kind.TRANSACTIONS, RawRecord.Kind.BALANCES):
-        assert RawRecord.objects.filter(connection__in=connections, kind=kind).exists(), (
-            f"no {kind} raw records for the BankSync connections"
+        fetched = RawRecord.objects.filter(
+            connection__in=connections, kind=kind, fetched_at__gte=day_start
         )
+        assert fetched.exists(), f"no {kind} raw records for the live connections today"
+    reads = counts.get("raw_stored", 0) + counts.get("raw_unchanged", 0)
+    assert reads > 0, f"this sync stored or matched no raw reads; ingest counts: {counts}"
     missing = accounts.filter(history_start__isnull=True).count()
     assert missing == 0, f"{missing} active account(s) have no history_start"
 

@@ -9,6 +9,7 @@ import urllib.request
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, TextIO
 
 import pytest
@@ -133,6 +134,7 @@ class SyncRun:
     id: int
     status: str
     stages: Any
+    begun: datetime  # taken before the run started, so records can be told apart from older ones
 
     def counts(self, stage: str) -> dict[str, Any]:
         entry = next((e for e in self.stages if e.get("name") == stage), None)
@@ -165,7 +167,7 @@ def acceptance_sync(db_connection: BaseDatabaseWrapper) -> Iterator[SyncRun]:
         )
         if run is None:
             pytest.fail("sync left no acceptance JobRun")
-        yield SyncRun(run.id, run.status, run.stages)
+        yield SyncRun(run.id, run.status, run.stages, begun)
     finally:
         JobRun.objects.filter(trigger=JobRun.Trigger.ACCEPTANCE, started_at__gte=begun).delete()
 
