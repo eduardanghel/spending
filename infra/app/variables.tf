@@ -27,3 +27,19 @@ variable "banksync_requests_per_minute" {
     error_message = "banksync_requests_per_minute must be between 1 and 30."
   }
 }
+
+variable "time_zone" {
+  type        = string
+  default     = "Europe/London"
+  description = "IANA time zone Eddie lives in. Sets the app's local day and the scheduler's clock, so a move is a variable change, not a code change."
+}
+
+variable "reporting_currency" {
+  type        = string
+  default     = "GBP"
+  description = "ISO 4217 code that totals and net worth are reported in."
+  validation {
+    condition     = can(regex("^[A-Z]{3}$", var.reporting_currency))
+    error_message = "reporting_currency must be an ISO 4217 code such as GBP."
+  }
+}

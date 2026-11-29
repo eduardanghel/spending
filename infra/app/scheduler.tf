@@ -23,7 +23,7 @@ resource "google_cloud_scheduler_job" "job" {
   name      = each.key
   region    = var.region
   schedule  = each.value.schedule
-  time_zone = "Europe/London"
+  time_zone = var.time_zone
 
   retry_config {
     retry_count = 0
