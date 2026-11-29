@@ -1,6 +1,11 @@
 """The ordered stage lists the `sync` and `daily` commands run (spec S4.1 order)."""
 
-from insights.stages import SubscriptionsStage, ValuationRemindersTask, ValuationsStage
+from insights.stages import (
+    PromoWarningsTask,
+    SubscriptionsStage,
+    ValuationRemindersTask,
+    ValuationsStage,
+)
 from ledger.pipeline import Stage
 from ledger.stages import (
     BalancesStage,
@@ -26,4 +31,9 @@ SYNC_STAGES: list[Stage] = [
     SubscriptionsStage(),
     TripsStage(),
 ]
-DAILY_TASKS: list[Stage] = [FxRatesTask(), ValuationRemindersTask(), SubscriptionsStage()]
+DAILY_TASKS: list[Stage] = [
+    FxRatesTask(),
+    ValuationRemindersTask(),
+    SubscriptionsStage(),
+    PromoWarningsTask(),
+]

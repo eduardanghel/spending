@@ -4,7 +4,8 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
 
-from connections.models import ConnectorType
+from connections.models import Account, ConnectorType
+from insights.domain.debt import Terms
 from spending.constraints import currency_check
 
 
@@ -146,3 +147,25 @@ class DebtTerms(models.Model):
 
     def __str__(self) -> str:
         return f"Terms for {self.account}"
+
+    def as_terms(self) -> Terms:
+        return Terms(self.apr, self.promo_apr, self.promo_ends_on, self.min_payment)
+
+    def clean(self) -> None:
+        super().clean()
+        errors: dict[str, str] = {}
+        if self.promo_apr is not None and self.promo_ends_on is None:
+            errors["promo_ends_on"] = "Say when the promo rate ends."
+        if self.promo_ends_on is not None and self.promo_apr is None:
+            errors["promo_apr"] = "Give the promo rate that ends on that date."
+        if self.account_id is None:
+            if errors:
+                raise ValidationError(errors)
+            return  # the field's own required check reports it
+        account = self.account
+        if account.type not in (Account.Type.CARD, Account.Type.LOAN):
+            errors["account"] = "Debt terms only apply to card and loan accounts."
+        if self.currency and self.currency != account.currency:
+            errors["currency"] = f"The account is in {account.currency}, so the terms must be."
+        if errors:
+            raise ValidationError(errors)

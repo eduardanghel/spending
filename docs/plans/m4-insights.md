@@ -607,11 +607,11 @@ the Apple sign-in settings, then clear the first inbox.
   `monthly_rate(month_end_balances: Sequence[int]) -> int | None`, `promo_warning(terms, today) -> bool` (≤ 60 days, ≥ 0).
   `MAX_MONTHS = 600`.
 
-- [ ] **Step 1: Write failing tests**: `test_zero_rate_is_balance_over_payment` (1,000.00 at 100.00 takes 10 months), `test_promo_then_apr` (hand-computed 3-month example in the test's docstring), `test_payment_not_above_interest_never`, `test_cap_600_months`, `test_interest_rounded_half_even_each_month`, `test_promo_warning_60_yes_61_no`, `test_rate_none_when_balance_not_falling`, `test_min_payment_used_without_history`.
-- [ ] **Step 2: Run** `uv run pytest tests/insights/domain/test_debt.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Interest is `(Decimal(balance) * apr / Decimal(1200)).quantize(Decimal(1), ROUND_HALF_EVEN)`, and months advance by calendar month from `today`.
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Project debt payoff through a promo rate change".
+- [x] **Step 1: Write failing tests**: `test_zero_rate_is_balance_over_payment` (1,000.00 at 100.00 takes 10 months), `test_promo_then_apr` (hand-computed 3-month example in the test's docstring), `test_payment_not_above_interest_never`, `test_cap_600_months`, `test_interest_rounded_half_even_each_month`, `test_promo_warning_60_yes_61_no`, `test_rate_none_when_balance_not_falling`, `test_min_payment_used_without_history`.
+- [x] **Step 2: Run** `uv run pytest tests/insights/domain/test_debt.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Interest is `(Decimal(balance) * apr / Decimal(1200)).quantize(Decimal(1), ROUND_HALF_EVEN)`, and months advance by calendar month from `today`.
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Project debt payoff through a promo rate change".
 
 ### Task 9.2: Debts selector, terms validation and promo warnings
 
@@ -623,14 +623,14 @@ the Apple sign-in settings, then clear the first inbox.
 - Produces: `DebtLine(account_id, name, currency, owed: int, terms: Terms | None, monthly_payment: int | None, projection: Projection | None, promo_warning: bool)`.
   The monthly rate comes from the month-end balances of the last 3 complete months, taken from `net_worth`'s carry-forward points for that account.
 
-- [ ] **Step 1: Write failing tests**: `test_debt_line_for_card_with_terms`, `test_terms_currency_must_match`, `test_promo_warning_queued_once`. Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Commit** "List debts with payoff dates and warn before a promo ends".
+- [x] **Step 1: Write failing tests**: `test_debt_line_for_card_with_terms`, `test_terms_currency_must_match`, `test_promo_warning_queued_once`. Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Commit** "List debts with payoff dates and warn before a promo ends".
 
 ### Task 9.3: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_insights_debts.py::test_debt_view_on_staging`. Use a synthetic card with month-end snapshots of −3,000.00, −2,700.00, −2,400.00 and −2,100.00 over the last 3 complete months plus today, and `DebtTerms(apr=24.900, promo_apr=0, promo_ends_on=today+30d)`. Assert `monthly_payment == 30000`, `payoff_on` is not None, `promo_warning`, and exactly one `promo:<id>:<date>` notification after running `PromoWarningsTask` twice.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check the debt view on staging".
+- [x] **Step 1: Write** `tests/acceptance/test_insights_debts.py::test_debt_view_on_staging`. Use a synthetic card with month-end snapshots of −3,000.00, −2,700.00, −2,400.00 and −2,100.00 over the last 3 complete months plus today, and `DebtTerms(apr=24.900, promo_apr=0, promo_ends_on=today+30d)`. Assert `monthly_payment == 30000`, `payoff_on` is not None, `promo_warning`, and exactly one `promo:<id>:<date>` notification after running `PromoWarningsTask` twice.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check the debt view on staging".
 
 ## Chunk 10: Identity and API auth
 
