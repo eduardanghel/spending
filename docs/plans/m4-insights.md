@@ -462,11 +462,11 @@ the Apple sign-in settings, then clear the first inbox.
   `trip_name(country: str, start: date) -> str` (`"Japan, Sep 2026"`, via `pycountry.countries.get(alpha_2=...)`, and
   `common_name` when present, else `name`); `country_counts(rows) -> tuple[str, ...]` (by count desc, then code).
 
-- [ ] **Step 1: Write failing tests**: `test_two_foreign_days_open_trip`, `test_one_foreign_day_not_a_trip`, `test_two_home_days_close`, `test_silent_days_neither_break_nor_close`, `test_mixed_day_is_foreign`, `test_open_trip_has_no_end`, `test_move_changes_home_from_since` (home GB until 2026-06-01, then FR: FR days after that are home), `test_name_most_frequent_country_and_start_month`, `test_no_home_means_no_trips`.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/domain/test_trips.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Walk the days in order, as S§4.7 says. The month abbreviation comes from a 12-tuple constant (`"Jan"`..`"Dec"`).
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Find trips from foreign spend against a dated home country".
+- [x] **Step 1: Write failing tests**: `test_two_foreign_days_open_trip`, `test_one_foreign_day_not_a_trip`, `test_two_home_days_close`, `test_silent_days_neither_break_nor_close`, `test_mixed_day_is_foreign`, `test_open_trip_has_no_end`, `test_move_changes_home_from_since` (home GB until 2026-06-01, then FR: FR days after that are home), `test_name_most_frequent_country_and_start_month`, `test_no_home_means_no_trips`.
+- [x] **Step 2: Run** `uv run pytest tests/ledger/domain/test_trips.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Walk the days in order, as S§4.7 says. The month abbreviation comes from a 12-tuple constant (`"Jan"`..`"Dec"`).
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Find trips from foreign spend against a dated home country".
 
 ### Task 6.2: Residence, trip columns and the trips stage
 
