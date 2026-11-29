@@ -736,9 +736,9 @@ the Apple sign-in settings, then clear the first inbox.
 
 ### Task 11.4: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_api_reads.py`. A fixture `api_token` mints tokens for a throwaway user (task 10.4's pattern). `test_summary_matches_selector_on_staging` GETs `/api/v1/summary` and compares it with `month_summary` computed in the test (staging data, whatever it holds). `test_transactions_page_on_staging` creates 3 synthetic rows, GETs with `account=<id>&limit=2` and follows the cursor: 3 rows in total, newest first. `test_unauthenticated_401_on_staging` checks `/api/v1/summary` without a token.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check the first API reads on staging".
+- [x] **Step 1: Write** `tests/acceptance/test_api_reads.py`. A fixture `api_token` mints tokens for a throwaway user (task 10.4's pattern). `test_summary_matches_selector_on_staging` GETs `/api/v1/summary` and compares it with `month_summary` computed in the test (staging data, whatever it holds). `test_transactions_page_on_staging` creates 3 synthetic rows, GETs with `account=<id>&limit=2` and follows the cursor: 3 rows in total, newest first. `test_unauthenticated_401_on_staging` checks `/api/v1/summary` without a token.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check the first API reads on staging".
 
 ## Chunk 12: API reads for the inbox and insights
 
