@@ -4,6 +4,7 @@ from datetime import date
 from pathlib import Path
 from types import ModuleType
 
+import pdfplumber
 import pytest
 from fpdf import FPDF
 
@@ -253,3 +254,42 @@ def test_a_row_with_both_debit_and_credit_is_rejected(
     chf = ALPIAN_PDF_IMPORTER.parse(generated(tmp_path, monkeypatch, overview, rows)).accounts[0]
     assert [r.amount for r in chf.rows] == [-3000]
     assert [(r.index, r.reason) for r in chf.rejected] == [(0, "ambiguous_direction")]
+
+
+def test_a_page_footer_inside_a_table_leaves_the_last_row_alone() -> None:
+    # The footer sits in the Type and Narrative columns with nothing else on its lines,
+    # just like a wrapped cell, but far below the last row.
+    chf = ALPIAN_PDF_IMPORTER.parse(fixture("footer.pdf")).accounts[0]
+    assert chf.rows == ALPIAN_PDF_IMPORTER.parse(fixture()).accounts[0].rows
+    last = chf.rows[-1]
+    assert last.merchant_raw == "B. Example"
+    assert last.description == "Outgoing Local Payment: B. Example"
+
+
+def test_a_table_resumes_after_a_footer_on_the_next_page(tmp_path: Path) -> None:
+    # The footer ends the table for its page only: the next page's header starts it again.
+    module = _generator()
+    path = tmp_path / "s.pdf"
+    module._build(path, footer=module.FOOTER, rows_per_page=1)
+    with pdfplumber.open(path) as pdf:
+        assert len(pdf.pages) == 3
+    chf = ALPIAN_PDF_IMPORTER.parse(path.read_bytes()).accounts[0]
+    assert chf.rows == ALPIAN_PDF_IMPORTER.parse(fixture()).accounts[0].rows
+
+
+def test_a_footer_just_under_a_full_page_leaves_the_last_row_alone(tmp_path: Path) -> None:
+    # The table runs down to the footer band, so the footer is barely below the wrap.
+    module = _generator()
+    path = tmp_path / "s.pdf"
+    module._build(path, footer=module.FOOTER, first_row=268)
+    chf = ALPIAN_PDF_IMPORTER.parse(path.read_bytes()).accounts[0]
+    assert chf.rows == ALPIAN_PDF_IMPORTER.parse(fixture()).accounts[0].rows
+
+
+def test_a_wrapped_cell_further_down_still_joins_its_row(tmp_path: Path) -> None:
+    # Twice the fixture's spacing: only the footer band, not distance, marks a footer.
+    module = _generator()
+    path = tmp_path / "s.pdf"
+    module._build(path, footer=module.FOOTER, wrap_gap=8)
+    second = ALPIAN_PDF_IMPORTER.parse(path.read_bytes()).accounts[0].rows[1]
+    assert second.description == "Outgoing Local Payment: B. Example"

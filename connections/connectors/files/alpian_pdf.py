@@ -50,6 +50,10 @@ _SECTION = re.compile(r"Account Transactions - ([A-Z]{3})", re.ASCII)
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 _LINE_TOLERANCE = 20  # tenths of a point: words on one printed line differ in `top` by less
 _COLUMN_TOLERANCE = 10  # tenths of a point: a value may start this far left of its header
+# Tenths of a point (18 mm): an undated line whose top is this close to the bottom of the
+# page is its footer. A wrapped cell can sit any distance below its row, even on the next
+# page, so distance alone can't tell the two apart.
+_FOOTER_BAND = 510
 
 
 class _Bad(Exception):
@@ -209,12 +213,13 @@ def _overview(first: list[Line]) -> dict[str, _Totals]:
     return totals
 
 
-def _tables(pages: list[list[Line]]) -> dict[str, _Table]:
+def _tables(pages: list[list[Line]], footers: list[int]) -> dict[str, _Table]:
     """Each currency's transaction lines, split into columns. A table may run over several
-    pages, each repeating the column header. Lines outside a table are ignored."""
+    pages, each repeating the column header. Lines outside a table are ignored, and so are
+    undated lines at or below each page's `footers` mark."""
     tables: dict[str, _Table] = {}
     table: _Table | None = None
-    for lines in pages:
+    for lines, footer in zip(pages, footers, strict=True):
         starts: list[int] | None = None  # each page repeats the header
         expect_header = False
         for line in lines:
@@ -231,6 +236,8 @@ def _tables(pages: list[list[Line]]) -> dict[str, _Table]:
                     raise _Bad
                 starts, expect_header = columns, False
                 continue
+            if line[0].top >= footer and not _DATE.fullmatch(line[0].text):
+                continue  # the page footer, which would read as a wrapped cell
             if table is not None and starts is not None:
                 table.lines.append(_cells(line, starts))
         if expect_header:
@@ -291,12 +298,13 @@ def _rows(table: _Table, currency: str, totals: _Totals) -> _Account:
 
 def _read(pdf: Any) -> Statement:
     pages = [_lines(page) for page in pdf.pages]
+    footers = [_tenths(page.height) - _FOOTER_BAND for page in pdf.pages]
     first = pages[0]
     if not _is_statement(first):
         raise _Bad
     iban, since, until = _header(first)
     overview = _overview(first)
-    tables = _tables(pages)
+    tables = _tables(pages, footers)
     if not set(tables) <= set(overview):
         raise _Bad  # a currency with rows but no Overview line
     accounts: list[StatementAccount] = []
