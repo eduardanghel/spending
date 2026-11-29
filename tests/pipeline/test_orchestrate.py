@@ -1247,6 +1247,52 @@ def test_merge_needs_only_the_plain_budget_floor(tmp_path: Path) -> None:
     assert _merged(result) == ["40"]
 
 
+def _bug(n: int, step: str, *labels: str) -> dict[str, Any]:
+    """An open pipeline bug for a step, with an earlier marker from its logs to ignore."""
+    bug = _issue(n, "pipeline", "bug", *labels)
+    bug["body"] = (
+        "Evidence:\n<!-- pipeline-failure: other-step:old -->\n\n"
+        f"<!-- pipeline-failure: {step}:{step}: it failed -->"
+    )
+    return bug
+
+
+COLLECT = "python3 collect-followups.py"
+
+
+def test_merging_a_steps_own_fix_runs_that_step(tmp_path: Path) -> None:
+    # #7 is collect-followups' own bug. If its fix's merge skipped the step, the fix would
+    # never be tested by its own merge, and that PR's follow-ups would be lost for good.
+    state = _approved((41, 7), issues=[_bug(7, "collect-followups", "ready")])
+    result, _ = _run(tmp_path, state, FAKE_OPEN_STEPS="collect-followups\n")
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["41"]
+    acts = _acts(result)
+    verifying = "gh issue edit 7 -R o/r --add-label verifying --remove-label ready"
+    assert f"{COLLECT} 41" in acts, result.stdout
+    # Labelled first, so a failure now reopens the bug instead of being filed as a repeat.
+    assert acts.index(verifying) < acts.index(f"{COLLECT} 41")
+    assert "not collecting follow-ups" not in result.stdout
+
+
+def test_other_merges_skip_a_step_with_an_open_bug(tmp_path: Path) -> None:
+    # #8 is another step's bug, and #3 is ordinary work. Neither merge tests the fix.
+    for pr, issue in ((41, 8), (42, 3)):
+        issues = [_bug(7, "collect-followups", "ready"), _bug(8, "release-email", "ready")]
+        state = _approved((pr, issue), issues=[*issues, _issue(3, "kind:chunk")])
+        result, _ = _run(tmp_path / str(pr), state, FAKE_OPEN_STEPS="collect-followups\n")
+        assert result.returncode == 0, result.stderr
+        assert _merged(result) == [str(pr)]
+        assert f"{COLLECT} {pr}" not in _acts(result)
+        assert f"not collecting follow-ups from #{pr}" in result.stdout
+
+
+def test_merge_collects_follow_ups_when_no_bug_is_open(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _approved((42, 3), issues=[_issue(3, "kind:chunk")]))
+    assert result.returncode == 0, result.stderr
+    assert f"{COLLECT} 42" in _acts(result)
+
+
 def test_merge_oldest_ready_only(tmp_path: Path) -> None:
     state = _approved((21, 2), (22, 3))
     state["prs"].insert(0, _pr(20, 1, "agent-pr", "held"))  # older, but held
