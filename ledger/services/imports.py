@@ -79,7 +79,7 @@ def import_statement(
         format = importer.format
         return _import(importer.parse(data), filename, data, connection_id, new_institution, now)
     except StatementError as exc:
-        logger.info("statement import refused: %s format %s size %s", exc.code, format, len(data))
+        logger.info("statement import refused: %s format %s size %s", exc, format, len(data))
         raise
 
 
@@ -99,20 +99,19 @@ def _import(
             counts[f"rejected_{rejected.reason}"] += 1
     keys = statement_keys(statement, now, counts)
 
+    digest = hashlib.sha256(data).hexdigest()
     with transaction.atomic():
-        connection = _resolve(statement, connection_id, new_institution)
-        digest = hashlib.sha256(data).hexdigest()
-        earlier = (
-            RawRecord.objects.filter(
-                connection=connection, kind=RawRecord.Kind.FILE, content_hash=digest
-            )
-            .order_by("id")
-            .values_list("id", flat=True)
-            .first()
-        )
+        # A file seen before is reported as such wherever it was sent, before the checks
+        # on where it can go: refusing it would hide that it's already in.
+        earlier = _earlier_upload(digest)
+        if earlier is None:
+            connection = _resolve(statement, connection_id, new_institution)
+            # Again under the connection's lock: the same file may be uploading in
+            # parallel, and the check above can't see a row that isn't committed yet.
+            earlier = _earlier_upload(digest, connection)
         if earlier is not None:
             result = ImportResult(
-                statement.format, connection.id, earlier, True, False, dict(counts)
+                statement.format, earlier.connection_id, earlier.id, True, False, dict(counts)
             )
             _log(result, len(data))
             return result
@@ -165,30 +164,38 @@ def _existing(accounts: Mapping[str, Account], keys: Mapping[str, list[str]]) ->
     )
 
 
+def _earlier_upload(digest: str, connection: Connection | None = None) -> RawRecord | None:
+    """The first stored upload of a file with this SHA-256, on `connection` if given."""
+    records = RawRecord.objects.filter(kind=RawRecord.Kind.FILE, content_hash=digest)
+    if connection is not None:
+        records = records.filter(connection=connection)
+    return records.order_by("id").only("id", "connection_id").first()
+
+
 def _resolve(statement: Statement, connection_id: int | None, new_institution: str) -> Connection:
     """The file-import connection the statement's accounts belong to, created if asked.
 
     The connection row is locked, so two uploads to it run one after the other.
     """
     if connection_id is not None and new_institution:
-        raise StatementError("account_conflict")
+        raise StatementError("account_conflict", "two_homes")
     external_ids = [account.external_id for account in statement.accounts]
     homes = set(
         Account.objects.filter(external_id__in=external_ids).values_list("connection_id", flat=True)
     )
     if len(homes) > 1:
-        raise StatementError("account_conflict")
+        raise StatementError("account_conflict", "other_connection")
     if homes:
         (home,) = homes
         if new_institution or connection_id not in (None, home):
-            raise StatementError("account_conflict")
+            raise StatementError("account_conflict", "other_connection")
         return _file_connection(home)
     if connection_id is not None:
         return _file_connection(connection_id)
     if not new_institution:
         raise StatementError("unknown_account")
     if len(new_institution) > Institution._meta.get_field("name").max_length:  # type: ignore[operator]
-        raise StatementError("account_conflict")
+        raise StatementError("account_conflict", "name_too_long")
     try:
         # A savepoint, so a taken name (names are unique) refuses instead of breaking the
         # outer transaction. Eddie picks that institution's connection instead.
@@ -197,7 +204,7 @@ def _resolve(statement: Statement, connection_id: int | None, new_institution: s
                 name=new_institution, connector_type=ConnectorType.FILE
             )
     except IntegrityError:
-        raise StatementError("account_conflict") from None
+        raise StatementError("account_conflict", "name_taken") from None
     return Connection.objects.create(institution=institution, status=Connection.Status.ACTIVE)
 
 
@@ -208,12 +215,12 @@ def _file_connection(connection_id: int) -> Connection:
         .filter(id=connection_id)
         .first()
     )
-    if (
-        connection is None
-        or connection.institution.connector_type != ConnectorType.FILE
-        or connection.status == Connection.Status.REVOKED
-    ):
-        raise StatementError("account_conflict")
+    if connection is None:
+        raise StatementError("account_conflict", "no_connection")
+    if connection.institution.connector_type != ConnectorType.FILE:
+        raise StatementError("account_conflict", "not_file")
+    if connection.status == Connection.Status.REVOKED:
+        raise StatementError("account_conflict", "revoked")
     return connection
 
 

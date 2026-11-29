@@ -119,7 +119,46 @@ def test_busy_sync_message(staff: Client, monkeypatch: pytest.MonkeyPatch) -> No
     result = ImportResult("mt940", 1, 1, False, False, {"rows": 3, "new": 0})
     monkeypatch.setattr("ledger.forms.import_statement", lambda **kw: result)
     body = staff.post(URL, {"file": _upload("statement.mt940"), "new_institution": "A"})
-    assert "A sync is running" in body.content.decode()
+    text = body.content.decode()
+    assert "A sync is running, so this file waits for a sync to apply it" in text
+    assert "will apply this file" not in text
+
+
+def test_page_says_excel_resaves_are_refused(staff: Client) -> None:
+    text = staff.get(URL).content.decode()
+    assert "Upload CSV files as the bank exported them" in text
+
+
+@pytest.mark.parametrize(
+    ("reason", "sentence"),
+    [
+        ("other_connection", "already belongs to another connection"),
+        ("two_homes", "Choose an existing connection or a new name, not both."),
+        ("no_connection", "The chosen connection doesn&#x27;t exist."),
+        ("not_file", "isn&#x27;t a file import"),
+        ("revoked", "is revoked"),
+        ("name_taken", "already exists"),
+        ("name_too_long", "is too long"),
+        ("", "This file can&#x27;t go into that connection."),
+    ],
+)
+def test_each_conflict_reason_has_its_own_sentence(
+    staff: Client, monkeypatch: pytest.MonkeyPatch, reason: str, sentence: str
+) -> None:
+    def refuse(**kw: object) -> ImportResult:
+        raise StatementError("account_conflict", reason)
+
+    monkeypatch.setattr("ledger.forms.import_statement", refuse)
+    body = staff.post(URL, {"file": _upload("statement.mt940"), "new_institution": "A"})
+    assert sentence in body.content.decode()
+
+
+def test_revoked_connection_upload_names_the_status(staff: Client) -> None:
+    connection = _connection("Statement Bank")
+    Connection.objects.filter(pk=connection.pk).update(status="revoked")
+    response = staff.post(URL, {"file": _upload("statement.mt940"), "connection": connection.pk})
+    assert "This connection is revoked" in response.content.decode()
+    assert RawRecord.objects.count() == 0
 
 
 def test_rejected_and_other_counts_are_listed(

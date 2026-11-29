@@ -52,6 +52,12 @@ def _code(exc: pytest.ExceptionInfo[StatementError]) -> str:
     return exc.value.code
 
 
+def _conflict(exc: pytest.ExceptionInfo[StatementError]) -> str:
+    """The reason of an `account_conflict` refusal."""
+    assert exc.value.code == "account_conflict", exc.value
+    return exc.value.reason
+
+
 def test_first_import_needs_a_home() -> None:
     with pytest.raises(StatementError) as exc:
         import_statement(filename="october.sta", data=STATEMENT, now=NOW)
@@ -140,6 +146,45 @@ def test_same_bytes_renamed_already_imported() -> None:
     assert Transaction.objects.count() == 5
 
 
+def test_same_bytes_under_a_new_institution_already_imported() -> None:
+    first = _first_import("Home A")
+    before = _stored()
+
+    again = import_statement(
+        filename="october.sta", data=STATEMENT, new_institution="Home B", now=NOW
+    )
+
+    assert (again.already_imported, again.record_id, again.connection_id) == (
+        True,
+        first.record_id,
+        first.connection_id,
+    )
+    assert _stored() == before
+    assert not Institution.objects.filter(name="Home B").exists()
+
+
+def test_same_bytes_to_another_connection_already_imported() -> None:
+    first = _first_import("Home A")
+    other = import_statement(
+        filename="b.sta",
+        data=STATEMENT.replace(b"CH9300762011623852957", b"CH5604835012345678009"),
+        new_institution="Home B",
+        now=NOW,
+    )
+    before = _stored()
+
+    again = import_statement(
+        filename="october.sta", data=STATEMENT, connection_id=other.connection_id, now=NOW
+    )
+
+    assert (again.already_imported, again.record_id, again.connection_id) == (
+        True,
+        first.record_id,
+        first.connection_id,
+    )
+    assert _stored() == before
+
+
 def test_wrong_connection_refused() -> None:
     _first_import("Home A")
     other = import_statement(
@@ -155,7 +200,7 @@ def test_wrong_connection_refused() -> None:
             filename="november.sta", data=OVERLAP, connection_id=other.connection_id, now=NOW
         )
 
-    assert _code(exc) == "account_conflict"
+    assert _conflict(exc) == "other_connection"
     assert _stored() == before
 
 
@@ -170,7 +215,7 @@ def test_connection_and_institution_together_refused() -> None:
             new_institution="Another",
             now=NOW,
         )
-    assert _code(exc) == "account_conflict"
+    assert _conflict(exc) == "two_homes"
     assert _stored() == before
 
 
@@ -179,7 +224,7 @@ def test_existing_institution_name_refused() -> None:
     before = _stored()
     with pytest.raises(StatementError) as exc:
         import_statement(filename="a.sta", data=STATEMENT, new_institution="Taken", now=NOW)
-    assert _code(exc) == "account_conflict"
+    assert _conflict(exc) == "name_taken"
     assert _stored() == before
 
 
@@ -191,14 +236,14 @@ def test_non_file_connection_refused() -> None:
     with pytest.raises(StatementError) as exc:
         import_statement(filename="october.sta", data=STATEMENT, connection_id=banksync.id, now=NOW)
 
-    assert _code(exc) == "account_conflict"
+    assert _conflict(exc) == "not_file"
     assert _stored() == before
 
 
 def test_unknown_connection_id_refused() -> None:
     with pytest.raises(StatementError) as exc:
         import_statement(filename="october.sta", data=STATEMENT, connection_id=999_999, now=NOW)
-    assert _code(exc) == "account_conflict"
+    assert _conflict(exc) == "no_connection"
     assert _stored() == (0, 0, 0, 0)
 
 
@@ -293,7 +338,7 @@ def test_revoked_connection_refused() -> None:
     with pytest.raises(StatementError) as exc:
         import_statement(filename="november.sta", data=OVERLAP, now=NOW)
 
-    assert _code(exc) == "account_conflict"
+    assert _conflict(exc) == "revoked"
     assert _stored() == before
     assert Transaction.objects.count() == 5
 
@@ -387,6 +432,16 @@ def test_command_exits_1_on_refusal(tmp_path: Path) -> None:
     assert "unknown_account" in str(exc.value)
 
 
+def test_command_names_the_conflict_reason(tmp_path: Path) -> None:
+    first = _first_import()
+    Connection.objects.filter(id=first.connection_id).update(status="revoked")
+    path = tmp_path / "november.sta"
+    path.write_bytes(OVERLAP)
+    with pytest.raises(CommandError) as exc:
+        call_command("import_statement", str(path))
+    assert str(exc.value) == "refused: account_conflict (revoked)"
+
+
 def test_command_refuses_connection_and_institution_together(tmp_path: Path) -> None:
     path = tmp_path / "october.sta"
     path.write_bytes(STATEMENT)
@@ -418,7 +473,7 @@ def test_accounts_known_on_two_connections_refused() -> None:
     with pytest.raises(StatementError) as exc:
         import_statement(filename="both.sta", data=TWO_ACCOUNTS, now=NOW)
 
-    assert _code(exc) == "account_conflict"
+    assert _conflict(exc) == "other_connection"
     assert _stored() == before
 
 
@@ -473,6 +528,20 @@ def test_refusal_logged_with_code_format_and_size(caplog: pytest.LogCaptureFixtu
     assert all(r.levelno == logging.INFO for r in caplog.records)
 
 
+def test_conflict_refusal_logs_its_reason(caplog: pytest.LogCaptureFixture) -> None:
+    Institution.objects.create(name="Taken", connector_type="file")
+    with (
+        caplog.at_level(logging.INFO, logger="ledger.services.imports"),
+        pytest.raises(StatementError),
+    ):
+        import_statement(filename="a.sta", data=STATEMENT, new_institution="Taken", now=NOW)
+    lines = [r.getMessage() for r in caplog.records if r.name == "ledger.services.imports"]
+    assert lines == [
+        f"statement import refused: account_conflict (name_taken) format mt940 size "
+        f"{len(STATEMENT)}"
+    ]
+
+
 def test_normalise_bug_leaves_record_for_the_sync(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -499,7 +568,7 @@ def test_institution_name_longer_than_the_field_is_refused() -> None:
     before = _stored()
     with pytest.raises(StatementError) as exc:
         import_statement(filename="october.sta", data=STATEMENT, new_institution=too_long, now=NOW)
-    assert _code(exc) == "account_conflict"
+    assert _conflict(exc) == "name_too_long"
     assert _stored() == before
 
 

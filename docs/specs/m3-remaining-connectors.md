@@ -134,17 +134,22 @@ detect(filename, head) ─► one importer, or refuse: unknown_format / ambiguou
   ▼
 importer.parse(bytes) ─► Statement (pure dataclasses), or refuse: bad_file, balance_mismatch, no_accounts
   ▼
+same sha256 already stored on any connection: already_imported with that record, nothing stored
+  ▼
 resolve the connection: each account's key ─► Account on a file-import connection
   │  none known: use the chosen connection or create Institution(connector_type=file) + Connection
-  │  known on two connections, or file names another: refuse account_conflict
+  │  else refuse account_conflict, with a reason: other_connection (known on two
+  │  connections, or the upload names another), two_homes, no_connection, not_file,
+  │  revoked, name_taken, name_too_long
   ▼
 store RawRecord(kind=file): the file, base64, with format, name, sha256, size, from, to
-  │  same sha256 already stored on this connection: already_imported, nothing stored
+  │  (the sha256 is checked again under the connection's lock, for parallel uploads)
   ▼
 upsert accounts (name, currency, type from the importer)
   ▼
 if the sync lock is free: normalise this record now ─► ImportResult
-else: leave it for the running sync (normalised_at stays NULL)
+else: leave it for a sync (normalised_at stays NULL): the running one if it hasn't
+      reached normalise yet, otherwise the next, up to 6 hours away
   ▼
 next scheduled sync: fx ─► transfers ─► flow_kind, as for every row
 ```
@@ -204,7 +209,9 @@ at the next sync. A refusal shows its reason. The same service backs
 
 **Lock.** `job_lock` moves from `ops/locks.py` to `spending/locks.py` (ops keeps a
 re-export), so the ledger import service can try the `sync` lock without importing `ops`.
-It never waits: a busy lock means the running sync will normalise the record.
+It never waits: a busy lock means a sync will normalise the record, either the running one
+(if it hasn't passed its normalise stage) or the next scheduled one, up to 6 hours later.
+The page says that, and doesn't promise the running sync applies it.
 
 **Connection status.** A successful import calls `record_connection_ok` on the file
 connection, so `last_synced_at` is the last import. Rejected rows mark it as normalise
@@ -315,6 +322,8 @@ class Statement:
 class StatementError(SafeError):  # code only: unknown_format, ambiguous_format,
     code: str  # too_large, bad_file, balance_mismatch,
     # no_accounts, unknown_account, account_conflict
+    reason: str  # account_conflict only: other_connection, two_homes, no_connection,
+    # not_file, revoked, name_taken, name_too_long
 
 
 def statement_account_id(family: str, identifier: str) -> str: ...
@@ -372,7 +381,7 @@ def queue_valuation_reminders(*, today: date) -> int: ...
 
 | Case | Behaviour |
 | --- | --- |
-| Same file uploaded twice | `already_imported`, nothing stored, result shows the earlier record |
+| Same file uploaded twice | `already_imported`, nothing stored, result shows the earlier record. Checked before the connection is resolved, so a second upload under a new institution name or another connection is still `already_imported` |
 | Overlapping exports (last 3 months, every month) | same keys; only new rows are added |
 | Two identical coffees on one day | occurrences 0 and 1: two rows, both kept on re-import |
 | An export with one of those coffees missing on a later download | the remaining one keeps occurrence 0; no change. Recorded as a risk (R2) |
@@ -383,10 +392,11 @@ def queue_valuation_reminders(*, today: date) -> int: ...
 | Alpian sub-account with no activity and zero balance | not created |
 | Alpian sub-account with a balance but no rows | created, with its snapshot |
 | Robinhood statement with activity rows | rows ignored, counted `activity_ignored`; deposits are seen from the bank side |
-| File whose account is on a different connection than the one chosen | refused `account_conflict` |
+| File whose account is on a different connection than the one chosen | refused `account_conflict` (`other_connection`) |
 | First upload with neither connection nor institution name | refused `unknown_account`, asking for one |
-| A sync running during an upload | stored; the running or next sync normalises it; the page says so |
-| A file connection revoked in the admin | its accounts still resolve; the import is refused `account_conflict` with the status, so nothing writes into a revoked connection |
+| A sync running during an upload | stored; the running sync normalises it if it hasn't passed normalise yet, else the next one; the page says it waits for a sync |
+| A file connection revoked in the admin | its accounts still resolve; the import is refused `account_conflict` (`revoked`), and the page says the connection is revoked, so nothing writes into a revoked connection |
+| A CSV re-saved by Excel in a Swiss locale (`;` separators) | refused `unknown_format`; the import page says to upload CSVs as exported |
 | A manual account given a provider connection | `clean()` refuses the valuation |
 | Valuation deleted | its snapshot goes with it at once and on the next `valuations` run |
 | Card row with original currency = account currency | original columns left empty |

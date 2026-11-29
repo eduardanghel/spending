@@ -46,7 +46,7 @@ class Command(BaseCommand):
                 now=now,
             )
         except StatementError as exc:
-            raise CommandError(f"refused: {exc.code}", returncode=1) from None
+            raise CommandError(f"refused: {exc}", returncode=1) from None
         lines = [
             f"format={result.format}",
             f"connection={result.connection_id}",

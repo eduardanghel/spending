@@ -74,6 +74,25 @@ def test_mt940_import_on_staging(db_connection: BaseDatabaseWrapper) -> None:
         assert again.already_imported, again
         assert again.record_id == first.record_id, (again, first)
 
+        # Under a new institution name it's still the same file, not a conflict.
+        renamed = Throwaway(f"{throwaway.institution}-renamed")
+        try:
+            moved = import_statement(
+                filename="statement.mt940",
+                data=statement,
+                new_institution=renamed.institution,
+                now=NOW,
+            )
+            assert (moved.already_imported, moved.record_id, moved.connection_id) == (
+                True,
+                first.record_id,
+                first.connection_id,
+            ), (moved, first)
+            assert renamed.leftovers() == {}
+        finally:
+            for leftover in renamed.rows().values():
+                leftover.delete()
+
         # No connection named: the file's account is already known, so it finds its home.
         more = import_statement(filename="overlap.mt940", data=overlap, now=NOW)
         assert (more.already_imported, more.connection_id) == (False, first.connection_id)
@@ -109,6 +128,38 @@ def test_mt940_import_on_staging(db_connection: BaseDatabaseWrapper) -> None:
         assert list(quiet_snapshots.values_list("as_of", "amount", "currency")) == [
             (date(2026, 11, 10), 25000, "CHF")
         ]
+
+    assert throwaway.leftovers() == {}
+
+
+def test_revoked_file_connection_refused_on_staging(db_connection: BaseDatabaseWrapper) -> None:
+    from connections.domain.statements import StatementError
+    from connections.models import Connection, ConnectorType, Institution
+    from ledger.forms import import_error_message
+    from ledger.services.imports import import_statement
+
+    if os.environ.get("ENVIRONMENT") == "prod":
+        pytest.skip("the import check writes rows, so it never runs on prod")
+    statement = (STATEMENTS_DIR / "statement.mt940").read_bytes()
+
+    with throwaway_import(statement_account_ids("statement.mt940", statement)) as throwaway:
+        institution = Institution.objects.create(
+            name=throwaway.institution, connector_type=ConnectorType.FILE
+        )
+        connection = Connection.objects.create(
+            institution=institution, status=Connection.Status.ACTIVE
+        )
+        Connection.objects.filter(pk=connection.pk).update(status=Connection.Status.REVOKED)
+
+        with pytest.raises(StatementError) as refused:
+            import_statement(
+                filename="statement.mt940", data=statement, connection_id=connection.pk, now=NOW
+            )
+
+        assert (refused.value.code, refused.value.reason) == ("account_conflict", "revoked")
+        assert "is revoked" in import_error_message(refused.value)
+        rows = throwaway.rows()
+        assert not rows["raw_records"].exists() and not rows["accounts"].exists()
 
     assert throwaway.leftovers() == {}
 
