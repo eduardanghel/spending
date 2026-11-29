@@ -1,0 +1,249 @@
+"""SWIFT MT940 bank statements, parsed with the `mt-940` package.
+
+The package only tokenises the file. Its own transaction list lets a `:61:` without a
+type code be overwritten by the next one, and its statement data keeps only the last
+statement's balances, so this module records every tag in file order through the
+package's processor hooks and builds the statements from that record itself.
+"""
+
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+from mt940.models import Balance, Transactions
+from mt940.options import Options
+
+from connections.domain.hints import FlowHint
+from connections.domain.statements import (
+    Statement,
+    StatementAccount,
+    StatementBalance,
+    StatementError,
+    StatementRow,
+    check_running_total,
+    statement_account_id,
+)
+from spending.money import currency_code, minor_units
+
+FORMAT = "mt940"
+
+_BOM = b"\xef\xbb\xbf"
+_CREDIT = ("C", "RD")  # a reversed debit puts money back
+_DEBIT = ("D", "RC")  # a reversed credit takes it out again
+_NO_REFERENCE = "nonref"  # the SWIFT placeholder for "the bank gave none"
+_HINTS = {"NTRF": FlowHint.TRANSFER, "NCHG": FlowHint.FEE, "NINT": FlowHint.INTEREST}
+
+
+class _Bad(Exception):
+    """Internal: the file is malformed. Becomes `StatementError("bad_file")`."""
+
+
+@dataclass(slots=True)
+class _Segment:
+    """One statement: an opening balance, its entries, and the closing balance."""
+
+    account: str
+    currency: str
+    opening: int
+    rows: list[StatementRow] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class _Account:
+    currency: str
+    rows: list[StatementRow] = field(default_factory=list)
+    closing: StatementBalance | None = None
+
+
+def _text(data: bytes) -> str:
+    return data.removeprefix(_BOM).decode("latin-1")
+
+
+def _plain(value: date) -> date:
+    return date(value.year, value.month, value.day)
+
+
+def _signed(magnitude: Decimal, status: object, currency: str) -> int:
+    amount = minor_units(abs(magnitude), currency)
+    if status in _CREDIT:
+        return amount
+    if status in _DEBIT:
+        return -amount
+    raise _Bad
+
+
+class _Builder:
+    """Turns the tags, in file order, into accounts. Every statement must balance."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, Any]] = []
+        self.accounts: dict[str, _Account] = {}
+
+    def hook(self, kind: str, key: str) -> Callable[..., dict[str, Any]]:
+        def record(
+            _transactions: Any, _tag: Any, _tag_dict: Any, result: dict[str, Any]
+        ) -> dict[str, Any]:
+            self.events.append((kind, result.get(key) if key else dict(result)))
+            return result
+
+        return record
+
+    def processors(self) -> dict[str, list[Callable[..., dict[str, Any]]]]:
+        defaults = Transactions.DEFAULT_PROCESSORS
+        return {
+            "post_account_identification": [self.hook("account", "account_identification")],
+            "post_final_opening_balance": [self.hook("opening", "final_opening_balance")],
+            "post_intermediate_opening_balance": [
+                self.hook("opening", "intermediate_opening_balance")
+            ],
+            "post_statement": [*defaults["post_statement"], self.hook("entry", "")],
+            # Replaces the default, which rewrites structured (German) :86: text.
+            "post_transaction_details": [self.hook("details", "transaction_details")],
+            "post_final_closing_balance": [self.hook("closing", "final_closing_balance")],
+            "post_intermediate_closing_balance": [
+                self.hook("closing", "intermediate_closing_balance")
+            ],
+        }
+
+    def build(self) -> list[StatementAccount]:
+        account = ""
+        segment: _Segment | None = None
+        entry: dict[str, Any] | None = None  # the :61: an immediately following :86: joins
+        for kind, value in self.events:
+            if kind == "details":
+                if entry is not None and segment is not None:
+                    segment.rows.append(self._row(entry, str(value or ""), segment.currency))
+                    entry = None
+                continue
+            if entry is not None:
+                assert segment is not None
+                segment.rows.append(self._row(entry, "", segment.currency))
+                entry = None
+            if kind == "account":
+                if segment is not None:
+                    raise _Bad
+                account = str(value or "").strip()
+            elif kind == "opening":
+                if segment is not None or not account:
+                    raise _Bad
+                currency, amount = self._balance(value)
+                segment = _Segment(account, currency, amount)
+            elif kind == "entry":
+                if segment is None:
+                    raise _Bad
+                entry = value
+            elif kind == "closing":
+                if segment is None:
+                    raise _Bad
+                self._close(segment, value)
+                segment = None
+        if segment is not None or entry is not None:
+            raise _Bad
+        return [self._account(key, acc) for key, acc in self.accounts.items() if acc.rows]
+
+    @staticmethod
+    def _balance(balance: object) -> tuple[str, int]:
+        if not isinstance(balance, Balance) or balance.amount is None:
+            raise _Bad
+        amount = balance.amount
+        if isinstance(amount, str):
+            raise _Bad
+        currency = currency_code(amount.currency)
+        return currency, _signed(amount.amount, balance.status, currency)
+
+    @staticmethod
+    def _row(entry: dict[str, Any], details: str, currency: str) -> StatementRow:
+        value_on = _plain(entry["date"])
+        entry_date = entry.get("entry_date")
+        description = " ".join(f"{entry.get('extra_details') or ''} {details}".split())
+        reference = str(entry.get("bank_reference") or "").strip()
+        hint = _HINTS.get(str(entry.get("id") or "").strip())
+        return StatementRow(
+            booked_on=_plain(entry_date) if isinstance(entry_date, date) else value_on,
+            value_on=value_on,
+            amount=_signed(entry["amount"].amount, entry.get("status"), currency),
+            currency=currency,
+            description=description,
+            merchant_raw=description,
+            external_id=reference or None,
+            flow_hint=hint.value if hint else "",
+        )
+
+    def _close(self, segment: _Segment, balance: object) -> None:
+        currency, closing = self._balance(balance)
+        if not isinstance(balance, Balance) or not isinstance(balance.date, date):
+            raise _Bad
+        if currency != segment.currency:
+            raise _Bad
+        if not check_running_total(segment.opening, [r.amount for r in segment.rows], closing):
+            raise StatementError("balance_mismatch")
+        account = self.accounts.setdefault(segment.account, _Account(currency))
+        if account.currency != currency:
+            raise _Bad
+        account.rows.extend(segment.rows)
+        as_of = _plain(balance.date)
+        if account.closing is None or as_of >= account.closing.as_of:
+            account.closing = StatementBalance(as_of, closing, currency)
+
+    @staticmethod
+    def _keyed(rows: list[StatementRow]) -> list[StatementRow]:
+        """Normalise dedupes an account's rows by `external_id`, so a reference keys a row
+        only when it is real and no other row of the account in this file shares it.
+        The rest fall back to the occurrence key."""
+        counts = Counter(row.external_id for row in rows)
+        return [
+            row
+            if row.external_id is not None
+            and row.external_id.casefold() != _NO_REFERENCE
+            and counts[row.external_id] == 1
+            else replace(row, external_id=None)
+            for row in rows
+        ]
+
+    @staticmethod
+    def _account(identifier: str, account: _Account) -> StatementAccount:
+        rows = _Builder._keyed(account.rows)
+        booked = [row.booked_on for row in rows]
+        return StatementAccount(
+            external_id=statement_account_id(FORMAT, identifier),
+            name="Account …" + "".join(identifier.split())[-4:],
+            currency=account.currency,
+            type="current",
+            since=min(booked),
+            until=max(booked),
+            rows=rows,
+            rejected=[],
+            closing=account.closing,
+            skipped={},
+        )
+
+
+class Mt940Importer:
+    format = FORMAT
+
+    def detect(self, filename: str, head: bytes) -> bool:
+        start = _text(head[:1024]).lstrip()
+        return start.startswith(("{1:", ":20:"))
+
+    def parse(self, data: bytes) -> Statement:
+        builder = _Builder()
+        try:
+            transactions = Transactions(
+                processors=builder.processors(), options=Options(unbounded_details=True)
+            )
+            transactions.parse(_text(data))
+            accounts = builder.build()
+        except StatementError:
+            raise
+        except Exception:
+            # Parser messages can quote the file, so only the code leaves this module.
+            raise StatementError("bad_file") from None
+        if not accounts:
+            raise StatementError("no_accounts")
+        return Statement(format=FORMAT, accounts=accounts)
+
+
+MT940_IMPORTER = Mt940Importer()

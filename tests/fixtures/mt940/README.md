@@ -1,0 +1,17 @@
+# MT940 fixtures
+
+Everything here is synthetic. The account is the ISO 13616 example IBAN
+`CH9300762011623852957` in CHF, and every description is invented. The bank references are
+`REF0001` onwards, and each `:61:` carries its type code (`NTRF`, `NMSC`, `NCHG`, `NINT`).
+
+| File | `:60F:` | Entries (value date, C/D, amount, type, ref) | `:62F:` |
+| --- | --- | --- | --- |
+| `statement.mt940` | C 2026-10-01 1000,00 | 10-02 C 2500,00 NTRF 0001, 10-05 D 45,50 NMSC 0002, 10-10 D 300,00 NTRF 0003, 10-15 D 5,00 NCHG 0004, 10-31 C 0,35 NINT 0005 | C 2026-10-31 3149,85 |
+| `overlap.mt940` | C 2026-10-09 3454,50 | 0003, 0004 and 0005 as above, then 11-03 D 12,00 NMSC 0006 | C 2026-11-03 3137,85 |
+| `bad_balance.mt940` | as `statement` | as `statement` | C 2026-10-31 3149,84 (one centime short) |
+| `empty.mt940` | C 2026-11-01 1000,00 | none | C 2026-11-30 1000,00 |
+| `new_year.mt940` | C 2026-12-30 0,00 | value 12-31, entry 0102 (booked 2027-01-02), C 10,00 NMSC 0007 | C 2027-01-02 10,00 |
+
+In `statement` and `overlap` the entry date equals the value date. `overlap` starts with
+the balance after entry 0002 (1000,00 + 2500,00 - 45,50), so it repeats three of
+`statement`'s entries, as an overlapping export would.

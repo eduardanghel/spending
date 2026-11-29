@@ -234,7 +234,7 @@ pension entry on prod; after chunks 2–5 reach prod).
 | `bad_balance.mt940` | as `statement` | as `statement` | 3149,84 |
 | `new_year.mt940` | C 2026-12-30 0,00 | 12-31 value, entry 0102 → booked 2027-01-02 · C 10,00 NMSC 0007 | C 2027-01-02 10,00 |
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_detects_mt940`: `importer_for("x.sta", statement)` is the MT940 importer;
     `importer_for("x.csv", b"a,b\n")` raises `unknown_format`.
   - `test_parses_statement`: one account, `type="current"`, currency CHF, five rows;
@@ -246,12 +246,12 @@ pension entry on prod; after chunks 2–5 reach prod).
   - `test_balance_mismatch_refused`: `bad_balance.mt940` raises `StatementError("balance_mismatch")`.
   - `test_no_entries_refused`: `empty.mt940` (header and balances only) raises `no_accounts`.
   - `test_reversal_signs`: an `RC` entry is negative, `RD` positive.
-- [ ] **Step 2:** `uv run pytest tests/connections/test_mt940_importer.py -v` — FAIL.
-- [ ] **Step 3: Implement** with `mt940.models.Transactions` on the decoded text
+- [x] **Step 2:** `uv run pytest tests/connections/test_mt940_importer.py -v` — FAIL.
+- [x] **Step 3: Implement** with `mt940.models.Transactions` on the decoded text
   (`latin-1`). Description = supplementary details and `:86:` text joined by a space,
   whitespace collapsed; merchant = description. Account name `"Account …" + last 4 of IBAN`.
-- [ ] **Step 4:** run again — PASS. Add a Ruling for `mt-940` to the PR summary.
-- [ ] **Step 5: Commit** `Parse MT940 statements and check their balances`.
+- [x] **Step 4:** run again — PASS. Add a Ruling for `mt-940` to the PR summary.
+- [x] **Step 5: Commit** `Parse MT940 statements and check their balances`.
 
 ### Task 2.3: Normalise reads stored files
 

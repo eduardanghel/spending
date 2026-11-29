@@ -23,6 +23,7 @@ def test_float_scanner_catches_floats() -> None:
 def test_no_float_in_money_or_domain_code() -> None:
     files = [ROOT / "spending" / "money.py"]
     files += [p for p in ROOT.glob("*/domain/**/*.py") if ".venv" not in p.parts]
+    files += (ROOT / "connections" / "connectors" / "files").glob("*.py")
     hits: list[str] = []
     for path in files:
         hits += find_floats(path.read_text(), str(path.relative_to(ROOT)))
