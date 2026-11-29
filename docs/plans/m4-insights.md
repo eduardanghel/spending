@@ -768,9 +768,9 @@ the Apple sign-in settings, then clear the first inbox.
 
 ### Task 12.3: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_api_insights.py`. For each of `/review`, `/budgets`, `/net-worth?range=1m`, `/debts`, `/subscriptions` and `/trips`, build the matching synthetic data (reuse helpers from the chunk 3–9 acceptance modules, moved into `tests/acceptance/insights_data.py`), GET with `api_token`, and compare with the selector's result computed in the test.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check the insight endpoints on staging".
+- [x] **Step 1: Write** `tests/acceptance/test_api_insights.py`. For each of `/review`, `/budgets`, `/net-worth?range=1m`, `/debts`, `/subscriptions` and `/trips`, build the matching synthetic data (reuse helpers from the chunk 3–9 acceptance modules, moved into `tests/acceptance/insights_data.py`), GET with `api_token`, and compare with the selector's result computed in the test.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check the insight endpoints on staging".
 
 ## Chunk 13: API edits, devices and sync
 

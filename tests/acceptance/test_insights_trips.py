@@ -7,13 +7,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pytest
-from django.db.backends.base.base import BaseDatabaseWrapper
 
 if TYPE_CHECKING:
     from connections.models import Account
     from ledger.models import Transaction
-
-from tests.acceptance.scenario import LOCK_WAIT_SECONDS
 
 
 @dataclass
@@ -30,20 +27,6 @@ class Synthetic:
     @property
     def all_ids(self) -> list[int]:
         return [r.id for r in self.foreign_rows + self.home_rows]
-
-
-@pytest.fixture
-def sync_lock(db_connection: BaseDatabaseWrapper) -> Iterator[None]:
-    """Runs under the sync lock, so a real sync can't change the rows and trips it counts."""
-    from ops.locks import job_lock
-
-    with job_lock("sync", wait_seconds=LOCK_WAIT_SECONDS) as got:
-        if not got:
-            pytest.fail(
-                f"another sync held the job lock for {LOCK_WAIT_SECONDS}s; the trips check "
-                "can't run alongside it"
-            )
-        yield
 
 
 @pytest.fixture

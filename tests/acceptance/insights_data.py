@@ -1,0 +1,169 @@
+"""Synthetic data for the insight acceptance tests, each piece removed when its block ends.
+
+Names carry a random tag, so staging's real rows and other runs never collide with them.
+Django models are imported inside the functions, because this module is imported before
+the database is configured.
+"""
+
+import datetime as dt
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from connections.models import Account
+    from ledger.models import Category, Transaction, Trip
+
+
+def new_tag() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+@contextmanager
+def synthetic_account(
+    label: str, *, kind: str = "current", connector_type: str = "manual"
+) -> Iterator["Account"]:
+    """An institution, connection and account of one `kind`, deleted with everything on it."""
+    from django.conf import settings
+
+    from connections.models import Account, BalanceSnapshot, Connection, Institution
+    from insights.models import DebtTerms, Subscription
+    from ledger.models import Transaction
+
+    name = f"Acceptance {label} {new_tag()}"
+    institution = Institution.objects.create(name=name, country="", connector_type=connector_type)
+    try:
+        connection = Connection.objects.create(
+            institution=institution, status=Connection.Status.ACTIVE
+        )
+        yield Account.objects.create(
+            connection=connection,
+            external_id=f"acceptance-{uuid.uuid4().hex}",
+            name=name,
+            type=kind,
+            currency=settings.REPORTING_CURRENCY,
+        )
+    finally:
+        accounts = Account.objects.filter(connection__institution=institution)
+        Transaction.objects.filter(account__in=accounts).delete()
+        BalanceSnapshot.objects.filter(account__in=accounts).delete()
+        Subscription.objects.filter(account__in=accounts).delete()
+        DebtTerms.objects.filter(account__in=accounts).delete()
+        accounts.delete()
+        Connection.objects.filter(institution=institution).delete()
+        institution.delete()
+
+
+def add_transaction(
+    account: "Account",
+    *,
+    amount: int,
+    day: dt.date,
+    merchant: str,
+    category: "Category | None" = None,
+    **extra: Any,
+) -> "Transaction":
+    """A booked spend (or income) row already in the reporting currency."""
+    from django.conf import settings
+
+    from ledger.models import FlowKind, Transaction
+
+    fields: dict[str, Any] = {
+        "account": account,
+        "dedupe_hash": uuid.uuid4().hex,
+        "booked_on": day,
+        "amount": amount,
+        "currency": account.currency,
+        "amount_reporting": amount,
+        "reporting_currency": settings.REPORTING_CURRENCY,
+        "merchant": merchant,
+        "status": Transaction.Status.BOOKED,
+        "flow_kind": FlowKind.SPEND if amount < 0 else FlowKind.INCOME,
+        "category": category,
+    }
+    return Transaction.objects.create(**{**fields, **extra})
+
+
+@contextmanager
+def synthetic_category(name: str, *, parent: "Category | None" = None) -> Iterator["Category"]:
+    from ledger.models import Category
+
+    category = Category.objects.create(name=f"{name} {new_tag()}", parent=parent, is_spend=True)
+    try:
+        yield category
+    finally:
+        category.delete()
+
+
+@contextmanager
+def monthly_budget(category: "Category", month: dt.date, limit: int) -> Iterator[None]:
+    from django.conf import settings
+
+    from insights.models import Budget
+
+    budget = Budget.objects.create(
+        category=category, month=month, limit=limit, currency=settings.REPORTING_CURRENCY
+    )
+    try:
+        yield
+    finally:
+        budget.delete()
+
+
+@contextmanager
+def synthetic_subscription(
+    account: "Account", *, interval_days: int, typical_amount: int, status: str, last_seen: dt.date
+) -> Iterator[Any]:
+    from django.conf import settings
+
+    from insights.models import Subscription
+    from ledger.domain.rules import fold
+
+    subscription = Subscription.objects.create(
+        merchant=fold(f"Acceptance Subscription {new_tag()}"),
+        interval_days=interval_days,
+        typical_amount=typical_amount,
+        currency=settings.REPORTING_CURRENCY,
+        last_seen=last_seen,
+        status=status,
+        account=account,
+    )
+    try:
+        yield subscription
+    finally:
+        subscription.delete()
+
+
+def add_debt_terms(account: "Account", *, apr: str, promo_apr: str, promo_ends_on: dt.date) -> None:
+    """Terms for a card; deleted with the account by `synthetic_account`."""
+    from insights.models import DebtTerms
+
+    terms = DebtTerms(
+        account=account,
+        apr=Decimal(apr),
+        promo_apr=Decimal(promo_apr),
+        promo_ends_on=promo_ends_on,
+        currency=account.currency,
+    )
+    terms.full_clean()
+    terms.save()
+
+
+@contextmanager
+def synthetic_trip(*, start: dt.date, end: dt.date, countries: list[str]) -> Iterator["Trip"]:
+    """A manual trip, so the trips stage never touches it. Rows are untagged on delete."""
+    from ledger.models import Trip
+
+    trip = Trip.objects.create(
+        name=f"Acceptance Trip {new_tag()}",
+        start=start,
+        end=end,
+        countries=countries,
+        source=Trip.Source.MANUAL,
+    )
+    try:
+        yield trip
+    finally:
+        trip.delete()
