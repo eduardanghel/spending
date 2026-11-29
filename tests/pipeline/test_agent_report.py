@@ -24,7 +24,8 @@ case "$*" in
   "api repos/"*"/branches/"*"--silent"*) ;;
   "api repos/"*"/branches/"*) echo "${FAKE_HEAD:-}" ;;
   "issue view"*) echo "${FAKE_VIEW:-$EMPTY_LABELS}" ;;
-  "pr view"*) echo "$EMPTY_LABELS" ;;
+  "pr view"*) echo "${FAKE_PR_VIEW:-$EMPTY_LABELS}" ;;
+  "api rate_limit"*) echo "${FAKE_RATE:-}" ;;
   "issue list"*|"issue create"*|"label create"*) ;;
   "pr list"*) ;;
   "pr create"*|"pr edit"*|"pr comment"*|"issue edit"*|"issue comment"*|"workflow run"*|"api"*) ;;
@@ -104,6 +105,59 @@ def test_build_done_from_result_file_opens_the_pr(tmp_path: Path) -> None:
     assert creates[0][creates[0].index("--title") + 1] == "Add the ledger"
     assert _body(creates[0]).startswith("It adds the ledger.")
     assert ["workflow", "run", "ci.yml", "-R", "o/r", "--ref", "claude/issue-42"] in calls
+
+
+def _rate(left: int, reset_in: int) -> str:
+    reset = int(time.time()) + reset_in
+    bucket = {"limit": 1000, "remaining": left, "reset": reset}
+    return json.dumps({"resources": {"core": bucket, "graphql": {**bucket, "remaining": 900}}})
+
+
+def test_review_with_no_api_budget_left_gives_its_try_back(tmp_path: Path) -> None:
+    # The budget won't reset before the publish job times out. Reporting part-way would
+    # count a failed try (three pause every review), so the verdict is dropped, the try is
+    # given back, and the PR is simply reviewed again later.
+    result, calls = _run(
+        tmp_path,
+        MODE="review",
+        NUMBER="20",
+        RESULT=json.dumps({"status": "approve", "summary": "fine"}),
+        FAKE_RATE=_rate(12, 3000),
+        FAKE_PR_VIEW=json.dumps({"labels": [{"name": "agent-pr"}, {"name": "try-2"}]}),
+    )
+    assert result.returncode == 0, result.stderr
+    assert ["pr", "edit", "20", "-R", "o/r", "--remove-label", "try-2"] in calls
+    assert not [c for c in calls if c[:2] == ["api", "repos/o/r/statuses/" + SHA]]
+    assert not [c for c in calls if c[:2] == ["pr", "comment"]]
+    assert "result is dropped" in result.stdout
+
+
+def test_build_with_no_api_budget_left_runs_again_later(tmp_path: Path) -> None:
+    result, calls = _run(
+        tmp_path,
+        MODE="build",
+        NUMBER="42",
+        BRANCH="claude/issue-42",
+        RESULT=json.dumps({"status": "done", "title": "t", "summary": "s"}),
+        FAKE_RATE=_rate(0, 3000),
+    )
+    assert result.returncode == 0, result.stderr
+    edits = [c for c in calls if c[:2] == ["issue", "edit"]]
+    assert edits and "in-progress" in edits[0]
+    assert not [c for c in calls if c[:2] in (["pr", "create"], ["workflow", "run"])]
+
+
+def test_report_waits_for_a_budget_that_resets_now(tmp_path: Path) -> None:
+    # The reset is due (or passed), so the report goes ahead as normal.
+    result, calls = _run(
+        tmp_path,
+        MODE="review",
+        NUMBER="20",
+        RESULT=json.dumps({"status": "approve", "summary": "fine"}),
+        FAKE_RATE=_rate(5, -1),
+    )
+    assert result.returncode == 0, result.stderr
+    assert [c for c in calls if c[:2] == ["api", "repos/o/r/statuses/" + SHA]]
 
 
 def test_result_env_wins_over_result_file(tmp_path: Path) -> None:

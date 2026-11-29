@@ -38,7 +38,11 @@ else:
     sys.exit(f"fake gh: unexpected call {args}")
 if key not in responses:
     sys.exit(f"fake gh: no response for {key}")
-print(json.dumps(responses[key]))
+data = responses[key]
+if args[:2] == ["run", "list"] and opt("--status"):
+    data = [r for r in data if r.get("status") == opt("--status")]
+    data = data[: int(opt("--limit") or 20)]
+print(json.dumps(data))
 """
 
 
@@ -67,6 +71,7 @@ def _pr_node(
         "headRefOid": sha,
         "mergeable": "MERGEABLE",
         "mergeStateStatus": "CLEAN",
+        "updatedAt": f"2026-11-29T09:{n:02d}:00Z",
         "labels": _labels("agent-pr", "fix-1"),
         "comments": {"totalCount": 3},
         "headRef": {"target": {"oid": tip or sha, "status": status}},
@@ -79,6 +84,7 @@ def _issue_node(n: int, *labels: str, milestone: str | None = "M1 Basics") -> di
         "state": "OPEN",
         "title": f"Issue {n}",
         "body": f"Depends on #{n - 1}",
+        "updatedAt": f"2026-11-29T10:{n:02d}:00Z",
         "labels": _labels(*labels),
         "milestone": {"title": milestone} if milestone else None,
     }
@@ -171,6 +177,7 @@ def _responses() -> dict[str, Any]:
                 "displayTitle": "Agent fix #20",
                 "status": "completed",
                 "event": "workflow_dispatch",
+                "updatedAt": "2026-11-29T09:58:00Z",
             },
         ],
         "jobs_401": {
@@ -273,6 +280,7 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
             "startedAt": "2026-11-29T10:02:00Z",
         },
         "comments_count": 3,
+        "updatedAt": "2026-11-29T09:21:00Z",
     }
     # No statuses on the head, and no CI run in the listing for it.
     assert pr20["statuses"] == {"agent-review": None, "agent-arbiter": None}
@@ -286,6 +294,7 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
             "state": "OPEN",
             "title": "Issue 11",
             "body": "Depends on #10",
+            "updatedAt": "2026-11-29T10:11:00Z",
             "labels": [{"name": "ready"}, {"name": "kind:chunk"}],
             "milestone": {"title": "M1 Basics"},
         },
@@ -294,23 +303,16 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
             "state": "OPEN",
             "title": "Issue 10",
             "body": "Depends on #9",
+            "updatedAt": "2026-11-29T10:10:00Z",
             "labels": [{"name": "verifying"}],
             "milestone": None,
         },
     ]
     assert snap["milestones"] == [{"title": "M2 Next"}, {"title": "M1 Basics"}]
 
-    # Only runs that haven't completed, each with whether its publish job is done.
+    # Only runs that haven't completed, by status (queued first), each with whether its
+    # publish job is done.
     assert snap["runs"] == [
-        {
-            "databaseId": 401,
-            "displayTitle": "Agent review #21",
-            "mode": "review",
-            "number": 21,
-            "status": "in_progress",
-            "event": "workflow_dispatch",
-            "publish_done": True,
-        },
         {
             "databaseId": 402,
             "displayTitle": "Agent build #11",
@@ -320,6 +322,20 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
             "event": "workflow_dispatch",
             "publish_done": False,
         },
+        {
+            "databaseId": 401,
+            "displayTitle": "Agent review #21",
+            "mode": "review",
+            "number": 21,
+            "status": "in_progress",
+            "event": "workflow_dispatch",
+            "publish_done": True,
+        },
+    ]
+    # Runs that have completed, with when: a PR or issue changed by its own run's hand-back
+    # isn't taken for one with a new run starting.
+    assert snap["recent_runs"] == [
+        {"mode": "fix", "number": 20, "updatedAt": "2026-11-29T09:58:00Z"}
     ]
 
     assert snap["deploys"] == {
@@ -336,10 +352,61 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
         "pending": True,
     }
 
-    # Six batch calls (the issues took two pages here, so seven), plus one per run in flight.
+    assert snap["runs_complete"] is True
+
+    # Eleven batch calls (the issues took two pages here, so twelve), plus one per run in
+    # flight. Agent runs are listed once per status that hasn't completed, so a long run
+    # can't fall off the end of one listing of every run.
     batch = [c for c in calls if c[:2] != ["run", "view"]]
-    assert len(batch) == 7
-    assert [c[2] for c in calls if c[:2] == ["run", "view"]] == ["401", "402"]
+    assert len(batch) == 12
+    assert [c[2] for c in calls if c[:2] == ["run", "view"]] == ["402", "401"]
+    agent = [c for c in calls if c[:2] == ["run", "list"] and "agent.yml" in c]
+    statuses = [(c[c.index("--status") + 1], c[c.index("--limit") + 1]) for c in agent]
+    # In lifecycle order: a run that moves on between two calls is seen in the later one.
+    assert statuses == [
+        ("requested", "100"),
+        ("pending", "100"),
+        ("waiting", "100"),
+        ("queued", "100"),
+        ("in_progress", "100"),
+        ("completed", "100"),
+    ]
+
+
+def _agent_run(n: int, status: str, title: str = "") -> dict[str, Any]:
+    return {
+        "databaseId": 1000 + n,
+        "displayTitle": title or f"Agent build #{n}",
+        "status": status,
+        "event": "workflow_dispatch",
+        "updatedAt": "2026-11-29T09:00:00Z",
+    }
+
+
+def test_long_run_is_listed_however_many_runs_finished_since(tmp_path: Path) -> None:
+    # 130 runs finished after a build that is still going. A single listing of the latest
+    # 100 runs would miss it, and the orchestrator would start a second build of #77.
+    responses = _responses()
+    done = [_agent_run(n, "completed", f"Agent review #{n}") for n in range(100, 230)]
+    responses["runs_agent.yml"] = [*done, _agent_run(77, "in_progress"), _agent_run(78, "waiting")]
+    responses["jobs_1077"] = {"jobs": []}
+    responses["jobs_1078"] = {"jobs": []}
+    snap, _ = _run(tmp_path, responses)
+    assert [r["number"] for r in snap["runs"]] == [78, 77]  # waiting is listed before in_progress
+    assert snap["runs_complete"] is True
+    assert len(snap["recent_runs"]) == 100
+
+
+def test_full_page_of_runs_fails_closed(tmp_path: Path) -> None:
+    # A full page may hide more runs. The snapshot says so, and doesn't spend a call per run
+    # reading jobs it can't trust the count of: every listed run counts as still publishing.
+    responses = _responses()
+    responses["runs_agent.yml"] = [_agent_run(n, "queued") for n in range(100)]
+    snap, calls = _run(tmp_path, responses)
+    assert snap["runs_complete"] is False
+    assert len(snap["runs"]) == 100
+    assert not any(r["publish_done"] for r in snap["runs"])
+    assert not [c for c in calls if c[:2] == ["run", "view"]]
 
 
 def test_snapshot_stops_after_the_budget_when_it_is_low(tmp_path: Path) -> None:
@@ -350,6 +417,8 @@ def test_snapshot_stops_after_the_budget_when_it_is_low(tmp_path: Path) -> None:
     assert snap["rate_remaining"] == 150
     assert snap["rate_reset"] == 1800000900
     assert snap["prs"] == [] and snap["issues"] == [] and snap["runs"] == []
+    # Nothing was listed, so nothing may be read as "no run in flight".
+    assert snap["runs_complete"] is False
     assert calls == [["api", "rate_limit"]]
 
 

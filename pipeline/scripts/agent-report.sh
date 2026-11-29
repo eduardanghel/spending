@@ -74,11 +74,11 @@ limit_reset() {  # prints the reset epoch if this run died on a usage limit, els
   echo "$epoch"
 }
 
-if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
-  when=$(date -u -d "@$reset" '+%H:%M UTC on %a %d %b')
-  # This run doesn't count as an attempt.
+# This run doesn't count as an attempt: take back the label its dispatch added.
+give_back_try() {
+  local last labels prefix
   if [ "$MODE" = plan ] || [ "$MODE" = build ] || [ "$MODE" = verify ] || [ "$MODE" = human ]; then
-    last=$(gh issue view "$NUMBER" -R "$R" --json labels --jq '[.labels[].name | select(startswith("attempt-") or startswith("try-"))] | sort | last // empty')
+    last=$(gh issue view "$NUMBER" -R "$R" --json labels --jq '[.labels[].name | select(startswith("attempt-") or startswith("try-"))] | sort | last // empty') || last=""
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress ${last:+--remove-label "$last"} >/dev/null || true
     if [ "$MODE" = human ]; then   # his reply is still unread
       gh label create human-reply -R "$R" --color FBCA04 --force >/dev/null || true
@@ -86,7 +86,7 @@ if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
     fi
   else
     case "$MODE" in rebase) prefix=rebase- ;; fix) prefix=fix- ;; *) prefix=try- ;; esac
-    labels=$(gh pr view "$NUMBER" -R "$R" --json labels)
+    labels=$(gh pr view "$NUMBER" -R "$R" --json labels) || labels='{"labels":[]}'
     # A correction round was dispatched through the try-N cap, not as a fix-N round.
     if [ "$MODE" = fix ] && has_correction <<<"$labels"; then prefix=try-; fi
     last=$(jq -r --arg p "$prefix" '[.labels[].name | select(startswith($p))] | sort | last // empty' <<<"$labels")
@@ -94,6 +94,34 @@ if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
     if [ "$MODE" = fix ] && [ "${HAS_EDDIE_SECTION:-}" = true ]; then last=""; fi
     [ -n "$last" ] && gh pr edit "$NUMBER" -R "$R" --remove-label "$last" >/dev/null || true
   fi
+}
+
+# --- The shared API budget: too little left to report means retry, not a failed try ---
+# Every run shares the workflow token's budget of about 1,000 requests an hour. A report
+# that runs out part-way leaves half its changes and counts as a failed try, and three of
+# those pause a whole mode. So it checks first (reading the limit costs nothing). If the
+# budget resets within REPORT_WAIT seconds, which fits the publish job's timeout, it waits.
+# Otherwise it drops the result, gives the try back, and the item is simply run again
+# later. Unreadable limits change nothing.
+REPORT_BUDGET=40
+REPORT_WAIT=600
+if budget=$(gh api rate_limit 2>/dev/null | jq -r '[.resources.core, .resources.graphql] | min_by(.remaining) | "\(.remaining) \(.reset)"' 2>/dev/null) &&
+   read -r left reset_at <<<"$budget" && [[ "$left" =~ ^[0-9]+$ ]] && [[ "$reset_at" =~ ^[0-9]+$ ]] &&
+   [ "$left" -lt "$REPORT_BUDGET" ]; then
+  wait_s=$(( reset_at - $(date +%s) ))
+  if [ "$wait_s" -le "$REPORT_WAIT" ]; then
+    echo "::warning::API budget low ($left left); waiting ${wait_s}s for it to reset before reporting"
+    if [ "$wait_s" -gt 0 ]; then sleep $(( wait_s + 5 )); fi
+  else
+    echo "::warning::API budget low ($left left, resets in ${wait_s}s); this run's result is dropped and its item runs again later, without counting a try"
+    give_back_try
+    exit 0
+  fi
+fi
+
+if [ -z "$status" ] && reset=$(limit_reset) && [ -n "$reset" ]; then
+  when=$(date -u -d "@$reset" '+%H:%M UTC on %a %d %b')
+  give_back_try
   gh label create cooldown -R "$R" --color FBCA04 --description "Pipeline paused until a usage limit resets" --force >/dev/null
   existing=$(gh issue list -R "$R" --label cooldown --state open --json number --jq '.[0].number // empty')
   body="The pipeline hit the Claude usage limit during the $MODE run for #$NUMBER ($run). Nothing is lost: the workflow pushed the branch as it stood, and the run will be retried.

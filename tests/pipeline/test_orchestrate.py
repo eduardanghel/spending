@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,9 @@ def find(kind, n):
 verb = " ".join(pos[:2])
 if verb == "run list":
     data = state.get("runs", {}).get(one("--workflow"), [])
+    if one("--status") is not None:  # gh takes a conclusion here too, such as success
+        data = [r for r in data if one("--status") in (r.get("status"), r.get("conclusion"))]
+    data = data[: int(one("--limit", "20"))]
 elif verb == "run view" and one("--job") is not None:
     sys.stdout.write(state.get("job_logs", {}).get(one("--job"), ""))
     sys.exit(0)
@@ -103,14 +107,14 @@ elif pos[:2] == ["api", "graphql"]:
         if state.get("tip_mismatch"):  # the branch's tip is an older, approved commit
             approved = [{"context": "agent-review", "state": "SUCCESS"}]
             commit = {"oid": "older", "status": {"contexts": approved}}
-        keys = ("number", "title", "body", "headRefName", "headRefOid", "mergeable")
+        keys = ("number", "title", "body", "headRefName", "headRefOid", "mergeable", "updatedAt")
         comments = state.get("comments", {}).get(str(p["number"]), [])
         return {**{k: p.get(k) for k in keys}, "mergeStateStatus": "CLEAN",
                 "labels": conn(p["labels"]), "comments": {"totalCount": len(comments)},
                 "headRef": {"target": commit}}
 
     def issue_node(it):
-        keys = ("number", "state", "title", "body", "milestone")
+        keys = ("number", "state", "title", "body", "milestone", "updatedAt")
         return {**{k: it.get(k) for k in keys}, "labels": conn(it["labels"])}
 
     prs = state["prs"]
@@ -261,7 +265,8 @@ def test_quiet_pass_reads_state_in_a_few_calls(tmp_path: Path) -> None:
     result, calls = _run(tmp_path, _state([_issue(1, "kind:chunk")]))
     assert result.returncode == 0, result.stderr
     assert "nothing to do" in result.stdout
-    assert len(calls) <= 6, calls
+    # snapshot.py's eleven: agent runs are listed once per status, so none is missed.
+    assert len(calls) <= 11, calls
 
 
 def test_pass_stops_when_rate_low(tmp_path: Path) -> None:
@@ -329,27 +334,37 @@ def _built(result: subprocess.CompletedProcess[str]) -> str:
     return builds[0].rsplit("number=", 1)[1]
 
 
+def _started(result: subprocess.CompletedProcess[str]) -> list[str]:
+    """Every agent run the pass started, as "mode #number", in dispatch order."""
+    out = []
+    for b in _builds(result):
+        mode = b.split("mode=", 1)[1].split(" ", 1)[0]
+        out.append(f"{mode} #{b.rsplit('number=', 1)[1]}")
+    return out
+
+
 def test_pipeline_bug_goes_first_after_a_deploy_fix(tmp_path: Path) -> None:
+    # Everything ready starts, in the start list's order.
     result, _ = _run(tmp_path / "a", _state(_ready()))
     assert result.returncode == 0, result.stderr
-    assert _built(result) == "3"
+    assert _started(result) == ["build #3", "build #4", "build #2", "build #5", "build #1"]
 
     result, _ = _run(tmp_path / "b", _state(_ready(_issue(6, "ready", "bug", "deploy-failure"))))
     assert result.returncode == 0, result.stderr
-    assert _built(result) == "6"
+    assert _started(result)[:2] == ["build #6", "build #3"]
 
 
 def test_pipeline_bug_starts_while_the_lane_is_parked(tmp_path: Path) -> None:
     parked = [_pr(20, 1, "agent-pr", "needs-human")]
     result, _ = _run(tmp_path / "a", _state(_ready(), prs=parked))
     assert result.returncode == 0, result.stderr
-    assert _built(result) == "3"
+    assert _started(result)[0] == "build #3"
 
-    # Eddie's priority issue may start while parked too, so leave it out here.
+    # Parking is per item now: the PR waiting on Eddie holds back only its own issue, #1.
     without = [i for i in _ready() if i["number"] not in (3, 4)]
     result, _ = _run(tmp_path / "b", _state(without, prs=parked))
     assert result.returncode == 0, result.stderr
-    assert _builds(result) == []
+    assert _started(result) == ["build #2", "build #5"]
 
 
 # --- Eddie's reply on a human task ---------------------------------------------------------
@@ -385,10 +400,10 @@ def test_parked_deploy_fix_does_not_block_a_human_reply(tmp_path: Path) -> None:
 
 
 def test_ready_deploy_fix_goes_before_a_human_reply(tmp_path: Path) -> None:
+    # Both start, the deploy fix first.
     result, _ = _run(tmp_path, _state(_reply(_issue(6, "ready", "bug", "deploy-failure"))))
     assert result.returncode == 0, result.stderr
-    assert HUMAN_RUN not in _acts(result)
-    assert _built(result) == "6"
+    assert _started(result) == ["build #6", "human #8"]
 
 
 def test_human_reply_is_read_during_a_priority_hold(tmp_path: Path) -> None:
@@ -553,3 +568,363 @@ def test_pr_without_head_statuses_reads_them_for_the_head(tmp_path: Path) -> Non
     assert "gh workflow run agent.yml -R o/r --ref staging -f mode=review -f number=20" in _acts(
         result
     )
+
+
+# --- the start list: everything ready, up to the cap ------------------------------------------
+
+
+def _in_flight(state: dict[str, Any], *runs: tuple[str, int]) -> None:
+    """Agent runs already in flight, as the snapshot lists them."""
+    state["runs"]["agent.yml"] = [
+        {
+            "databaseId": 900 + i,
+            "displayTitle": f"Agent {mode} #{n}",
+            "status": "in_progress",
+            "event": "workflow_dispatch",
+        }
+        for i, (mode, n) in enumerate(runs)
+    ]
+
+
+def _green_prs(*pairs: tuple[int, int], labels: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Agent PRs (number, issue) with green CI and no review yet, plus their CI runs."""
+    prs = [_pr(n, issue, "agent-pr", *labels) for n, issue in pairs]
+    return {"prs": prs, "ci": [{**_green(f"sha{n}"), "databaseId": 70 + n} for n, _ in pairs]}
+
+
+def test_starts_reviews_and_builds_together(tmp_path: Path) -> None:
+    green = _green_prs((20, 1), (21, 2), (22, 3))
+    issues = [_issue(10, "ready", "kind:chunk"), _issue(11, "ready", "kind:chunk")]
+    state = _state(issues, prs=green["prs"])
+    state["runs"]["ci.yml"] = green["ci"]
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["review #20", "review #21", "review #22", "build #10", "build #11"]
+
+
+def test_cap_of_ten(tmp_path: Path) -> None:
+    # Ten urgent items and two ordinary builds: the cap stops it at ten, and the builds,
+    # last in the list, wait.
+    eddie = _green_prs((20, 101), (21, 102), (22, 103), (23, 104), labels=("eddie-new",))
+    issues = [
+        _issue(30, "ready", "bug", "deploy-failure"),
+        *[_issue(n, "ready", "pipeline", "bug") for n in (31, 32, 33)],
+        *[_issue(n, "ready", "priority", "eddie") for n in (34, 35)],
+        *[_issue(n, "ready", "kind:chunk") for n in (40, 41)],
+    ]
+    state = _state(issues, prs=eddie["prs"])
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    started = _started(result)
+    assert len(started) == 10, started
+    assert "build #40" not in started and "build #41" not in started
+    assert "#40 waits for a free run" in result.stdout
+
+
+def test_ordinary_work_leaves_the_reserve_free(tmp_path: Path) -> None:
+    state = _state([_issue(n, "ready", "kind:chunk") for n in range(40, 52)])
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert len(_started(result)) == 8
+
+
+def test_urgent_reserve(tmp_path: Path) -> None:
+    # Eight builds in flight fill the ordinary slots, but a deploy fix still starts.
+    state = _state([_issue(6, "ready", "bug", "deploy-failure"), _issue(40, "ready", "kind:chunk")])
+    _in_flight(state, *[("build", n) for n in range(50, 58)])
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["build #6"]
+
+
+def test_cap_overridden_from_env(tmp_path: Path) -> None:
+    state = _state([_issue(n, "ready", "pipeline", "bug") for n in range(40, 45)])
+    result, _ = _run(tmp_path, state, MAX_RUNS="3")
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["build #40", "build #41", "build #42"]
+
+
+def test_no_double_dispatch_in_pass(tmp_path: Path) -> None:
+    # Behind staging and unreviewed: the rebase goes first, and the review waits for the
+    # new head. The PR's own issue is ready too, and isn't built again.
+    green = _green_prs((20, 1), labels=("eddie-new",))
+    green["prs"][0]["mergeable"] = "CONFLICTING"
+    state = _state([_issue(1, "ready", "kind:chunk")], prs=green["prs"])
+    state["runs"]["ci.yml"] = green["ci"]
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["rebase #20"]
+
+
+def test_running_item_not_restarted(tmp_path: Path) -> None:
+    green = _green_prs((20, 1))
+    state = _state([_issue(5, "ready", "kind:chunk", "in-progress", "attempt-1")], prs=green["prs"])
+    state["runs"]["ci.yml"] = green["ci"]
+    _in_flight(state, ("build", 5), ("review", 20))
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == []
+    # Its run is live, so its in-progress label isn't taken for a dead run's.
+    assert "gh issue edit 5 -R o/r --remove-label in-progress" not in _acts(result)
+    assert "nothing to do; 2 run(s) in flight" in result.stdout
+
+
+def test_long_build_keeps_its_run_after_many_shorter_ones(tmp_path: Path) -> None:
+    # Sixty reviews finished after #5's build started. It is still running, so it keeps its
+    # in-progress label and isn't built a second time.
+    state = _state([_issue(5, "ready", "kind:chunk", "in-progress", "attempt-1")])
+    done = [
+        {
+            "databaseId": 100 + n,
+            "displayTitle": f"Agent review #{n}",
+            "status": "completed",
+            "conclusion": "success",
+            "event": "workflow_dispatch",
+            "updatedAt": "2026-11-29T09:00:00Z",
+        }
+        for n in range(200, 260)
+    ]
+    long = {
+        "databaseId": 99,
+        "displayTitle": "Agent build #5",
+        "status": "in_progress",
+        "event": "workflow_dispatch",
+    }
+    state["runs"]["agent.yml"] = [*done, long]
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == []
+    assert "gh issue edit 5 -R o/r --remove-label in-progress" not in _acts(result)
+
+
+def test_full_page_of_runs_starts_nothing(tmp_path: Path) -> None:
+    # A full page of queued runs may hide more, and a build whose run is hidden would lose
+    # its in-progress label and be built again. So nothing starts and nothing is freed.
+    issues = [_issue(5, "ready", "kind:chunk", "in-progress"), _issue(6, "ready", "pipeline")]
+    state = _state(issues)
+    state["runs"]["agent.yml"] = [
+        {
+            "databaseId": 1000 + n,
+            "displayTitle": f"Agent review #{300 + n}",
+            "status": "queued",
+            "event": "workflow_dispatch",
+        }
+        for n in range(100)
+    ]
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert "couldn't list every agent run in flight" in result.stdout
+    assert _started(result) == []
+    assert "gh issue edit 5 -R o/r --remove-label in-progress" not in _acts(result)
+
+
+def test_starts_keep_budget_back_for_runs_in_flight(tmp_path: Path) -> None:
+    # Each run in flight needs about 30 calls to publish and hand back. With 300 left and
+    # four in flight, a new start would leave them short, so none starts.
+    state = _state([_issue(5, "ready", "kind:chunk"), _issue(6, "ready", "pipeline")])
+    _in_flight(state, *[("build", n) for n in range(50, 54)])
+    state["rate_remaining"] = 300
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == []
+    assert "new runs need 320 (200 + 30 per run in flight)" in result.stdout
+
+    # Each start this pass counts too. With 379 left, the fifth run (320 needed) and the
+    # sixth (350) start, but not a seventh (380).
+    state["rate_remaining"] = 379
+    state["issues"].append(_issue(7, "ready", "kind:chunk"))
+    result, _ = _run(tmp_path / "c", state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["build #6", "build #5"]
+
+
+def test_parking_is_per_item(tmp_path: Path) -> None:
+    green = _green_prs((20, 1), (21, 2))
+    green["prs"][0]["labels"].append({"name": "needs-human"})
+    state = _state([_issue(5, "ready", "kind:chunk")], prs=green["prs"])
+    state["runs"]["ci.yml"] = green["ci"]
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert "PR #20 parked" in result.stdout
+    assert _started(result) == ["review #21", "build #5"]
+
+
+def test_dependency_gates_build(tmp_path: Path) -> None:
+    blocked = _issue(2, "ready", "kind:chunk")
+    blocked["body"] = "Depends on: #1"
+    state = _state([_issue(1, "in-progress"), blocked, _issue(3, "ready", "kind:chunk")])
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["build #3"]
+    assert "#2 waits on #1" in result.stdout
+
+
+def test_waiting_pr_does_not_hold_other_work(tmp_path: Path) -> None:
+    # A PR waiting on GitHub's mergeability doesn't hold back the build, and the pass
+    # still polls for it, whether or not anything started.
+    pr = _pr(20, 1, "agent-pr")
+    pr["mergeable"] = "UNKNOWN"
+    state = _state([_issue(5, "ready", "kind:chunk")], prs=[pr])
+    state["runs"]["ci.yml"] = [_green("sha20")]
+    state["statuses"] = {"sha20": [{"context": "agent-review", "state": "success"}]}
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 11, result.stderr
+    assert "PR #20: mergeability unknown" in result.stdout
+    assert _started(result) == ["build #5"]
+
+    state["issues"] = []
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 11, result.stderr
+    assert _started(result) == []
+
+
+def test_no_double_dispatch_across_passes(tmp_path: Path) -> None:
+    # The last pass started a build, and its run isn't listed yet. The labels it wrote are
+    # fresh, so the item is taken as running: not freed, not counted again, not restarted.
+    just = _issue(5, "ready", "kind:chunk", "in-progress", "attempt-1")
+    just["updatedAt"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    result, _ = _run(tmp_path, _state([just]))
+    # It may also be a run that died at once, and nothing else would wake us for it.
+    assert result.returncode == 11, result.stderr
+    assert _started(result) == []
+    assert "gh issue edit 5 -R o/r --remove-label in-progress" not in _acts(result)
+
+    # The same labels from a run that died long ago: freed and built again.
+    just["updatedAt"] = "2026-01-01T00:00:00Z"
+    result, _ = _run(tmp_path / "b", _state([just]))
+    assert result.returncode == 0, result.stderr
+    assert "gh issue edit 5 -R o/r --remove-label in-progress" in _acts(result)
+    assert _started(result) == ["build #5"]
+
+
+def test_reserve_boundary(tmp_path: Path) -> None:
+    # Nine in flight: one urgent slot is left, so one of two pipeline bugs starts.
+    state = _state([_issue(n, "ready", "pipeline", "bug") for n in (40, 41)])
+    _in_flight(state, *[("build", n) for n in range(50, 59)])
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["build #40"]
+
+
+def test_caps_are_clamped(tmp_path: Path) -> None:
+    urgent = [_issue(n, "ready", "pipeline", "bug") for n in range(40, 52)]
+    for i, env in enumerate(({"MAX_RUNS": "50"}, {"MAX_RUNS": "abc"}, {"MAX_RUNS": "-1"})):
+        result, _ = _run(tmp_path / str(i), _state(urgent), **env)
+        assert result.returncode == 0, result.stderr
+        assert len(_started(result)) == 10, env
+
+    # The reserve is fixed: an env override can't hand urgent slots to ordinary work.
+    ordinary = [_issue(n, "ready", "kind:chunk") for n in range(40, 52)]
+    result, _ = _run(tmp_path / "r", _state(ordinary), URGENT_RESERVE="0")
+    assert result.returncode == 0, result.stderr
+    assert len(_started(result)) == 8
+
+
+def test_filed_bug_looks_again_even_after_starting(tmp_path: Path) -> None:
+    # The capped build files a pipeline bug, which only a new pass will start.
+    capped = _issue(1, "ready", "kind:chunk", "attempt-1", "attempt-2", "attempt-3")
+    result, _ = _run(tmp_path, _state([capped, _issue(2, "ready", "kind:chunk")]))
+    assert result.returncode == 10, result.stderr
+    assert _started(result) == ["build #2"]
+
+
+def _now_iso(offset: int = 0) -> str:
+    return datetime.fromtimestamp(datetime.now(UTC).timestamp() + offset, UTC).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+
+def test_fresh_pr_counts_as_running(tmp_path: Path) -> None:
+    # A PR touched in the last 2 minutes may have a run that isn't listed yet: no step, and
+    # the pass looks again soon instead of waiting for a wake-up that may never come.
+    green = _green_prs((20, 1))
+    green["prs"][0]["updatedAt"] = _now_iso()
+    state = _state([], prs=green["prs"])
+    state["runs"]["ci.yml"] = green["ci"]
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 11, result.stderr
+    assert _started(result) == []
+    assert "PR #20 changed in the last 2 minutes; leaving it for now" in result.stdout
+
+    green["prs"][0]["updatedAt"] = "2026-01-01T00:00:00Z"
+    result, _ = _run(tmp_path / "b", state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["review #20"]
+
+
+def _await_state(*listed: dict[str, Any]) -> dict[str, Any]:
+    green = _green_prs((20, 1))
+    state = _state([], prs=green["prs"])
+    state["runs"]["ci.yml"] = green["ci"]
+    state["runs"]["agent.yml"] = list(listed)
+    return state
+
+
+def _listed(title: str, created: str) -> dict[str, Any]:
+    # Completed: a run that ended fast is still listed, and the snapshot skips it.
+    return {
+        "databaseId": 800,
+        "displayTitle": title,
+        "status": "completed",
+        "event": "workflow_dispatch",
+        "createdAt": created,
+    }
+
+
+def test_await_ignores_older_runs_with_the_same_title(tmp_path: Path) -> None:
+    # Last round's review of #20 is listed, but it isn't the run this pass started.
+    stale = _listed("Agent review #20", "2026-11-29T00:00:00Z")
+    result, calls = _run(tmp_path, _await_state(stale), AWAIT_POLLS="2", AWAIT_SLEEP="0")
+    assert _started(result) == ["review #20"]
+    assert "didn't show up" in result.stdout
+    assert sum("displayTitle,createdAt" in c for c in calls) == 2
+
+    # A run created during the pass counts, even one that has already failed.
+    new = _listed("Agent review #20", _now_iso(5))
+    result, calls = _run(tmp_path / "b", _await_state(new), AWAIT_POLLS="2", AWAIT_SLEEP="0")
+    assert result.returncode == 0, result.stderr
+    assert "didn't show up" not in result.stdout
+    assert sum("displayTitle,createdAt" in c for c in calls) == 1
+
+
+def test_await_timeout_exits_zero(tmp_path: Path) -> None:
+    # Unknown mergeability would poll, but a run that never showed up must not be started
+    # again by a quick next pass: hand over to the run's own wake-up or the cron.
+    state = _await_state()
+    waiting = _pr(21, 2, "agent-pr")
+    waiting["mergeable"] = "UNKNOWN"
+    state["prs"].append(waiting)
+    state["runs"]["ci.yml"].append({**_green("sha21"), "databaseId": 91})
+    state["statuses"] = {"sha21": [{"context": "agent-review", "state": "success"}]}
+    result, _ = _run(tmp_path, state, AWAIT_POLLS="2", AWAIT_SLEEP="0")
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["review #20"]
+    assert "didn't show up" in result.stdout
+
+
+def test_hand_back_update_is_not_fresh(tmp_path: Path) -> None:
+    # The fix run's hand-back touched the PR 30 s ago and then completed: that change is
+    # the run's own, so the PR takes its next step now instead of polling for 2 minutes.
+    green = _green_prs((20, 1))
+    green["prs"][0]["updatedAt"] = _now_iso(-30)
+    state = _state([], prs=green["prs"])
+    state["runs"]["ci.yml"] = green["ci"]
+    done = {**_listed("Agent fix #20", _now_iso(-600)), "updatedAt": _now_iso(-5)}
+    state["runs"]["agent.yml"] = [done]
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["review #20"]
+
+
+def test_fresh_verify_is_left(tmp_path: Path) -> None:
+    # A verify dispatched by the last pass adds only try-N, and its run may not be listed.
+    fresh = _issue(7, "verifying", "try-1")
+    fresh["updatedAt"] = _now_iso()
+    result, _ = _run(tmp_path, _state([fresh]))
+    assert result.returncode == 11, result.stderr
+    assert _started(result) == []
+
+    fresh["updatedAt"] = "2026-01-01T00:00:00Z"
+    result, _ = _run(tmp_path / "b", _state([fresh]))
+    assert result.returncode == 0, result.stderr
+    assert _started(result) == ["verify #7"]

@@ -2,8 +2,9 @@
 
 The workflow token shares about 1,000 requests an hour across every run in the repo, so
 orchestrate.sh reads everything it needs here instead of making a call per PR or issue.
-That is six calls: the rate limit, one GraphQL query for PRs, one for issues (a page per
-100 open issues), and run listings for ci.yml, agent.yml and deploy-staging.yml. Each
+That is eleven calls: the rate limit, one GraphQL query for PRs, one for issues (a page
+per 100 open issues), run listings for ci.yml and deploy-staging.yml, and six for agent.yml
+(one per status a run has before it completes, and one of recently completed runs). Each
 agent run still in flight costs one more call, to see whether its publish job is done.
 
 CI comes from the ci.yml run listing, joined on the head SHA, rather than from GraphQL
@@ -11,7 +12,8 @@ check suites: the listing has the run's event, ID and start time, which the orch
 uses to ignore pull_request runs, rerun cancelled ones and spot stuck ones. A head whose
 run is too old for the listing has "ci": null, and the orchestrator looks it up itself.
 
-Output: {rate_remaining, rate_reset, prs, merged_prs, issues, milestones, runs, deploys}.
+Output: {rate_remaining, rate_reset, prs, merged_prs, issues, milestones, runs,
+runs_complete, recent_runs, deploys}.
 Labels keep gh's [{"name": ...}] shape, so the orchestrator's jq helpers work on them.
 
 Usage: snapshot.py [--stop-below N]   (below N requests left, read nothing else)
@@ -23,11 +25,17 @@ import json
 import os
 import re
 import subprocess
+import sys
 from typing import Any
 
 TITLE = re.compile(r"^Agent (\S+) #(\d+)$")
 CI_EVENTS = ("push", "workflow_dispatch")
 CONTEXTS = ("agent-review", "agent-arbiter")
+# Every status an agent.yml run has before it completes, in lifecycle order, so a run that
+# moves on between two calls is caught by the later one. And the page size per status.
+LIVE_STATUSES = ("requested", "pending", "waiting", "queued", "in_progress")
+RUNS_PAGE = 100
+RUN_FIELDS = "databaseId,displayTitle,status,event,updatedAt"
 
 PRS_QUERY = """
 query($owner: String!, $name: String!, $cursor: String) {
@@ -36,7 +44,7 @@ query($owner: String!, $name: String!, $cursor: String) {
                        orderBy: {field: CREATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number title body headRefName headRefOid mergeable mergeStateStatus
+        number title body headRefName headRefOid mergeable mergeStateStatus updatedAt
         labels(first: 100) { nodes { name } }
         comments { totalCount }
         headRef { target { ... on Commit { oid status { contexts { context state } } } } }
@@ -57,7 +65,7 @@ query($owner: String!, $name: String!, $cursor: String) {
            orderBy: {field: CREATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number state title body
+        number state title body updatedAt
         labels(first: 100) { nodes { name } }
         milestone { title }
       }
@@ -133,12 +141,20 @@ def shape_pr(node: dict[str, Any], ci_runs: list[dict[str, Any]]) -> dict[str, A
         "statuses": statuses,
         "ci": head_ci(ci_runs, node["headRefOid"]),
         "comments_count": node["comments"]["totalCount"],
+        # A PR touched in the last minutes may have a run that isn't listed yet.
+        "updatedAt": node.get("updatedAt"),
     }
 
 
 def shape_issue(node: dict[str, Any]) -> dict[str, Any]:
     keys = ("number", "state", "title", "body")
-    return {**{k: node[k] for k in keys}, "labels": _labels(node), "milestone": node["milestone"]}
+    return {
+        **{k: node[k] for k in keys},
+        # A fresh in-progress label marks a build whose run may not be listed yet.
+        "updatedAt": node.get("updatedAt"),
+        "labels": _labels(node),
+        "milestone": node["milestone"],
+    }
 
 
 def shape_run(run: dict[str, Any], jobs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -181,10 +197,14 @@ def snapshot(repo: str, stop_below: int) -> dict[str, Any]:
         "issues": [],
         "milestones": [],
         "runs": [],
+        # Whether "runs" is every agent run in flight. Only a full read says so.
+        "runs_complete": False,
+        "recent_runs": [],
         "deploys": shape_deploys([]),
     }
     if remaining < stop_below:
         return snap
+    snap["runs_complete"] = True
 
     ci_runs = gh(
         *("run", "list", "-R", repo, "--workflow", "ci.yml", "--limit", "100"),
@@ -197,15 +217,40 @@ def snapshot(repo: str, stop_below: int) -> dict[str, Any]:
     snap["issues"] = [shape_issue(n) for p in issue_pages for n in p["issues"]["nodes"]]
     snap["milestones"] = issue_pages[0]["milestones"]["nodes"]
 
-    agent_runs = gh(
-        *("run", "list", "-R", repo, "--workflow", "agent.yml", "--limit", "50"),
-        *("--json", "databaseId,displayTitle,status,event"),
-    )
-    for run in agent_runs:
-        if run.get("status") == "completed":
-            continue
-        jobs = gh("run", "view", str(run["databaseId"]), "-R", repo, "--json", "jobs")["jobs"]
+    # Runs still going are listed by status, each status on its own, because a listing of
+    # the latest runs drops a long build once enough shorter runs have finished after it.
+    # A full page may hide more, and then the count can't be trusted: runs_complete is
+    # false, and the orchestrator starts nothing and frees nothing. The jobs aren't read
+    # then either, so every run listed counts as still publishing.
+    live: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for status in LIVE_STATUSES:
+        page = gh(
+            *("run", "list", "-R", repo, "--workflow", "agent.yml", "--status", status),
+            *("--limit", str(RUNS_PAGE), "--json", RUN_FIELDS),
+        )
+        if len(page) >= RUNS_PAGE:
+            snap["runs_complete"] = False
+        # A run that moved from queued to in progress between two calls is listed twice.
+        live += [r for r in page if r["databaseId"] not in seen]
+        seen |= {r["databaseId"] for r in page}
+    if not snap["runs_complete"]:
+        print(f"snapshot: a page of {RUNS_PAGE} agent runs came back full", file=sys.stderr)
+    for run in live:
+        jobs: list[dict[str, Any]] = []
+        if snap["runs_complete"]:
+            jobs = gh("run", "view", str(run["databaseId"]), "-R", repo, "--json", "jobs")["jobs"]
         snap["runs"].append(shape_run(run, jobs))
+    # When each recent run completed. The orchestrator uses it to tell a run's own hand-back
+    # changes from the labels of a run that's starting.
+    done_runs = gh(
+        *("run", "list", "-R", repo, "--workflow", "agent.yml", "--status", "completed"),
+        *("--limit", str(RUNS_PAGE), "--json", RUN_FIELDS),
+    )
+    for run in done_runs:
+        if m := TITLE.match(run.get("displayTitle", "")):
+            done = {"mode": m.group(1), "number": int(m.group(2))}
+            snap["recent_runs"].append({**done, "updatedAt": run.get("updatedAt")})
 
     # deploy-staging.yml runs only from staging (pushes to it, or dispatched with --ref staging).
     snap["deploys"] = shape_deploys(
