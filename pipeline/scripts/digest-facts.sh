@@ -31,9 +31,17 @@ mkdir -p .agent
   gh pr list -R "$R" --state merged --search "merged:>=$since" --limit 50 --json number,title,url,body \
     --jq '.[] | "### PR #\(.number) \(.title) \(.url)\n\(.body | split("\n") | map(select(test("Ruling"; "i"))) | join("\n"))\n"'
   echo
-  echo "## Follow-up trackers (open; triaged by the next milestone's planner)"
+  echo "## Follow-ups"
   gh issue list -R "$R" --label tracker --state open --json number,title,body,url \
-    --jq '.[] | "- #\(.number) \(.title): \([.body | scan("- \\[ \\]")] | length) items \(.url)"'
+    --jq '.[] | select(.title == "Follow-ups") | "Tracker #\(.number): \([.body | split("\n")[] | select(test("^[ \\t]*[-*+][ \\t]+\\[ \\][ \\t]+"))] | length) unticked items \(.url)"'
+  echo "Open follow-up issues by state:"
+  gh issue list -R "$R" --label follow-up --state open --limit 200 --json labels \
+    --jq 'def state: [.labels[].name] | if index("verifying") then "verifying" elif index("needs-human") then "waiting on Eddie"
+            elif index("in-progress") then "being built" elif index("ready") then "ready" else "other" end;
+          if length == 0 then "- none" else map(state) | group_by(.) | .[] | "- \(.[0]): \(length)" end'
+  echo "Follow-up issues closed in the period:"
+  gh issue list -R "$R" --label follow-up --state closed --search "closed:>=$since" --limit 100 --json number,title,stateReason \
+    --jq 'if length == 0 then "- none" else .[] | "- #\(.number) \(.title) (\(.stateReason))" end'
   echo
   echo "## In flight"
   gh issue list -R "$R" --state open --limit 100 --json number,title,labels \

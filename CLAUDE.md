@@ -36,6 +36,8 @@ Work lands on `staging`, the default branch, and staging deploys from it. `main`
   one final fix. Eddie is asked only if that fails.
 - **Conflicts.** If `staging` moves under an open PR and they conflict, a rebase run rebases the
   branch onto `staging`, keeping each commit's intent. The re-review then checks the result.
+- **Follow-ups** go on the `Follow-ups` tracker. When none are being built, a triage run
+  turns them into issues, which are built like any chunk.
 - **Verify.** After the staging deploy, a separate agent checks every acceptance criterion
   against evidence from staging. **An issue is done only when it's verified, not when it's
   merged.**

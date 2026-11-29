@@ -293,13 +293,15 @@ $summary${gathered:+
 _Ruled on $SHA · ${run}_
 
 $summary" >/dev/null
-    # Parked findings worth doing later become issues in the same milestone.
-    issue=""; [[ "$BRANCH" =~ ^claude/issue-([0-9]+)$ ]] && issue="${BASH_REMATCH[1]}"
-    ms=""; [ -n "$issue" ] && ms=$(gh issue view "$issue" -R "$R" --json milestone --jq '.milestone.title // empty')
-    gh label create follow-up -R "$R" --color C5DEF5 --description "Parked by the arbiter; worth doing later" --force >/dev/null
+    # Parked findings worth doing later become follow-up issues, with no milestone, so they
+    # never hold up a milestone's release. The arbiter wrote them, so they're cleaned first:
+    # no mentions, and no HTML comments that could carry a marker the pipeline reads.
+    gh label create follow-up -R "$R" --color C5DEF5 --description "Worth doing; built like a chunk, with no milestone" --force >/dev/null
     jq -c '.followups // [] | .[]' <<<"$json" | while read -r f; do
-      gh issue create -R "$R" --title "$(jq -r .title <<<"$f")" --label follow-up --label ready --label kind:chunk \
-        ${ms:+--milestone "$ms"} --body "$(jq -r .body <<<"$f")
+      ftitle=$(jq -r .title <<<"$f" | python3 -I "$HERE/sanitize.py")
+      fbody=$(jq -r .body <<<"$f" | python3 -I "$HERE/sanitize.py")
+      gh issue create -R "$R" --title "$ftitle" --label follow-up --label ready --label kind:chunk \
+        --body "$fbody
 
 _Parked from #$NUMBER by the arbiter ($run)._" >/dev/null
     done

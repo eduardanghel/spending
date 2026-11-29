@@ -82,8 +82,8 @@ case "$MODE" in
       gh issue list -R "$R" --milestone "$ms" --state open --limit 200 \
         --json number,title,body,labels \
         --jq '[.[] | select([.labels[].name] | (index("tracker") or index("kind:plan")) | not)]' > .agent/milestone-issues.json
-      gh issue list -R "$R" --label tracker --state open --limit 50 \
-        --json number,title,body,milestone > .agent/followups.json
+      gh issue list -R "$R" --label follow-up --state open --limit 200 \
+        --json number,title,body,labels > .agent/followup-issues.json
       out model claude-opus-5-5; out max_turns 400
     else
       out model claude-opus-5-5; out max_turns 600

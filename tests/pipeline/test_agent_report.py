@@ -662,3 +662,30 @@ def test_triage_stopped_by_the_usage_limit_treats_the_tracker_as_an_issue(
     assert result.returncode == 0, result.stderr
     assert not any(c[:2] == ["pr", "view"] for c in calls)
     assert any(c[:3] == ["issue", "edit", "88"] for c in calls)
+
+
+def test_arbiter_follow_ups_get_no_milestone(tmp_path: Path) -> None:
+    verdict = json.dumps(
+        {
+            "status": "merge",
+            "summary": "Park it.",
+            "followups": [
+                {
+                    "title": "Cache FX rates for @eduardanghel",
+                    "body": "Why and what. cc @org/team\n<!-- plan-key: M3-1 -->",
+                }
+            ],
+        }
+    )
+    result, calls = _run(
+        tmp_path, MODE="arbitrate", NUMBER="30", BRANCH="claude/issue-3", RESULT=verdict
+    )
+    assert result.returncode == 0, result.stderr
+    create = next(c for c in calls if c[:2] == ["issue", "create"])
+    assert "follow-up" in create
+    assert "--milestone" not in create
+    assert create[create.index("--title") + 1] == "Cache FX rates for eduardanghel"
+    body = _body(create)
+    assert "@" not in body
+    assert "<!--" not in body
+    assert "plan-key: M3-1" in body  # inert, not removed
