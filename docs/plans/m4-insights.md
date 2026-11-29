@@ -444,9 +444,9 @@ the Apple sign-in settings, then clear the first inbox.
 
 ### Task 5.3: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_insights_subscriptions.py::test_subscription_detected_on_staging`. Use 4 synthetic charges of −9.99 at 30-day steps ending yesterday, with a unique merchant. Run `SubscriptionsStage` scoped and assert one `new` series with `interval_days=30` and `typical_amount=999` (stored as a positive size). Add a fifth charge of −10.79 (+8%), re-run with status set `active`, and assert `price_rise_pending`.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check subscription detection on staging".
+- [x] **Step 1: Write** `tests/acceptance/test_insights_subscriptions.py::test_subscription_detected_on_staging`. Use 4 synthetic charges of −9.99 at 30-day steps ending yesterday, with a unique merchant. Run `SubscriptionsStage` scoped and assert one `new` series with `interval_days=30` and `typical_amount=999` (stored as a positive size). Add a fifth charge of −10.79 (+8%), re-run with status set `active`, and assert `price_rise_pending`.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check subscription detection on staging".
 
 ## Chunk 6: Trips
 
