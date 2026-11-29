@@ -200,6 +200,24 @@ def live_banksync_accounts() -> "QuerySet[Account]":
     )
 
 
+def accounts_without_windows(accounts: "QuerySet[Account]") -> list[int]:
+    """Ids of accounts that no stored transactions read covers.
+
+    Ingest stores at least one window for every account it reads, even when the provider
+    sends no rows, so an account without one was skipped.
+    """
+    from django.db.models import Exists, OuterRef
+
+    from connections.models import RawRecord
+
+    windows = RawRecord.objects.filter(
+        connection_id=OuterRef("connection_id"),
+        kind=RawRecord.Kind.TRANSACTIONS,
+        account_external_id=OuterRef("external_id"),
+    )
+    return list(accounts.exclude(Exists(windows)).values_list("id", flat=True))
+
+
 def accounts_missing_booked_rows(accounts: "Iterable[Account]") -> list[int]:
     """Ids of accounts whose stored windows hold a booked row but whose ledger is empty.
 

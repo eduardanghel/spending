@@ -88,7 +88,7 @@ def test_staging_key_scopes_are_known(django_settings: None) -> None:
 def test_live_sync_ingests(acceptance_sync: SyncRun) -> None:
     from connections.models import Connection, RawRecord
     from connections.services.ingest import _local_day_bounds
-    from tests.acceptance.conftest import live_banksync_accounts
+    from tests.acceptance.conftest import accounts_without_windows, live_banksync_accounts
 
     accounts = live_banksync_accounts()
     assert accounts.exists(), NO_BANKS
@@ -116,6 +116,10 @@ def test_live_sync_ingests(acceptance_sync: SyncRun) -> None:
     assert reads > 0, f"this sync stored or matched no raw reads; ingest counts: {counts}"
     missing = accounts.filter(history_start__isnull=True).count()
     assert missing == 0, f"{missing} active account(s) have no history_start"
+    # An empty account passes the ledger check, so a skipped one would too. Ingest stores a
+    # window for every account it reads, even an empty one, so check that each has one.
+    unread = accounts_without_windows(accounts)
+    assert not unread, f"no transactions window stored for live account id(s) {unread}"
 
 
 def test_ingest_counts_have_no_rate_limit(acceptance_sync: SyncRun) -> None:
