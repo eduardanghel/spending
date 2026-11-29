@@ -889,9 +889,9 @@ def pick_rate(
 # None unless latest_published >= booked_on and a rate dated in [booked_on - 7, booked_on] exists; returns the newest such
 ```
 
-- [ ] **Step 1: Failing tests** — `test_eur_rate_is_eurgbp`, `test_ron_rate_is_cross_rate_quantised` (EURGBP 0.83415, EURRON 5.3405 → `Decimal("0.1561932403")`), `test_rates_quoted_in_eur_and_chf` (the same fixture with `quote_currency` EUR and CHF), `test_weekend_uses_friday`, `test_today_before_publication_is_none`, `test_gap_over_7_days_is_none`, `test_quotes_parsed_as_decimal` (fixture `0.83415` never becomes a float), `test_http_error_is_provider_unavailable`.
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Fetch ECB rates and derive reporting-currency rates exactly`
+- [x] **Step 1: Failing tests** — `test_eur_rate_is_eurgbp`, `test_ron_rate_is_cross_rate_quantised` (EURGBP 0.83415, EURRON 5.3405 → `Decimal("0.1561932403")`), `test_rates_quoted_in_eur_and_chf` (the same fixture with `quote_currency` EUR and CHF), `test_weekend_uses_friday`, `test_today_before_publication_is_none`, `test_gap_over_7_days_is_none`, `test_quotes_parsed_as_decimal` (fixture `0.83415` never becomes a float), `test_http_error_is_provider_unavailable`.
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5: Commit** — `Fetch ECB rates and derive reporting-currency rates exactly`
 
 ### Task 4.3: The FX stage and the daily rates task
 
