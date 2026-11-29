@@ -587,10 +587,10 @@ the Apple sign-in settings, then clear the first inbox.
 - Test: `tests/insights/test_networth_selector.py`
 - Create: `tests/acceptance/test_insights_networth.py`
 
-- [ ] **Step 1: Write failing DB tests**: `test_selector_matches_domain` and `test_points_before_start_seed_carry_forward` (a snapshot 10 days before `start` counts from day one). Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Write** the acceptance test `test_net_worth_on_staging`. Use synthetic accounts: current +1,000.00 (snapshot 5 days ago), card −200.00 (snapshot 3 days ago) and pension +5,000.00 (via `ManualValuation` 4 days ago, then `ValuationsStage`), all in the reporting currency. Run `net_worth(today-5, today, account_ids=...)` and assert the totals per day, from today−5 to today, are 1000.00, 6000.00, 5800.00, 5800.00, 5800.00 and 5800.00, in minor units. The pension counts from its own `as_of` day, because `ValuationsStage` writes the snapshot on that day.
-- [ ] **Step 3: Run** `make check`. Expected: PASS.
-- [ ] **Step 4: Commit** "Serve net worth over time and check it on staging".
+- [x] **Step 1: Write failing DB tests**: `test_selector_matches_domain` and `test_points_before_start_seed_carry_forward` (a snapshot 10 days before `start` counts from day one). Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Write** the acceptance test `test_net_worth_on_staging`. Use synthetic accounts: current +1,000.00 (snapshot 5 days ago), card −200.00 (snapshot 3 days ago) and pension +5,000.00 (via `ManualValuation` 4 days ago, then `ValuationsStage`), all in the reporting currency. Run `net_worth(today-5, today, account_ids=...)` and assert the totals per day, from today−5 to today, are 1000.00, 6000.00, 5800.00, 5800.00, 5800.00 and 5800.00, in minor units. The pension counts from its own `as_of` day, because `ValuationsStage` writes the snapshot on that day.
+- [x] **Step 3: Run** `make check`. Expected: PASS.
+- [x] **Step 4: Commit** "Serve net worth over time and check it on staging".
 
 ## Chunk 9: Debt view
 
