@@ -685,12 +685,12 @@ the Apple sign-in settings, then clear the first inbox.
 
 ### Task 10.4: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_api_auth.py`:
+- [x] **Step 1: Write** `tests/acceptance/test_api_auth.py`:
   - `test_forged_apple_token_refused`: POST a self-signed RS256 JWT to `{API_URL}/api/v1/auth/apple`. Expect 401.
   - `test_minted_token_reaches_me_and_reuse_revokes`: create user `f"acceptance-{uuid}"`, `issue_tokens(user)`, and GET `/api/v1/auth/me` with the bearer token. Expect 200. Then refresh twice with the same refresh token: the second gets 401 and the family is revoked. Delete the user.
   - `test_admin_service_has_no_api`: `{ADMIN_URL}/api/v1/auth/me` isn't 200 (IAP 302/401/403, or 404 behind it).
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check API sign-in on staging".
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check API sign-in on staging".
 
 ## Chunk 11: API base, summary and transactions
 
