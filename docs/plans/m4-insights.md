@@ -355,9 +355,9 @@ the Apple sign-in settings, then clear the first inbox.
 - Create: `tests/acceptance/test_insights_review.py`
 - Modify: `tests/acceptance/test_admin.py` (add `/admin/insights/review/` to the IAP-protected paths)
 
-- [ ] **Step 1: Write** `test_review_inbox_on_staging`. Create a synthetic row with `category_review=True` and a suggestion, an unpaired outflow with a `transfer` hint (run `FlowKindStage` to flag it), and a `Subscription(status="new")` with a unique merchant. Assert all 3 ids appear in `review_items(limit=500)`. Resolve them (`set_category`, `set_kind` `spend`, `dismiss`), then assert none remain and a learned rule exists for the folded merchant. Clean up the rule too.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check the review inbox on staging".
+- [x] **Step 1: Write** `test_review_inbox_on_staging`. Create a synthetic row with `category_review=True` and a suggestion, an unpaired outflow with a `transfer` hint (run `FlowKindStage` to flag it), and a `Subscription(status="new")` with a unique merchant. Assert all 3 ids appear in `review_items(limit=500)`. Resolve them (`set_category`, `set_kind` `spend`, `dismiss`), then assert none remain and a learned rule exists for the folded merchant. Clean up the rule too.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check the review inbox on staging".
 
 ## Chunk 4: Refund netting
 
