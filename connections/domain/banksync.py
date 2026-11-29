@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from connections.connectors.base import AccountInfo, ConnectorError
+from connections.domain.hints import FlowHint
 from connections.domain.ids import ID_RE
 from spending.money import currency_code, minor_units
 
@@ -138,6 +139,8 @@ class NormalisedTransaction:
     # The provider's structured location (a country code or name), as sent. BankSync
     # documents no such field (research R1), so its rows carry None and get no country.
     location: str | None = None
+    # "" or a FlowHint value, from the row's documented `type` only.
+    flow_hint: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +189,17 @@ def _minor(number: Decimal, currency: str) -> int:
 
 def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
+
+
+# BankSync documents `type` as debit, credit, transfer or fee (research R6). Only the last
+# two say anything about the flow; `category` and `providerCategory` are never read.
+_TYPE_HINTS = {"transfer": FlowHint.TRANSFER, "fee": FlowHint.FEE}
+
+
+def flow_hint(row: Mapping[str, Any]) -> str:
+    """The flow hint a row's `type` gives, or "" when it gives none."""
+    hint = _TYPE_HINTS.get(_text(row.get("type")).casefold())
+    return hint.value if hint else ""
 
 
 def _parse_row(row: Any) -> NormalisedTransaction:
@@ -239,6 +253,7 @@ def _parse_row(row: Any) -> NormalisedTransaction:
         merchant_raw=merchant,
         pending=pending,
         pending_of=_text(row.get("pendingTransactionId")) or None,
+        flow_hint=flow_hint(row),
     )
 
 

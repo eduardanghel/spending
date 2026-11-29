@@ -7,6 +7,7 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import F, Q
 
+from ledger.domain.hints import FlowHint
 from ledger.domain.links import Leg, refund_link_errors, transfer_pair_errors
 from spending.constraints import currency_check, reporting_amount_checks
 from spending.money import FX_RATE_DECIMALS, FX_RATE_DIGITS
@@ -176,6 +177,14 @@ class Transaction(models.Model):
         max_length=30, choices=ReviewReason.choices, blank=True, default="", db_default=""
     )
     flow_kind_locked = models.BooleanField(default=False, db_default=False)
+    # What the provider's own type field says (see connections.domain.hints). Normalise owns it.
+    flow_hint = models.CharField(
+        max_length=20,
+        choices=[(h.value, h.value.capitalize()) for h in FlowHint],
+        blank=True,
+        default="",
+        db_default="",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

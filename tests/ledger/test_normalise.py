@@ -704,3 +704,17 @@ def test_stage_wraps_normalise() -> None:
     assert (result.name, result.ok, result.counts["upserted"]) == ("normalise", True, 1)
     assert [e for e, *_ in _state(acc)] == ["t1"]
     assert isinstance(stages.SYNC_STAGES[1], NormaliseStage)
+
+
+def test_flow_hint_is_stored_and_follows_the_provider() -> None:
+    conn = _connection()
+    acc = _account(conn)
+    _record(conn, [_row("t1", "-10.00", type="transfer"), _row("t2", "-5.00", type="debit")])
+    _run()
+    assert _txn(acc, "t1").flow_hint == "transfer"
+    assert _txn(acc, "t2").flow_hint == ""
+
+    _record(conn, [_row("t1", "-10.00", type="debit"), _row("t2", "-5.00", type="fee")])
+    _run()
+    assert _txn(acc, "t1").flow_hint == ""
+    assert _txn(acc, "t2").flow_hint == "fee"
