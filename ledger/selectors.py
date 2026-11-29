@@ -5,6 +5,7 @@ overall, plus balance drift, which is how far the bank's own balances disagree w
 transactions we hold between two snapshots.
 """
 
+from calendar import monthrange
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -15,7 +16,17 @@ from django.conf import settings
 from django.db.models import Q, QuerySet
 
 from connections.models import Account, BalanceSnapshot
-from ledger.domain.totals import BOOKED, TotalRow, Totals, totals
+from ledger.domain.country import country_name
+from ledger.domain.rules import fold
+from ledger.domain.totals import (
+    BOOKED,
+    KeyedRow,
+    SpendGroup,
+    TotalRow,
+    Totals,
+    spend_by_key,
+    totals,
+)
 from ledger.models import FlowKind, Transaction, Trip
 
 
@@ -134,6 +145,65 @@ def reconcile(
 
     every_row = [row for r in included_ids for row in rows.get(r, [])]
     return Reconciliation(start, end, results, totals(every_row, currency=currency))
+
+
+# --- spending by merchant or country (spec Goals) -------------------------------------------
+
+BREAKDOWNS = ("merchant", "country")
+
+
+@dataclass(frozen=True, slots=True)
+class SpendBreakdown:
+    month: date
+    by: str
+    currency: str
+    total: int  # the month's spend, which the groups add up to
+    unconverted: int  # rows left out because they have no amount in `currency` yet
+    groups: list[SpendGroup]
+
+
+def spend_breakdown(month: date, *, by: str, today: date) -> SpendBreakdown:
+    """Spend from the 1st of `month` up to today (or its last day), grouped by `by`.
+
+    Merchants group by their folded name, so spelling and spacing don't split one shop.
+    Countries group by ISO code. A blank merchant or country is its own group, key "",
+    never guessed.
+    """
+    if by not in BREAKDOWNS:
+        raise ValueError(f"by must be one of {BREAKDOWNS}, not {by!r}")
+    currency = settings.REPORTING_CURRENCY
+    end = min(today, month.replace(day=monthrange(month.year, month.month)[1]))
+    values = Transaction.objects.filter(booked_on__gte=month, booked_on__lte=end).values_list(
+        "amount_reporting",
+        "reporting_currency",
+        "amount",
+        "flow_kind",
+        "status",
+        "needs_review",
+        by,
+    )
+    rows = [
+        KeyedRow(
+            amount_reporting,
+            reporting_currency,
+            amount,
+            kind,
+            status,
+            review,
+            key=fold(value) if by == "merchant" else value,
+            name=value if by == "merchant" else country_name(value),
+        )
+        for amount_reporting, reporting_currency, amount, kind, status, review, value in values
+    ]
+    t = totals(rows, currency=currency)
+    return SpendBreakdown(
+        month=month,
+        by=by,
+        currency=currency,
+        total=t.spend,
+        unconverted=t.unconverted,
+        groups=spend_by_key(rows, currency=currency),
+    )
 
 
 # --- review inbox (spec S4.4) ---------------------------------------------------------------

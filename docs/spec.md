@@ -158,6 +158,7 @@ The REST API (DRF, `/api/v1`) is shaped for screens: the server computes every t
 | --- | --- |
 | POST /auth/apple | Verify Sign in with Apple token, check allowlisted user ID, issue a 15-min access JWT and a 30-day opaque refresh token |
 | GET /summary?month=YYYY-MM | Spend, income, saved/invested, budget progress, top categories, vs last month |
+| GET /spending?month=YYYY-MM&by=merchant\|country | The month's spend grouped by merchant (folded name) or country (blank kept as its own group), largest first; the groups add up to the month's spend |
 | GET /transactions?cursor&category&account&trip&q | Paged list, reporting currency + original amount |
 | PATCH /transactions/{id} | Recategorise, set trip, mark transfer/not transfer; optional "apply to similar" creates a rule |
 | GET /review | Inbox: low-confidence categories, unmatched transfers, new subscriptions |
@@ -181,7 +182,7 @@ The app is SwiftUI with Swift Charts, targets iOS 17+, and has five tabs, a widg
 
 | Screen | What it shows | Edits allowed |
 | --- | --- | --- |
-| Home | Month-to-date spend vs budget, saved/invested, vs last month, category bars | — |
+| Home | Month-to-date spend vs budget, saved/invested, vs last month, category bars, top merchants and countries | — |
 | Transactions | Search and filter; detail shows original currency, FX rate, account, trip | Recategorise, set trip, mark transfer |
 | Inbox | Review queue with a badge count | Confirm, correct, "apply to similar" |
 | Wealth | Net-worth line, breakdown by type and country, debts with promo end dates, pension entry | Enter pension balance |
@@ -302,3 +303,4 @@ category need Eddie's sign-off first.
 | 2026-11-29 | BankSync pushes data as well as being pulled: two hourly feeds with a webhook destination, a verified receiver at `/callbacks/banksync`, a `WebhookDelivery` model (23 models in six apps), a `sync-push` job, freshness fields on `GET /connections` and `POST /sync` refusals, and two push health checks. Goals, decisions, accounts to open, architecture, data model, API, security, operations and risks are updated. Built through the follow-up lane after #143. | Eddie asked on #162 for push alongside pull and a manual fetch. BankSync's REST reads never ask the bank for new data; only feed runs do, at most every 6 hours per connection, and scheduled feed runs don't use our API budget. Webhooks come with BankSync Professional at no extra cost. | Issue #162; `docs/research/banksync-push.md`; <https://banksync.io/docs/api/webhooks-reference>; <https://banksync.io/docs/api/resources> |
 | 2026-11-29 | M4 design §4.3 and §6: a sent row that gets no usable answer (left out of the reply, an id that wasn't offered, or a category deleted during the call) now costs an attempt like a failed call, so it reaches the inbox after 3. The model is asked only about rows with a non-blank merchant, so a row with only a description goes straight to review. | Without the attempt, a row the model kept skipping was sent on every sync for ever and never reached the inbox, the only place Eddie would see it. The request never carries the description (CLAUDE.md invariant), so a description-only row has nothing to send. | Issue #30 final review |
 | 2026-11-29 | `POST /auth/apple` issues an opaque refresh token, not a refresh JWT. It is 32 random bytes, lasts 30 days, and only its SHA-256 is stored. | The `identity` app was built this way, because refresh tokens are stored so they can be rotated and a reused one can revoke its family. A random token stored as a hash does that, and a leaked table holds nothing usable. The spec row was never updated. | `docs/specs/m4-insights.md` §4.11; tracker #109 item 126 |
+| 2026-11-29 | Adds `GET /spending?month&by=merchant\|country` to the API, and top merchants and countries to the Home screen. | The goals promise spending by category, merchant, country and trip. Categories come with `/summary` and trips with `/trips`, but nothing served merchants or countries. The groups use the same rule as every spend total, so they add up to the month's spend. | Issue #194 |
