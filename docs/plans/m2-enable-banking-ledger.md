@@ -910,9 +910,9 @@ def pick_rate(
   returns `ok=False` after converting what it can.
 - `FxStage(http_factory=make_frankfurter_client)`, `FxRatesTask` (name `fx_rates`) calls `ensure_rates(today − 14, today)`.
 
-- [ ] **Step 1: Failing tests** — `test_reporting_currency_rows_convert_without_rates`, `test_changing_the_reporting_currency_reconverts` (`override_settings(REPORTING_CURRENCY="EUR")`), `test_saturday_row_waits_then_uses_friday`, `test_unknown_currency_counts_no_rate_and_stays_ok`, `test_converted_row_never_changes_on_rerun`, `test_fetch_only_missing_days`, `test_frankfurter_down_fails_stage_but_converts_same_currency_rows`, `test_snapshots_converted_too`.
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Convert transactions and balances to the reporting currency`
+- [x] **Step 1: Failing tests** — `test_reporting_currency_rows_convert_without_rates`, `test_changing_the_reporting_currency_reconverts` (`override_settings(REPORTING_CURRENCY="EUR")`), `test_saturday_row_waits_then_uses_friday`, `test_unknown_currency_counts_no_rate_and_stays_ok`, `test_converted_row_never_changes_on_rerun`, `test_fetch_only_missing_days`, `test_frankfurter_down_fails_stage_but_converts_same_currency_rows`, `test_snapshots_converted_too`.
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5: Commit** — `Convert transactions and balances to the reporting currency`
 
 ### Task 4.4: Acceptance tests for chunk 4
 

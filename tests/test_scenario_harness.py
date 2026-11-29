@@ -59,8 +59,9 @@ def test_mismatches_are_reported() -> None:
     with scenario(SCENARIO) as sc:
         sc.run_round(1)
         sc.run_round(2)
+        # r03 is in the reporting currency, so its converted amount must move with it.
         Transaction.objects.filter(account_id=sc.account_ids["A"], external_id="r03").update(
-            amount=-321
+            amount=-321, amount_reporting=-321
         )
         Transaction.objects.filter(account_id=sc.account_ids["B"], external_id="r07").delete()
         problems = transaction_mismatches(sc, EXPECTED)
