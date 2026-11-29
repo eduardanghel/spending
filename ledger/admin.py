@@ -125,6 +125,18 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
     )
     change_list_template = "admin/ledger/transaction/change_list.html"
 
+    def save_model(
+        self, request: HttpRequest, obj: Transaction, form: ModelForm[Transaction], change: bool
+    ) -> None:
+        # A trip or kind Eddie sets by hand (clearing the trip included) is locked, as in the
+        # API, so the next sync keeps it. Unticking the lock in the same save still wins.
+        changed = form.changed_data
+        if "trip" in changed and "trip_locked" not in changed:
+            obj.trip_locked = True
+        if "flow_kind" in changed and "flow_kind_locked" not in changed:
+            obj.flow_kind_locked = True
+        super().save_model(request, obj, form, change)
+
     def get_urls(self) -> list[URLPattern]:
         custom = path(
             "reconciliation/",
