@@ -91,3 +91,12 @@ def test_no_public_invoker_on_admin() -> None:
             body = _blocks(text[match.start() :], r"resource[^\n{]*")[0]
             if "service.admin" in body:
                 assert "allUsers" not in body and "allAuthenticatedUsers" not in body
+
+
+def test_acceptance_job_gets_the_admin_role_from_the_admin_env() -> None:
+    # The admin /api/v1 acceptance check trusts this value, so it must be the one the
+    # admin service runs with, not a copy that could drift.
+    job = _resources()["google_cloud_run_v2_job.acceptance"]
+    assert re.search(
+        r'name\s*=\s*"ADMIN_SERVICE_ROLE"\s*\n\s*value\s*=\s*local\.admin_env\.SERVICE_ROLE\b', job
+    )
