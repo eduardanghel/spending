@@ -268,6 +268,7 @@ def test_sync_stages_follow_the_spec_order() -> None:
         "ingest",
         "normalise",
         "balances",
+        "valuations",
         "fx",
         "transfers",
         "flow_kind",

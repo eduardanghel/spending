@@ -132,6 +132,21 @@ try:
     currency_code(REPORTING_CURRENCY)
 except (TypeError, ValueError) as exc:
     raise ImproperlyConfigured(f"REPORTING_CURRENCY: {exc}") from exc
+
+
+def parse_reminder_day(raw: str) -> int:
+    """Day of the month manual valuations are chased from. Capped at 28 so February has it."""
+    try:
+        day = int(raw)
+    except ValueError as exc:
+        raise ImproperlyConfigured(f"VALUATION_REMINDER_DAY: {raw!r} is not a number") from exc
+    if not 1 <= day <= 28:
+        raise ImproperlyConfigured("VALUATION_REMINDER_DAY must be between 1 and 28")
+    return day
+
+
+# From this day of the month, a manual account with no valuation yet gets a reminder.
+VALUATION_REMINDER_DAY = parse_reminder_day(os.environ.get("VALUATION_REMINDER_DAY", "1"))
 USE_I18N = True
 USE_TZ = True
 

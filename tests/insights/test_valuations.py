@@ -2,12 +2,16 @@ import datetime as dt
 
 import pytest
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.test import Client, override_settings
+from django.utils import timezone
 
 from connections.models import Account, BalanceSnapshot, Connection, ConnectorType, Institution
 from insights.models import ManualValuation
-from insights.services.valuations import snapshot_valuations
+from insights.services.valuations import queue_valuation_reminders, snapshot_valuations
+from insights.stages import ValuationRemindersTask, ValuationsStage
+from ledger.pipeline import StageContext
+from notify.models import Notification
 
 pytestmark = pytest.mark.django_db
 
@@ -193,3 +197,116 @@ def test_account_ids_scope_limits_work(manual: Account) -> None:
     BalanceSnapshot.objects.create(account=other, as_of=DAY, amount=1, currency="GBP")
     assert snapshot_valuations([manual.pk]) == {"snapshots": 0, "removed": 0}
     assert BalanceSnapshot.objects.count() == 1
+
+
+NOV_1 = dt.date(2026, 11, 1)
+
+
+def _keys() -> list[str]:
+    return sorted(Notification.objects.values_list("dedupe_key", flat=True))
+
+
+def test_reminder_queues_one_per_manual_account_without_a_valuation_this_month(
+    manual: Account, provider: Account
+) -> None:
+    other = _account(ConnectorType.MANUAL, "Synthetic Two")
+    assert queue_valuation_reminders(today=NOV_1) == 2
+    assert _keys() == sorted(
+        [f"valuation_reminder:{manual.id}:2026-11", f"valuation_reminder:{other.id}:2026-11"]
+    )
+    note = Notification.objects.get(dedupe_key=f"valuation_reminder:{manual.id}:2026-11")
+    assert note.type == Notification.Type.PENSION_REMINDER
+    assert note.payload == {"account_id": manual.id, "month": "2026-11"}
+
+
+def test_reminder_is_idempotent(manual: Account) -> None:
+    assert queue_valuation_reminders(today=NOV_1) == 1
+    assert queue_valuation_reminders(today=dt.date(2026, 11, 20)) == 0
+    assert Notification.objects.count() == 1
+
+
+def test_reminder_skips_accounts_valued_this_month_but_not_last_month(manual: Account) -> None:
+    other = _account(ConnectorType.MANUAL, "Synthetic Two")
+    ManualValuation.objects.create(account=manual, as_of=NOV_1, amount=100, currency="GBP")
+    ManualValuation.objects.create(
+        account=other, as_of=dt.date(2026, 10, 31), amount=100, currency="GBP"
+    )
+    assert queue_valuation_reminders(today=NOV_1) == 1
+    assert _keys() == [f"valuation_reminder:{other.id}:2026-11"]
+
+
+def test_reminder_skips_inactive_revoked_and_non_manual_accounts(provider: Account) -> None:
+    inactive = _account(ConnectorType.MANUAL, "Synthetic Old")
+    Account.objects.filter(pk=inactive.pk).update(is_active=False)
+    revoked = _account(ConnectorType.MANUAL, "Synthetic Gone")
+    Connection.objects.filter(pk=revoked.connection_id).update(status="revoked")
+    file_account = _account(ConnectorType.FILE, "Synthetic File")
+    assert provider.connection.institution.connector_type != ConnectorType.MANUAL
+    assert file_account.pk
+    assert queue_valuation_reminders(today=NOV_1) == 0
+    assert Notification.objects.count() == 0
+
+
+@override_settings(VALUATION_REMINDER_DAY=5)
+def test_reminder_waits_for_the_configured_day(manual: Account) -> None:
+    assert queue_valuation_reminders(today=dt.date(2026, 11, 4)) == 0
+    assert queue_valuation_reminders(today=dt.date(2026, 11, 5)) == 1
+
+
+def test_reminder_account_ids_narrows_the_accounts(manual: Account) -> None:
+    other = _account(ConnectorType.MANUAL, "Synthetic Two")
+    assert queue_valuation_reminders(today=NOV_1, account_ids=[other.id]) == 1
+    assert _keys() == [f"valuation_reminder:{other.id}:2026-11"]
+
+
+def test_reminder_key_rolls_over_the_year(manual: Account) -> None:
+    assert queue_valuation_reminders(today=dt.date(2026, 12, 1)) == 1
+    assert queue_valuation_reminders(today=dt.date(2027, 1, 1)) == 1
+    assert _keys() == [
+        f"valuation_reminder:{manual.id}:2026-12",
+        f"valuation_reminder:{manual.id}:2027-01",
+    ]
+
+
+@pytest.mark.parametrize("raw", ["0", "29", "x", "", "-1", "1.5"])
+def test_reminder_day_setting_rejects_bad_values(raw: str) -> None:
+    from spending.settings import parse_reminder_day
+
+    with pytest.raises(ImproperlyConfigured):
+        parse_reminder_day(raw)
+
+
+@pytest.mark.parametrize(("raw", "day"), [("1", 1), ("28", 28), (" 15 ", 15)])
+def test_reminder_day_setting_accepts_1_to_28(raw: str, day: int) -> None:
+    from spending.settings import parse_reminder_day
+
+    assert parse_reminder_day(raw) == day
+
+
+def test_valuations_stage_only_touches_the_named_connections(manual: Account) -> None:
+    other = _account(ConnectorType.MANUAL, "Synthetic Two")
+    for a in (manual, other):
+        ManualValuation.objects.create(account=a, as_of=DAY, amount=500, currency="GBP")
+    result = ValuationsStage().run(StageContext(connection_ids=(manual.connection_id,)))
+    assert (result.name, result.ok, dict(result.counts)) == (
+        "valuations",
+        True,
+        {"snapshots": 1, "removed": 0},
+    )
+    assert list(BalanceSnapshot.objects.values_list("account_id", flat=True)) == [manual.id]
+    result = ValuationsStage().run(StageContext())
+    assert result.counts["snapshots"] == 2
+    assert BalanceSnapshot.objects.count() == 2
+
+
+def test_reminder_task_uses_the_local_date(
+    manual: Account, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(timezone, "localdate", lambda: dt.date(2026, 12, 3))
+    result = ValuationRemindersTask().run(StageContext())
+    assert (result.name, result.ok, dict(result.counts)) == (
+        "valuation_reminders",
+        True,
+        {"reminders_queued": 1},
+    )
+    assert _keys() == [f"valuation_reminder:{manual.id}:2026-12"]

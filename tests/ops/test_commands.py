@@ -185,3 +185,16 @@ def test_sync_passes_until_to_the_context(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(stages, "SYNC_STAGES", [stage])
     call_command("sync", "--until", "2026-03-31")
     assert stage.seen[0].until == date(2026, 3, 31)
+
+
+def test_real_stage_lists_include_valuations_and_reminders() -> None:
+    assert [s.name for s in stages.SYNC_STAGES] == [
+        "ingest",
+        "normalise",
+        "balances",
+        "valuations",
+        "fx",
+        "transfers",
+        "flow_kind",
+    ]
+    assert [s.name for s in stages.DAILY_TASKS][-1] == "valuation_reminders"

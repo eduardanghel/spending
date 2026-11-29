@@ -628,7 +628,7 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
 - Modify: `insights/services/valuations.py` (`queue_valuation_reminders(*, today: date) -> int`)
 - Test: `tests/insights/test_valuations.py`, `tests/ops/test_commands.py`
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `SYNC_STAGES` names are `ingest, normalise, balances, valuations, fx, transfers,
     flow_kind`; `DAILY_TASKS` names end with `valuation_reminders`.
   - `queue_valuation_reminders(today=date(2026,11,1))` queues one
@@ -636,8 +636,8 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
     per active manual account without a November valuation, and returns that count; a
     second call returns 0; an account with a valuation on 2026-11-01 gets none; with
     `VALUATION_REMINDER_DAY=5` nothing is queued on 2026-11-04.
-- [ ] **Step 2:** FAIL. **Step 3:** implement. `terraform fmt -recursive infra`.
-- [ ] **Step 4:** `make check` — PASS. **Step 5: Commit** `Run valuations in the sync and remind monthly`.
+- [x] **Step 2:** FAIL. **Step 3:** implement. `terraform fmt -recursive infra`.
+- [x] **Step 4:** `make check` — PASS. **Step 5: Commit** `Run valuations in the sync and remind monthly`.
 
 ### Task 5.3: Acceptance checks for chunk 5
 
