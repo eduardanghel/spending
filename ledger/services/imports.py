@@ -15,6 +15,7 @@ from datetime import datetime
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db import connection as db_connection
 from django.utils import timezone
 
 from connections.connectors.base import AccountInfo
@@ -101,20 +102,19 @@ def _import(
 
     digest = hashlib.sha256(data).hexdigest()
     with transaction.atomic():
+        # Uploads of the same bytes run one after the other, whatever their target, so the
+        # check below sees a parallel upload's record once that upload commits.
+        _lock_file(digest)
         # A file seen before is reported as such wherever it was sent, before the checks
         # on where it can go: refusing it would hide that it's already in.
         earlier = _earlier_upload(digest)
-        if earlier is None:
-            connection = _resolve(statement, connection_id, new_institution)
-            # Again under the connection's lock: the same file may be uploading in
-            # parallel, and the check above can't see a row that isn't committed yet.
-            earlier = _earlier_upload(digest, connection)
         if earlier is not None:
             result = ImportResult(
                 statement.format, earlier.connection_id, earlier.id, True, False, dict(counts)
             )
             _log(result, len(data))
             return result
+        connection = _resolve(statement, connection_id, new_institution)
         record = _store(connection, statement, filename, data, now)
         accounts: dict[str, Account] = {}
         for account in statement.accounts:
@@ -168,12 +168,20 @@ def _existing(accounts: Mapping[str, Account], keys: Mapping[str, list[str]]) ->
     )
 
 
-def _earlier_upload(digest: str, connection: Connection | None = None) -> RawRecord | None:
-    """The first stored upload of a file with this SHA-256, on `connection` if given."""
-    records = RawRecord.objects.filter(kind=RawRecord.Kind.FILE, content_hash=digest)
-    if connection is not None:
-        records = records.filter(connection=connection)
-    return records.order_by("id").only("id", "connection_id").first()
+def _lock_file(digest: str) -> None:
+    """Hold a lock on this SHA-256 until the transaction ends, waiting for any holder."""
+    with db_connection.cursor() as cur:
+        cur.execute("select pg_advisory_xact_lock(hashtextextended('import:' || %s, 0))", [digest])
+
+
+def _earlier_upload(digest: str) -> RawRecord | None:
+    """The first stored upload of a file with this SHA-256, on any connection."""
+    return (
+        RawRecord.objects.filter(kind=RawRecord.Kind.FILE, content_hash=digest)
+        .order_by("id")
+        .only("id", "connection_id")
+        .first()
+    )
 
 
 def _resolve(statement: Statement, connection_id: int | None, new_institution: str) -> Connection:
