@@ -3,7 +3,7 @@
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime, tzinfo
 from decimal import Decimal
 from typing import Any
 
@@ -272,3 +272,73 @@ def parse_window(envelope: Mapping[str, Any]) -> ParsedWindow:
                 rejected.append(Rejected(index, err.reason))
             index += 1
     return ParsedWindow(account_id, since, until, rows, rejected)
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedBalance:
+    account_external_id: str
+    as_of: date  # the local day the balance is for, in the caller's time zone
+    amount: int  # minor units, as reported (the sign rule for cards is the stage's)
+    currency: str
+
+
+def _local_day(value: Any, tz: tzinfo) -> date | None:
+    """The date in `tz` of a stored date or ISO datetime. None when absent."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ValueError("balance date must be a string")
+    text = value.strip()
+    try:
+        if len(text) == 10:
+            return date.fromisoformat(text)
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        raise ValueError("balance has a bad date") from None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(tz).date()
+
+
+def _balance_currency(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError("balance has a bad currency")
+    try:
+        return currency_code(value.strip().upper())
+    except ValueError:
+        raise ValueError("balance has a bad currency") from None
+
+
+def parse_balance(
+    envelope: Mapping[str, Any], *, fetched_at: datetime, default_currency: str, tz: tzinfo
+) -> ParsedBalance | None:
+    """Parse one stored balance read. None when it carries no amount; a bad one raises.
+
+    `as_of` is the day in `tz` (Eddie's `settings.TIME_ZONE`) of `balanceAsOf`, else
+    `retrievedAt`, else when we fetched it.
+    """
+    account_id = envelope.get("account_id")
+    if not isinstance(account_id, str) or not account_id:
+        raise ValueError("balance envelope has no account_id")
+    body = envelope.get("body")
+    if not isinstance(body, Mapping):
+        raise ValueError("balance envelope has no body")
+    raw_amount = body.get("amount")
+    if raw_amount is None:
+        return None
+    if isinstance(raw_amount, bool) or not isinstance(raw_amount, str | int | Decimal):
+        raise ValueError("balance amount must be an exact decimal string")
+    currency = _balance_currency(body.get("currency") or default_currency)
+    try:
+        number = Decimal(str(raw_amount).strip())
+    except ArithmeticError:
+        raise ValueError("balance has a bad amount") from None
+    if not number.is_finite() or (number and number.adjusted() > _MAX_ADJUSTED):
+        raise ValueError("balance has a bad amount")
+    amount = minor_units(number, currency)
+    as_of = (
+        _local_day(body.get("balanceAsOf"), tz)
+        or _local_day(body.get("retrievedAt"), tz)
+        or fetched_at.astimezone(tz).date()
+    )
+    return ParsedBalance(account_id, as_of, amount, currency)

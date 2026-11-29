@@ -720,7 +720,7 @@ descriptor; that is withdrawn.)
 - Test: `tests/connections/domain/test_banksync_parse.py`, `tests/ledger/test_balances.py`
 
 **Interfaces:**
-- `parse_balance(envelope: Mapping[str, Any], *, fetched_at: datetime) -> ParsedBalance | None`
+- `parse_balance(envelope: Mapping[str, Any], *, fetched_at: datetime, default_currency: str) -> ParsedBalance | None`
   with `ParsedBalance(account_external_id: str, as_of: date, amount: int, currency: str)`;
   `as_of` is the local date (`settings.TIME_ZONE`) of `balanceAsOf`, else `retrievedAt`,
   else `fetched_at`.
@@ -730,9 +730,9 @@ descriptor; that is withdrawn.)
   `amount_reporting = amount` and `reporting_currency`, other currencies leave both empty
   for the FX stage. Marks `normalised_at`.
 
-- [ ] **Step 1: Write the failing tests** — `test_card_balance_is_negative`, `test_newest_record_of_the_day_wins`, `test_unchanged_balance_still_gets_a_daily_snapshot` (with task 1.4's store rule), `test_eur_snapshot_waits_for_fx`.
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5: Commit** — `Snapshot balances from stored BankSync reads`
+- [x] **Step 1: Write the failing tests** — `test_card_balance_is_negative`, `test_newest_record_of_the_day_wins`, `test_unchanged_balance_still_gets_a_daily_snapshot` (with task 1.4's store rule), `test_eur_snapshot_waits_for_fx`.
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5: Commit** — `Snapshot balances from stored BankSync reads`
 
 ### Task 3.5: The synthetic scenario and chunk 3 acceptance tests
 

@@ -13,6 +13,7 @@ from connections.connectors.registry import ConnectionFailure, ConnectorFactory,
 from connections.models import Connection
 from connections.services.ingest import ingest_connection
 from ledger.pipeline import StageContext, StageResult
+from ledger.services.balances import snapshot_balances
 from ledger.services.failures import record_connection_failure, record_connection_ok
 from ledger.services.normalise import normalise
 
@@ -140,6 +141,15 @@ class NormaliseStage:
 
     def run(self, ctx: StageContext) -> StageResult:
         return normalise(ctx, today=timezone.localdate())
+
+
+class BalancesStage:
+    """Turn stored balance reads into daily snapshots (spec S4.4)."""
+
+    name = "balances"
+
+    def run(self, ctx: StageContext) -> StageResult:
+        return snapshot_balances(ctx, today=timezone.localdate())
 
 
 class PlaceholderStage:
