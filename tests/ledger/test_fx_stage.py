@@ -523,7 +523,7 @@ def test_fx_rates_task_fails_when_frankfurter_is_down(
 
 def test_stage_lists_use_the_fx_stage_and_daily_task() -> None:
     assert [type(s) for s in stages.SYNC_STAGES if s.name == "fx"] == [FxStage]
-    assert [type(s) for s in stages.DAILY_TASKS] == [FxRatesTask]
+    assert [type(s) for s in stages.DAILY_TASKS if s.name == "fx_rates"] == [FxRatesTask]
 
 
 _FX_MODULES = [

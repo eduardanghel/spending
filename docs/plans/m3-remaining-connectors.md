@@ -606,7 +606,7 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
 - Produces: `snapshot_valuations(account_ids: Collection[int] | None = None) -> dict[str, int]`
   (counts `snapshots`, `removed`).
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `clean()` refuses an account on a BankSync connection and a currency other than the
     account's.
   - Saving a valuation of 12,345.67 GBP on 2026-10-31 through the admin writes
@@ -614,8 +614,8 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
     `amount_reporting` set (reporting currency GBP).
   - Deleting it removes the snapshot. A provider account's snapshots are never touched.
   - `snapshot_valuations()` twice gives the same rows.
-- [ ] **Step 2:** FAIL. **Step 3:** implement. **Step 4:** PASS.
-- [ ] **Step 5: Commit** `Turn manual valuations into balance snapshots`.
+- [x] **Step 2:** FAIL. **Step 3:** implement. **Step 4:** PASS.
+- [x] **Step 5: Commit** `Turn manual valuations into balance snapshots`.
 
 ### Task 5.2: The `valuations` stage and monthly reminders
 
@@ -628,7 +628,7 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
 - Modify: `insights/services/valuations.py` (`queue_valuation_reminders(*, today: date) -> int`)
 - Test: `tests/insights/test_valuations.py`, `tests/ops/test_commands.py`
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `SYNC_STAGES` names are `ingest, normalise, balances, valuations, fx, transfers,
     flow_kind`; `DAILY_TASKS` names end with `valuation_reminders`.
   - `queue_valuation_reminders(today=date(2026,11,1))` queues one
@@ -636,8 +636,8 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
     per active manual account without a November valuation, and returns that count; a
     second call returns 0; an account with a valuation on 2026-11-01 gets none; with
     `VALUATION_REMINDER_DAY=5` nothing is queued on 2026-11-04.
-- [ ] **Step 2:** FAIL. **Step 3:** implement. `terraform fmt -recursive infra`.
-- [ ] **Step 4:** `make check` — PASS. **Step 5: Commit** `Run valuations in the sync and remind monthly`.
+- [x] **Step 2:** FAIL. **Step 3:** implement. `terraform fmt -recursive infra`.
+- [x] **Step 4:** `make check` — PASS. **Step 5: Commit** `Run valuations in the sync and remind monthly`.
 
 ### Task 5.3: Acceptance checks for chunk 5
 
@@ -645,10 +645,10 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
 - Create: `tests/acceptance/test_valuations.py`
 - Modify: `tests/acceptance/test_pipeline.py` (expected stage list)
 
-- [ ] **Step 1:** `test_manual_valuation_on_staging`: a throwaway manual institution,
+- [x] **Step 1:** `test_manual_valuation_on_staging`: a throwaway manual institution,
   connection and pension account in `settings.REPORTING_CURRENCY`; a valuation for
   yesterday; run `valuations` and `fx` for that connection; assert one snapshot with
   `amount_reporting == amount`; run `valuation_reminders` for a day in the next month
   twice and assert exactly one new notification for the account. Clean up.
-- [ ] **Step 2:** the stage-list test expects the new order and `valuation_reminders`.
-- [ ] **Step 3:** `make check` — PASS. **Commit** `Check manual valuations on staging`.
+- [x] **Step 2:** the stage-list test expects the new order and `valuation_reminders`.
+- [x] **Step 3:** `make check` — PASS. **Commit** `Check manual valuations on staging`.

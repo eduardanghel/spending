@@ -1,0 +1,33 @@
+"""Stage wrappers for manual valuations: the sync stage and the daily reminder task."""
+
+from django.utils import timezone
+
+from connections.models import Account
+from insights.services.valuations import queue_valuation_reminders, snapshot_valuations
+from ledger.pipeline import StageContext, StageResult
+
+
+class ValuationsStage:
+    """Turn manual valuations into balance snapshots, for the named connections or all."""
+
+    name = "valuations"
+
+    def run(self, ctx: StageContext) -> StageResult:
+        account_ids = None
+        if ctx.connection_ids:
+            account_ids = list(
+                Account.objects.filter(connection_id__in=ctx.connection_ids).values_list(
+                    "pk", flat=True
+                )
+            )
+        return StageResult(self.name, True, snapshot_valuations(account_ids))
+
+
+class ValuationRemindersTask:
+    """Daily: nudge for any manual account still without this month's valuation."""
+
+    name = "valuation_reminders"
+
+    def run(self, ctx: StageContext) -> StageResult:
+        queued = queue_valuation_reminders(today=timezone.localdate())
+        return StageResult(self.name, True, {"reminders_queued": queued})

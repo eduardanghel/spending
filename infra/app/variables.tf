@@ -34,6 +34,16 @@ variable "time_zone" {
   description = "IANA time zone Eddie lives in. Sets the app's local day and the scheduler's clock, so a move is a variable change, not a code change."
 }
 
+variable "valuation_reminder_day" {
+  type        = number
+  default     = 1
+  description = "Day of the month (1 to 28) manual valuations start being chased."
+  validation {
+    condition     = var.valuation_reminder_day == floor(var.valuation_reminder_day) && var.valuation_reminder_day >= 1 && var.valuation_reminder_day <= 28
+    error_message = "valuation_reminder_day must be a whole number from 1 to 28."
+  }
+}
+
 variable "reporting_currency" {
   type        = string
   default     = "GBP"

@@ -25,11 +25,12 @@ provider "google-beta" {
 
 locals {
   common_env = {
-    ENVIRONMENT          = var.env
-    GOOGLE_CLOUD_PROJECT = var.project_id
-    SECRET_STORE         = "connections.secrets.SecretManagerStore"
-    TIME_ZONE            = var.time_zone
-    REPORTING_CURRENCY   = var.reporting_currency
+    ENVIRONMENT            = var.env
+    GOOGLE_CLOUD_PROJECT   = var.project_id
+    SECRET_STORE           = "connections.secrets.SecretManagerStore"
+    TIME_ZONE              = var.time_zone
+    REPORTING_CURRENCY     = var.reporting_currency
+    VALUATION_REMINDER_DAY = tostring(var.valuation_reminder_day)
   }
 
   # The database is reached through the Cloud SQL Auth Proxy sidecar on
