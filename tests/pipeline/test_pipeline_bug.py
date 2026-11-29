@@ -1,6 +1,7 @@
 """pipeline_bug: file a pipeline failure as a bug once, and stay quiet about repeats."""
 
 import importlib.util
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -43,20 +44,26 @@ class _FakeGh:
         fail: tuple[str, str] | None = None,
         listing: str = "[]",
         view: str = '{"comments": [], "labels": []}',
+        fail_times: int = 1_000_000,
     ) -> None:
         self.calls: list[tuple[str, ...]] = []
         self.fail = fail
+        self.fail_times = fail_times
         self.listing = listing
         self.view = view
+        self.created = ""
 
-    def __call__(self, *args: str) -> str:
+    def __call__(self, *args: str, tries: int = 1) -> str:
         self.calls.append(args)
-        if args[:2] == self.fail:
-            raise SystemExit(1)
+        if args[:2] == self.fail and self.fail_times > 0:
+            self.fail_times -= 1
+            raise pb.GhError(f"gh {' '.join(args[:2])} failed: HTTP 504")
         if args[:2] == ("issue", "view"):
             return self.view
         if args[:2] == ("issue", "list"):
             return self.listing
+        if args[:2] == ("issue", "create"):
+            return self.created
         return ""
 
     def __enter__(self) -> "_FakeGh":
@@ -142,7 +149,7 @@ def test_waiting_note_comes_before_the_label() -> None:
     with _FakeGh(fail=("issue", "comment")) as gh:
         try:
             pb.mark_waiting("o/r", "42", "7")
-        except SystemExit:
+        except pb.GhError:
             pass
         else:
             raise AssertionError("mark_waiting should stop when the comment fails")
@@ -250,3 +257,86 @@ def test_joining_the_bug_twice_comments_once() -> None:
     with _FakeGh(view=view) as gh:
         pb.join_bug("o/r", "7", "42")
     assert not any(c[:2] == ("issue", "comment") for c in gh.calls)
+
+
+class _FlakyRun:
+    """Stands in for subprocess.run: fails like gh on a 504 the first `fails` times."""
+
+    def __init__(self, fails: int) -> None:
+        self.fails = fails
+        self.calls = 0
+
+    def __call__(self, cmd: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        self.calls += 1
+        if self.calls <= self.fails:
+            raise subprocess.CalledProcessError(1, cmd, stderr="HTTP 504: 504 Gateway Timeout\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok\n")
+
+
+def test_gh_rides_out_a_passing_api_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A GitHub outage of a minute or two (504s from GraphQL) is what usually fails a pass,
+    # so the bug filer can't give up on the first 504 as well.
+    run = _FlakyRun(fails=2)
+    monkeypatch.setattr(pb.subprocess, "run", run)
+    monkeypatch.setattr(pb.time, "sleep", lambda s: None)
+    assert pb.gh("issue", "list") == "ok"
+    assert run.calls == 3
+
+
+def test_gh_reports_gh_message_when_every_try_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _FlakyRun(fails=99)
+    monkeypatch.setattr(pb.subprocess, "run", run)
+    monkeypatch.setattr(pb.time, "sleep", lambda s: None)
+    with pytest.raises(pb.GhError, match="gh issue list failed: HTTP 504"):
+        pb.gh("issue", "list")
+    assert run.calls == pb.GH_TRIES
+
+
+def test_gh_with_one_try_does_not_repeat(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _FlakyRun(fails=1)
+    monkeypatch.setattr(pb.subprocess, "run", run)
+    monkeypatch.setattr(pb.time, "sleep", lambda s: None)
+    with pytest.raises(pb.GhError):
+        pb.gh("issue", "create", tries=1)
+    assert run.calls == 1
+
+
+def _create_main(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bugs_after_failure: list[object]
+) -> None:
+    err = tmp_path / "err.txt"
+    err.write_text("orchestrate: pass exited 1 three times in a row\n")
+    log = tmp_path / "log.txt"
+    log.write_text("log line\n")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("DRY_RUN", "false")
+    monkeypatch.setattr(pb.time, "sleep", lambda s: None)
+    reads = iter([[], bugs_after_failure])
+    monkeypatch.setattr(pb, "open_bugs", lambda repo: next(reads))
+    monkeypatch.setattr(pb, "datetime", type("D", (), {"now": staticmethod(lambda tz: NOW)}))
+    argv = ["pipeline_bug.py", "--step", "orchestrate", "--error-file", str(err)]
+    argv += ["--log-file", str(log), "--run-url", "https://run/1"]
+    monkeypatch.setattr(sys, "argv", argv)
+    pb.main()
+
+
+def test_failed_create_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with _FakeGh(fail=("issue", "create"), fail_times=1) as gh:
+        gh.created = "https://github.com/o/r/issues/12"
+        _create_main(monkeypatch, tmp_path, [])
+    assert capsys.readouterr().out == "12\n"
+    assert len([c for c in gh.calls if c[:2] == ("issue", "create")]) == 2
+
+
+def test_failed_create_that_landed_is_not_filed_twice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A 504 doesn't say whether GitHub made the issue. If the bug is there when we look
+    # again, that's the one: a second create would be a duplicate.
+    landed = _bug(0, "orchestrate:orchestrate: pass exited 1 three times in a row", 13)
+    with _FakeGh(fail=("issue", "create"), fail_times=1) as gh:
+        _create_main(monkeypatch, tmp_path, [landed])
+    assert capsys.readouterr().out == "13\n"
+    assert len([c for c in gh.calls if c[:2] == ("issue", "create")]) == 1
