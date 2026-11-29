@@ -7,13 +7,20 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.conf import settings
-from django.db.models import Max, Q
+from django.db.models import Max, Min, Q
 
 from connections.models import Account, BalanceSnapshot
 from insights.domain import debt, subscriptions
 from insights.domain.budgets import BudgetLine, budget_lines, percent
 from insights.domain.debt import Projection, Terms
-from insights.domain.networth import GROUP_OF, AccountMeta, NetWorthDay, SnapshotPoint, series
+from insights.domain.networth import (
+    GROUP_OF,
+    AccountMeta,
+    NetWorthDay,
+    SnapshotPoint,
+    series,
+    thin,
+)
 from insights.models import Budget, Subscription
 from ledger import selectors as ledger_selectors
 from ledger.domain.totals import (
@@ -54,6 +61,60 @@ def net_worth(
     )
     points = [SnapshotPoint(*row) for row in rows]
     return series(points, metas, start=start, end=end, currency=settings.REPORTING_CURRENCY)
+
+
+@dataclass(frozen=True, slots=True)
+class Amount:
+    amount: int
+    currency: str
+
+
+@dataclass(frozen=True, slots=True)
+class NetWorthPoint:
+    day: date
+    total: int
+    currency: str
+    unconverted: int
+
+
+@dataclass(frozen=True, slots=True)
+class NetWorthLatest:
+    day: date
+    by_group: dict[str, Amount]
+    by_country: dict[str, Amount]
+    unconverted: int
+
+
+@dataclass(frozen=True, slots=True)
+class NetWorthReport:
+    currency: str
+    series: list[NetWorthPoint]  # thinned for long ranges
+    latest: NetWorthLatest | None  # the last day of the unthinned series
+
+
+def net_worth_report(range_key: str, today: date) -> NetWorthReport:
+    """Net worth over one of `RANGES`, ending today. `all` starts at the first snapshot."""
+    currency = settings.REPORTING_CURRENCY
+    days_back = RANGES[range_key]
+    if days_back is not None:
+        start = today - timedelta(days=days_back)
+    else:
+        first = BalanceSnapshot.objects.aggregate(m=Min("as_of"))["m"]
+        if first is None or first > today:
+            return NetWorthReport(currency, [], None)
+        start = first
+    days = net_worth(start, today)
+    last = days[-1]
+    return NetWorthReport(
+        currency,
+        [NetWorthPoint(d.day, d.total, currency, d.unconverted) for d in thin(days)],
+        NetWorthLatest(
+            last.day,
+            {k: Amount(v, currency) for k, v in last.by_group.items()},
+            {k: Amount(v, currency) for k, v in last.by_country.items()},
+            last.unconverted,
+        ),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,12 +422,6 @@ class BudgetItem:
 
 
 @dataclass(frozen=True, slots=True)
-class Amount:
-    amount: int
-    currency: str
-
-
-@dataclass(frozen=True, slots=True)
 class SummaryReport:
     month: date
     currency: str
@@ -513,3 +568,34 @@ def widget(today: date) -> Widget:
         budget_percent=percent(s.totals.spend, limit_sum) if limit_sum > 0 else None,
         top_categories=_top(s, WIDGET_CATEGORY_COUNT),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class SubscriptionLine:
+    id: int
+    merchant: str
+    interval_days: int
+    typical_amount: int
+    currency: str
+    last_seen: date
+    status: str
+    price_rise_pending: bool
+    monthly_equivalent: int
+
+
+def subscriptions_list() -> list[SubscriptionLine]:
+    """Every subscription, by merchant then id."""
+    return [
+        SubscriptionLine(
+            id=s.id,
+            merchant=s.merchant,
+            interval_days=s.interval_days,
+            typical_amount=s.typical_amount,
+            currency=s.currency,
+            last_seen=s.last_seen,
+            status=s.status,
+            price_rise_pending=s.price_rise_pending,
+            monthly_equivalent=subscriptions.monthly_equivalent(s.typical_amount, s.interval_days),
+        )
+        for s in Subscription.objects.order_by("merchant", "id")
+    ]

@@ -2,7 +2,7 @@ import random
 from collections.abc import Sequence
 from datetime import date, timedelta
 
-from insights.domain.networth import AccountMeta, NetWorthDay, SnapshotPoint, series
+from insights.domain.networth import AccountMeta, NetWorthDay, SnapshotPoint, series, thin
 
 D = date(2026, 1, 1)
 
@@ -142,3 +142,26 @@ def test_breakdowns_sum_to_total() -> None:
             assert d.unconverted <= d.accounts
         got = run(points, accounts, start=0, end=20)
         assert got == [oracle(points, accounts, day(n)) for n in range(21)]
+
+
+def _days(start: date, n: int) -> list[NetWorthDay]:
+    return [NetWorthDay(start + timedelta(days=i), i, {}, {}, 1, 0) for i in range(n)]
+
+
+def test_thin_leaves_a_year_alone() -> None:
+    days = _days(date(2025, 11, 29), 367)  # spans 366 days
+    assert thin(days) == days
+
+
+def test_thin_keeps_sundays_and_last_day() -> None:
+    days = _days(date(2025, 11, 28), 368)  # spans 367 days
+    kept = thin(days)
+    assert all(d.day.weekday() == 6 for d in kept[:-1])
+    assert kept[-1] == days[-1]
+    assert len(kept) == sum(1 for d in days if d.day.weekday() == 6) + (
+        0 if days[-1].day.weekday() == 6 else 1
+    )
+
+
+def test_thin_empty() -> None:
+    assert thin([]) == []

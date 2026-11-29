@@ -763,8 +763,8 @@ the Apple sign-in settings, then clear the first inbox.
 **Interfaces:**
 - Produces: `GET /api/v1/net-worth?range=1m|3m|1y|all` gives `{series: [{day, total}], latest: {by_group, by_country}}`, thinned to weekly (Sundays plus the last day) beyond 1y. `GET /api/v1/debts`, `GET /api/v1/subscriptions` (`{id, merchant, interval_days, typical{...}, last_seen, status, price_rise_pending, monthly_equivalent}`, where `monthly_equivalent` is `typical × 30 // interval_days` in integer minor units, labelled approximate in the schema). `GET /api/v1/trips` gives `{id, name, start, end, countries, spend{...}, unconverted}`.
 
-- [ ] **Step 1: Write failing tests**: `test_net_worth_range_and_thinning`, `test_bad_range_400`, `test_debts_payload`, `test_subscription_monthly_equivalent_integer`, `test_trip_spend_equals_totals`. Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Regenerate** `openapi.yaml` (`make schema`) and commit "Serve net worth, debts, subscriptions and trips".
+- [x] **Step 1: Write failing tests**: `test_net_worth_range_and_thinning`, `test_bad_range_400`, `test_debts_payload`, `test_subscription_monthly_equivalent_integer`, `test_trip_spend_equals_totals`. Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Regenerate** `openapi.yaml` (`make schema`) and commit "Serve net worth, debts, subscriptions and trips".
 
 ### Task 12.3: Acceptance
 

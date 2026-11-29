@@ -14,8 +14,11 @@ from rest_framework.views import APIView
 from insights import selectors
 from insights.api.serializers import (
     BudgetsSerializer,
+    DebtSerializer,
+    NetWorthSerializer,
     ReviewItemSerializer,
     ReviewPageSerializer,
+    SubscriptionSerializer,
     SummarySerializer,
     WidgetSerializer,
 )
@@ -96,3 +99,31 @@ class ReviewView(APIView):
                 "results": ReviewItemSerializer(page, many=True).data,
             }
         )
+
+
+class NetWorthView(APIView):
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("range", str, enum=list(selectors.RANGES), description="Default 1m.")
+        ],
+        responses=NetWorthSerializer,
+        operation_id="net_worth",
+    )
+    def get(self, request: Request) -> Response:
+        range_key = request.query_params.get("range", "1m")
+        if range_key not in selectors.RANGES:
+            raise ValidationError({"range": f"Must be one of {', '.join(selectors.RANGES)}."})
+        report = selectors.net_worth_report(range_key, timezone.localdate())
+        return Response(NetWorthSerializer(report).data)
+
+
+class DebtsView(APIView):
+    @extend_schema(responses=DebtSerializer(many=True), operation_id="debts")
+    def get(self, request: Request) -> Response:
+        return Response(DebtSerializer(selectors.debts(timezone.localdate()), many=True).data)
+
+
+class SubscriptionsView(APIView):
+    @extend_schema(responses=SubscriptionSerializer(many=True), operation_id="subscriptions")
+    def get(self, request: Request) -> Response:
+        return Response(SubscriptionSerializer(selectors.subscriptions_list(), many=True).data)

@@ -16,7 +16,7 @@ from django.db.models import Q, QuerySet
 
 from connections.models import Account, BalanceSnapshot
 from ledger.domain.totals import BOOKED, TotalRow, Totals, totals
-from ledger.models import FlowKind, Transaction
+from ledger.models import FlowKind, Transaction, Trip
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,3 +199,48 @@ def transactions(
     if q:
         rows = rows.filter(Q(merchant__icontains=q) | Q(description__icontains=q))
     return rows
+
+
+# --- trips ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class TripLine:
+    id: int
+    name: str
+    start: date
+    end: date | None
+    countries: list[str]
+    spend: int
+    currency: str
+    unconverted: int
+
+
+def trips() -> list[TripLine]:
+    """Every trip, newest first, with spend in the reporting currency from `totals`."""
+    currency = settings.REPORTING_CURRENCY
+    rows: dict[int, list[TotalRow]] = defaultdict(list)
+    values = Transaction.objects.filter(trip__isnull=False).values_list(
+        "trip_id",
+        "amount_reporting",
+        "reporting_currency",
+        "amount",
+        "flow_kind",
+        "status",
+        "needs_review",
+    )
+    for trip_id, reporting, reporting_cur, amount, kind, status, review in values:
+        rows[trip_id].append(TotalRow(reporting, reporting_cur, amount, kind, status, review))
+    return [
+        TripLine(
+            id=t.pk,
+            name=t.name,
+            start=t.start,
+            end=t.end,
+            countries=list(t.countries),
+            spend=(result := totals(rows.get(t.pk, []), currency=currency)).spend,
+            currency=currency,
+            unconverted=result.unconverted,
+        )
+        for t in Trip.objects.order_by("-start", "-id")
+    ]

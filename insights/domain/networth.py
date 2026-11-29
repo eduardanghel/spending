@@ -98,3 +98,19 @@ def series(
             by_country[account.country] = by_country.get(account.country, 0) + amount
         result.append(NetWorthDay(today, total, by_group, by_country, counted, unconverted))
     return result
+
+
+THIN_AFTER_DAYS = 366
+_SUNDAY = 6
+
+
+def thin(days: list[NetWorthDay]) -> list[NetWorthDay]:
+    """Weekly points for a long series: only Sundays and the last day.
+
+    A series spanning no more than `THIN_AFTER_DAYS` days is returned as it is.
+    """
+    if not days or (days[-1].day - days[0].day).days <= THIN_AFTER_DAYS:
+        return days
+    kept = [d for d in days[:-1] if d.day.weekday() == _SUNDAY]
+    kept.append(days[-1])
+    return kept

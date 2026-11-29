@@ -9,6 +9,7 @@ from insights.domain.subscriptions import (
     detect,
     is_ended,
     is_overdue,
+    monthly_equivalent,
     new_charge_size,
 )
 
@@ -234,3 +235,11 @@ def test_new_charge_size_picks_largest_same_folded_merchant() -> None:
 def test_new_charge_size_none_without_a_match() -> None:
     assert new_charge_size("gym club", []) is None
     assert new_charge_size("gym club", [("Other", 3500), ("", 100)]) is None
+
+
+@pytest.mark.parametrize(
+    ("amount", "interval", "expected"),
+    [(999, 30, 999), (1000, 7, 4285), (36500, 365, 3000), (1000, 91, 329), (1, 365, 0)],
+)
+def test_monthly_equivalent_floors_to_integer(amount: int, interval: int, expected: int) -> None:
+    assert monthly_equivalent(amount, interval) == expected

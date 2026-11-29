@@ -133,6 +133,47 @@ paths:
                 items:
                   $ref: '#/components/schemas/ConnectionHealth'
           description: ''
+  /api/v1/debts:
+    get:
+      operationId: debts
+      tags:
+      - debts
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Debt'
+          description: ''
+  /api/v1/net-worth:
+    get:
+      operationId: net_worth
+      parameters:
+      - in: query
+        name: range
+        schema:
+          type: string
+          enum:
+          - 1m
+          - 1y
+          - 3m
+          - all
+        description: Default 1m.
+      tags:
+      - net-worth
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NetWorth'
+          description: ''
   /api/v1/review:
     get:
       operationId: review
@@ -157,6 +198,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReviewPage'
+          description: ''
+  /api/v1/subscriptions:
+    get:
+      operationId: subscriptions
+      tags:
+      - subscriptions
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Subscription'
           description: ''
   /api/v1/summary:
     get:
@@ -232,6 +289,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaginatedTransactionList'
+          description: ''
+  /api/v1/trips:
+    get:
+      operationId: trips
+      tags:
+      - trips
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Trip'
           description: ''
   /api/v1/widget:
     get:
@@ -405,6 +478,95 @@ components:
       - last_error_code
       - last_synced_at
       - status
+    Debt:
+      type: object
+      properties:
+        account_id:
+          type: integer
+        name:
+          type: string
+        owed:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        terms:
+          allOf:
+          - $ref: '#/components/schemas/DebtTerms'
+          nullable: true
+          readOnly: true
+        monthly_payment:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        projection:
+          allOf:
+          - $ref: '#/components/schemas/DebtProjection'
+          nullable: true
+          readOnly: true
+        promo_warning:
+          type: boolean
+      required:
+      - account_id
+      - monthly_payment
+      - name
+      - owed
+      - projection
+      - promo_warning
+      - terms
+    DebtProjection:
+      type: object
+      properties:
+        payoff_on:
+          type: string
+          format: date
+          nullable: true
+        months:
+          type: integer
+          nullable: true
+        balance_at_promo_end:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        total_interest:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+      required:
+      - balance_at_promo_end
+      - months
+      - payoff_on
+      - total_interest
+    DebtTerms:
+      type: object
+      properties:
+        apr:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          nullable: true
+        promo_apr:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          nullable: true
+        promo_ends_on:
+          type: string
+          format: date
+          nullable: true
+        min_payment:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+      required:
+      - apr
+      - min_payment
+      - promo_apr
+      - promo_ends_on
     FlowKindEnum:
       enum:
       - spend
@@ -459,6 +621,63 @@ components:
       required:
       - amount
       - currency
+    NetWorth:
+      type: object
+      properties:
+        currency:
+          type: string
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/NetWorthPoint'
+        latest:
+          allOf:
+          - $ref: '#/components/schemas/NetWorthLatest'
+          nullable: true
+      required:
+      - currency
+      - latest
+      - series
+    NetWorthLatest:
+      type: object
+      properties:
+        day:
+          type: string
+          format: date
+        by_group:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/Money'
+          readOnly: true
+        by_country:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/Money'
+          readOnly: true
+        unconverted:
+          type: integer
+      required:
+      - by_country
+      - by_group
+      - day
+      - unconverted
+    NetWorthPoint:
+      type: object
+      properties:
+        day:
+          type: string
+          format: date
+        total:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        unconverted:
+          type: integer
+      required:
+      - day
+      - total
+      - unconverted
     PaginatedTransactionList:
       type: object
       required:
@@ -558,6 +777,55 @@ components:
       - count
       - next
       - results
+    Subscription:
+      type: object
+      properties:
+        id:
+          type: integer
+        merchant:
+          type: string
+        interval_days:
+          type: integer
+        typical:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        last_seen:
+          type: string
+          format: date
+        status:
+          $ref: '#/components/schemas/SubscriptionStatusEnum'
+        price_rise_pending:
+          type: boolean
+        monthly_equivalent:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+          description: 'Approximate: typical amount x 30 / interval_days, rounded
+            down (30-day month).'
+      required:
+      - id
+      - interval_days
+      - last_seen
+      - merchant
+      - monthly_equivalent
+      - price_rise_pending
+      - status
+      - typical
+    SubscriptionStatusEnum:
+      enum:
+      - new
+      - active
+      - dismissed
+      - ended
+      type: string
+      description: |-
+        * `new` - new
+        * `active` - active
+        * `dismissed` - dismissed
+        * `ended` - ended
     Summary:
       type: object
       properties:
@@ -732,6 +1000,39 @@ components:
       description: |-
         * `pending` - Pending
         * `booked` - Booked
+    Trip:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        start:
+          type: string
+          format: date
+        end:
+          type: string
+          format: date
+          nullable: true
+        countries:
+          type: array
+          items:
+            type: string
+        spend:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        unconverted:
+          type: integer
+      required:
+      - countries
+      - end
+      - id
+      - name
+      - spend
+      - start
+      - unconverted
     Widget:
       type: object
       properties:
