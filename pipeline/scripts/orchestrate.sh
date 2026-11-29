@@ -162,6 +162,14 @@ file_bug() {  # $1 = step, $2 = error file, $3 = log file, $4 = related number (
 # is skipped until its bug closes.
 open_steps=""
 side_step_ok() { ! grep -qxF "$1" <<<"$open_steps"; }
+# Whether issue $2 is the open pipeline bug for step $1. The marker that counts is the
+# last one in the body, as in pipeline_bug.py: earlier ones can come from quoted logs.
+own_bug() {  # $1 = step, $2 = issue number
+  [ -n "$2" ] && snap -e --argjson n "$2" --arg s "$1" '
+    [.issues[] | select(.number == $n and any(.labels[]; .name == "pipeline"))
+     | [(.body // "") | scan("<!-- pipeline-failure: ([^:]*):")] | last | .[0]]
+    | index($s) != null' >/dev/null
+}
 
 if [ "${AGENTS_PAUSED:-false}" = true ]; then log "paused (repo variable AGENTS_PAUSED=true)"; exit 0; fi
 
@@ -569,7 +577,7 @@ classify_pr() {  # $1 = PR
 # The merge queue picked this PR. Unless Eddie left feedback no review has read, it merges
 # and deploys, and always ends the pass.
 merge_pr() {  # $1 = PR, $2 = the files it changes
-  local pr="$1" info sha seen linked unread title why err bug branch issue
+  local pr="$1" info sha seen linked unread title why err bug branch issue rc
   info=$(snap --argjson n "$pr" '.prs[] | select(.number == $n)')
   sha=$(jq -r .headRefOid <<<"$info")
   # Feedback from Eddie that no review has read yet: it landed after the last review
@@ -590,17 +598,6 @@ merge_pr() {  # $1 = PR, $2 = the files it changes
   act gh pr merge "$pr" -R "$R" --merge --delete-branch --match-head-commit "$sha" \
     --subject "$title (#$pr)" --body "${why:-Merged after CI and an independent agent review.}"
   # The merge has happened, so nothing here may stop the pass before the deploy.
-  if ! side_step_ok collect-followups; then
-    log "not collecting follow-ups from #$pr while its pipeline bug is open"
-  elif [ "$DRY_RUN" != true ]; then
-    err=$(mktemp)
-    if ! python3 -I "$HERE/collect-followups.py" "$pr" 2>"$err"; then
-      cat "$err" >&2
-      { echo "collect-followups: collect-followups.py failed"; echo; cat "$err"; } > "$err.error"
-      bug=$(file_bug collect-followups "$err.error" "$err") || bug="(couldn't file one)"
-      log "couldn't collect follow-ups from #$pr; pipeline bug #$bug"
-    fi
-  fi
   branch=$(jq -r .headRefName <<<"$info")
   if [[ "$branch" =~ ^claude/issue-([0-9]+)$ ]]; then
     issue="${BASH_REMATCH[1]}"
@@ -610,6 +607,23 @@ merge_pr() {  # $1 = PR, $2 = the files it changes
       act gh issue edit "$issue" -R "$R" --add-label verifying --remove-label ready
       act gh issue comment "$issue" -R "$R" --body "Merged in #$pr. It will be verified on staging after the deploy."
       # A corrections file in Eddie's correction is applied by step 3 on a later pass.
+    fi
+  fi
+  # After the verifying label, so a fix for this step that fails again reopens its bug.
+  # The step's own fix runs it despite the open bug: its merge is the test of the fix, and
+  # skipping it would lose that PR's follow-ups for good.
+  if ! side_step_ok collect-followups && ! own_bug collect-followups "${issue:-}"; then
+    log "not collecting follow-ups from #$pr while its pipeline bug is open"
+  elif [ "$DRY_RUN" = true ]; then
+    log "→ python3 collect-followups.py $pr"
+  else
+    err=$(mktemp)
+    rc=0; python3 -I "$HERE/collect-followups.py" "$pr" 2>"$err" || rc=$?
+    cat "$err" >&2   # either way: a retry that then succeeded still says what failed
+    if [ "$rc" -ne 0 ]; then
+      { echo "collect-followups: collect-followups.py failed"; echo; cat "$err"; } > "$err.error"
+      bug=$(file_bug collect-followups "$err.error" "$err") || bug="(couldn't file one)"
+      log "couldn't collect follow-ups from #$pr; pipeline bug #$bug"
     fi
   fi
   # Docs-only merges (plans, spec amendments) ship nothing, so skip the deploy.
