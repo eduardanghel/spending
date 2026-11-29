@@ -122,6 +122,21 @@ def test_convert_uses_the_target_currencys_minor_unit(
     assert convert(money, rate, to) == Money(minor, to)
 
 
+@pytest.mark.parametrize("currency", ["GBP", "EUR"])
+def test_same_currency_rate_must_be_one(currency: str) -> None:
+    money = Money(1234, currency)
+    assert convert(money, Decimal("1"), currency) == money
+    assert convert(money, Decimal("1.0000000000"), currency) == money
+    for rate in (Decimal("0.9999999999"), Decimal("1.0000000001"), Decimal("2")):
+        with pytest.raises(ValueError, match="same currency"):
+            convert(money, rate, currency)
+
+
+def test_negative_half_unit_tie() -> None:
+    # -1500 bani is -15 RON; at 0.215 that is -3.225 GBP, so -322.5p, which ties to -322.
+    assert convert(Money(-1500, "RON"), Decimal("0.215"), "GBP") == Money(-322, "GBP")
+
+
 @pytest.mark.parametrize("to", ["gbp", "ZZZ", "XAU", ""])
 def test_convert_rejects_a_bad_target(to: str) -> None:
     with pytest.raises(ValueError):

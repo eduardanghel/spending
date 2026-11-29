@@ -129,12 +129,15 @@ def convert(money: Money, rate: Decimal, to: str) -> Money:
 
     `rate` is how many units of `to` one *major* unit of `money.currency` buys. It must
     be a `Decimal` (floats and ints raise TypeError) and finite and greater than zero
-    (ValueError). The result is in `to`'s own minor units, whatever its exponent.
+    (ValueError). Converting into the same currency is allowed only at rate 1 (ValueError
+    otherwise). The result is in `to`'s own minor units, whatever its exponent.
     """
     if not isinstance(rate, Decimal):
         raise TypeError(f"rate must be Decimal, got {type(rate).__name__}")
     if not rate.is_finite() or rate <= 0:
         raise ValueError(f"rate must be finite and > 0, got {rate}")
+    if money.currency == to and rate != 1:
+        raise ValueError(f"same currency ({to}) must convert at rate 1, got {rate}")
     shift = minor_exponent(to) - minor_exponent(money.currency)
     # Enough precision that the product is exact, so quantize is the only rounding.
     with localcontext(prec=_EXACT_PRECISION):

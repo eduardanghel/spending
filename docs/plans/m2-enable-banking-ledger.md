@@ -839,9 +839,9 @@ final `quantize`.)
 **Interfaces:** `convert(money, rate, to)` unchanged in signature. `money.currency == to`
 with `rate != 1` raises `ValueError`.
 
-- [ ] **Step 1: Failing tests** — `test_same_currency_rate_must_be_one` (for GBP and for EUR), `test_negative_half_unit_tie` (`Money(-1500, "RON")` at `Decimal("0.215")` into GBP → `-322`).
-- [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5:** Fix architecture §4 to match the code: `==` across currencies is False, ordering isn't defined, `+`/`-` raise `CurrencyMismatch` (M1 follow-up). Commit — `Refuse same-currency conversions at a rate other than 1`.
+- [x] **Step 1: Failing tests** — `test_same_currency_rate_must_be_one` (for GBP and for EUR), `test_negative_half_unit_tie` (`Money(-1500, "RON")` at `Decimal("0.215")` into GBP → `-322`).
+- [x] **Step 2–4:** fail, implement, pass.
+- [x] **Step 5:** Fix architecture §4 to match the code: `==` across currencies is False, ordering isn't defined, `+`/`-` raise `CurrencyMismatch` (M1 follow-up). Commit — `Refuse same-currency conversions at a rate other than 1`.
 
 ### Task 4.2: Frankfurter client and the pure FX rules
 

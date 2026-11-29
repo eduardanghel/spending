@@ -85,8 +85,9 @@ Money is always an `int` of minor units plus an ISO 4217 code. Never `float`.
   `currency_check()`, live in `spending/constraints.py`.
 - **In Python:** `spending.money.Money`, a frozen dataclass `Money(minor: int, currency: str)`.
   Its constructor rejects non-`int` amounts (including `bool` and `float`) and codes that
-  aren't ISO 4217 currencies with a minor unit. Adding or comparing two `Money` values with different
-  currencies raises `CurrencyMismatch`.
+  aren't ISO 4217 currencies with a minor unit. `==` between two currencies is just False,
+  and ordering (`<`, `>`) isn't defined. Adding or subtracting two `Money` values with
+  different currencies raises `CurrencyMismatch`.
 - **Minor-unit exponents** come from `spending.money.minor_exponent(currency)`, which reads
   the ISO 4217 list shipped by the `iso4217` package: 0 for JPY, 3 for KWD, 4 for CLF, 2 for
   GBP. There is no table of our own, and a code that isn't in the list is refused, never
