@@ -91,6 +91,19 @@ def occurrences(rows: Sequence[StatementRow]) -> list[int]:
     return result
 
 
+def card_original(
+    amount: int, magnitude: int, currency: str, row_currency: str
+) -> tuple[int | None, str]:
+    """A card row's own purchase amount, signed like the row, and its currency.
+
+    `(None, "")` when it adds nothing: the currency is the row's own, or either side is
+    zero. A zero on one side can't carry a sign, and the database refuses a mismatch.
+    """
+    if not currency or currency == row_currency or amount == 0 or magnitude == 0:
+        return None, ""
+    return (magnitude if amount > 0 else -magnitude), currency
+
+
 def check_running_total(opening: int, rows: Sequence[int], closing: int) -> bool:
     """True when the opening balance plus every amount is exactly the closing balance."""
     return opening + sum(rows) == closing

@@ -449,7 +449,7 @@ sums lines):
 | 08.10.2026 | 09.10.2026 | Kiosk Bern | 4.50 | CHF | 4.50 | |
 | 11.10.2026 | 11.10.2026 | Payment received | 300.00 | CHF | | 300.00 |
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - Detection: `card.csv` and a BOM + CRLF copy without the `sep=` line both detect; a
     Swisscard header does not.
   - Five rows; amounts `[-2000, -5000, -450, -450, +30000]`; booked/value dates as above;
@@ -460,9 +460,9 @@ sums lines):
   - A row with both Debit and Credit is `Rejected("ambiguous_direction")`; neither is
     `bad_row`; the `Total` lines are not rows.
   - A header-only file raises `no_accounts`.
-- [ ] **Step 2:** FAIL. **Step 3:** implement with stdlib `csv` (`delimiter=";"`),
+- [x] **Step 2:** FAIL. **Step 3:** implement with stdlib `csv` (`delimiter=";"`),
   decoding `utf-8-sig` first and `latin-1` on failure. Account key from `Account number`.
-- [ ] **Step 4:** PASS. **Step 5: Commit** `Import UBS card CSV exports`.
+- [x] **Step 4:** PASS. **Step 5: Commit** `Import UBS card CSV exports`.
 
 ### Task 3.4: Swisscard CSV importer
 
