@@ -534,12 +534,12 @@ Balance `$30.00 $34.56`, Total Securities `$900.00 $1,000.00`, Portfolio Value
 `$1,080.00 $1,234.56`; an empty Account Activity page. Variant `bad_total.pdf`
 (Portfolio Value `$1,234.57`).
 
-- [ ] **Step 1:** write the generators (fonts: the built-in Helvetica; positions chosen so
+- [x] **Step 1:** write the generators (fonts: the built-in Helvetica; positions chosen so
   columns align as in R§3). Test `test_fixtures_are_current`: regenerating into a temp dir
   gives text (via `pdfplumber`) equal to the committed files' text.
-- [ ] **Step 2:** `uv run python tests/fixtures/alpian_pdf/make_fixtures.py` and the
+- [x] **Step 2:** `uv run python tests/fixtures/alpian_pdf/make_fixtures.py` and the
   Robinhood one; `uv run pytest tests/connections/test_pdf_fixtures.py -v` — PASS.
-- [ ] **Step 3: Commit** `Generate synthetic PDF statements for the importers`
+- [x] **Step 3: Commit** `Generate synthetic PDF statements for the importers`
   (Ruling for `pdfplumber` in the PR summary).
 
 ### Task 4.2: Alpian PDF importer
