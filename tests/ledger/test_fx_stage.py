@@ -121,7 +121,16 @@ def _run(http: httpx.Client, today: date, **ctx: Any) -> tuple[bool, dict[str, i
 
 def _counts(**nonzero: int) -> dict[str, int]:
     base = dict.fromkeys(
-        ["converted_same", "converted_ecb", "no_rate", "waiting", "kept", "rates_written"], 0
+        [
+            "converted_same",
+            "converted_card",
+            "converted_ecb",
+            "no_rate",
+            "waiting",
+            "kept",
+            "rates_written",
+        ],
+        0,
     )
     return base | nonzero
 
@@ -187,6 +196,67 @@ def test_changing_the_reporting_currency_reconverts() -> None:
     assert _fx(gbp) == (-1251, "EUR", Decimal("1.2500000000"), "ecb")
     snap.refresh_from_db()
     assert (snap.amount_reporting, snap.reporting_currency) == (1251, "EUR")
+
+
+def _card_row(acc: Account) -> Transaction:
+    return _txn(acc, -2000, "CHF", FRI, original_amount=-1800, original_currency="GBP")
+
+
+def test_a_card_row_uses_its_own_amount_with_no_rate_fetch() -> None:
+    row = _card_row(_account("CHF"))
+    ok, counts = _run(_no_fetch(), MON)
+    assert ok
+    assert counts == _counts(converted_card=1)
+    assert _fx(row) == (-1800, "GBP", Decimal("0.9000000000"), "card")
+    # A second run changes nothing.
+    assert _run(_no_fetch(), MON) == (True, _counts())
+    assert _fx(row) == (-1800, "GBP", Decimal("0.9000000000"), "card")
+
+
+@override_settings(REPORTING_CURRENCY="EUR")
+def test_a_card_row_converted_for_another_reporting_currency_reconverts_at_ecb() -> None:
+    row = _card_row(_account("CHF"))
+    row.amount_reporting, row.reporting_currency = -1800, "GBP"
+    row.fx_rate, row.fx_source = Decimal("0.9"), "card"
+    row.save()
+    # CHF -> EUR is 1.05: -2000 centimes * 1.05 = -2100 euro cents.
+    _seed("CHF", "EUR", "1.0500000000", FRI - timedelta(days=7), MON)
+    ok, counts = _run(_no_fetch(), MON)
+    assert ok
+    assert counts == _counts(converted_ecb=1)
+    assert _fx(row) == (-2100, "EUR", Decimal("1.0500000000"), "ecb")
+    assert _run(_no_fetch(), MON) == (True, _counts())
+
+
+def test_a_zero_row_with_a_zero_original_still_converts_at_ecb() -> None:
+    row = _txn(_account("CHF"), 0, "CHF", FRI, original_amount=0, original_currency="GBP")
+    # The card pass refuses a zero amount (no implied rate), so the ECB pass must take it.
+    _seed("CHF", "GBP", "0.9000000000", FRI - timedelta(days=7), MON)
+    ok, counts = _run(_no_fetch(), MON)
+    assert ok
+    assert counts == _counts(converted_ecb=1)
+    assert _fx(row) == (0, "GBP", Decimal("0.9000000000"), "ecb")
+
+
+def test_a_row_with_a_zero_original_converts_at_ecb() -> None:
+    row = _txn(_account("CHF"), -2000, "CHF", FRI, original_amount=0, original_currency="GBP")
+    # The card pass refuses a zero original (it would write a rate of zero), so ECB takes it.
+    _seed("CHF", "GBP", "0.9000000000", FRI - timedelta(days=7), MON)
+    ok, counts = _run(_no_fetch(), MON)
+    assert ok
+    assert counts == _counts(converted_ecb=1)
+    assert _fx(row) == (-1800, "GBP", Decimal("0.9000000000"), "ecb")
+
+
+def test_an_ecb_row_takes_the_card_amount_when_reporting_becomes_its_original() -> None:
+    row = _card_row(_account("CHF"))
+    row.amount_reporting, row.reporting_currency = -2100, "EUR"
+    row.fx_rate, row.fx_source = Decimal("1.05"), "ecb"
+    row.save()
+    ok, counts = _run(_no_fetch(), MON)
+    assert ok
+    assert counts == _counts(converted_card=1)
+    assert _fx(row) == (-1800, "GBP", Decimal("0.9000000000"), "card")
 
 
 def test_saturday_row_waits_then_uses_friday(monkeypatch: pytest.MonkeyPatch) -> None:

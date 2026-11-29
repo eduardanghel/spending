@@ -416,7 +416,7 @@ pension entry on prod; after chunks 2–5 reach prod).
 - Produces: `card_amount(amount: Money, original: Money | None, reporting: str) -> tuple[int, Decimal] | None`
   returning `(amount_reporting, implied_rate)` when `original.currency == reporting`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `card_amount(Money(-2000,"CHF"), Money(-1800,"GBP"), "GBP") == (-1800, Decimal("0.9000000000"))`.
   - JPY original: `card_amount(Money(-1000,"CHF"), Money(-1700,"JPY"), "JPY") == (-1700, Decimal("170.0000000000"))`.
   - Returns None for `original=None` and for an original in a third currency.
@@ -424,11 +424,11 @@ pension entry on prod; after chunks 2–5 reach prod).
     `fx_source="card"`, no Frankfurter request for that row; with
     `@override_settings(REPORTING_CURRENCY="EUR")` the same row converts at the seeded
     ECB rate with `fx_source="ecb"`; a second run changes nothing.
-- [ ] **Step 2:** FAIL. **Step 3:** implement; the implied rate is
+- [x] **Step 2:** FAIL. **Step 3:** implement; the implied rate is
   `(Decimal(original) / Decimal(amount)) × 10^(exp(from) − exp(to))` quantized to 10
   places, `ROUND_HALF_EVEN`. Card rows are converted before the ECB pass.
-- [ ] **Step 4:** `uv run pytest tests/ledger -v` — PASS.
-- [ ] **Step 5: Commit** `Use the card's own amount when it is in the reporting currency`.
+- [x] **Step 4:** `uv run pytest tests/ledger -v` — PASS.
+- [x] **Step 5: Commit** `Use the card's own amount when it is in the reporting currency`.
 
 ### Task 3.3: UBS card CSV importer
 

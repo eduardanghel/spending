@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 
 from connections.domain.ecb import EcbQuote
-from spending.money import FX_RATE_DECIMALS
+from spending.money import FX_RATE_DECIMALS, Money, minor_exponent
 
 _PRECISION = 50
 _QUANTUM = Decimal(1).scaleb(-FX_RATE_DECIMALS)
@@ -62,3 +62,23 @@ def pick_rate(
     oldest = booked_on - timedelta(days=max_age_days)
     dates = [d for d in rates if oldest <= d <= booked_on]
     return rates[max(dates)] if dates else None
+
+
+def card_amount(
+    amount: Money, original: Money | None, reporting: str
+) -> tuple[int, Decimal] | None:
+    """The card's own amount if in the reporting currency, and the rate it implies.
+
+    The amount is the original's minor units exactly: nothing is multiplied by a rate. The
+    implied rate (reporting units per one unit of `amount`'s currency) is for display only.
+    None when there is no original, it is in another currency, or either side is zero
+    (a zero has no implied rate, and a rate of zero is not a rate).
+    """
+    if original is None or original.currency != reporting:
+        return None
+    if amount.minor == 0 or original.minor == 0:
+        return None
+    with localcontext(prec=_PRECISION):
+        shift = minor_exponent(amount.currency) - minor_exponent(original.currency)
+        implied = Decimal(original.minor) / Decimal(amount.minor) * Decimal(10) ** shift
+        return original.minor, _round(implied)

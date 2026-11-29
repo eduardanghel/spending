@@ -1,9 +1,9 @@
 """Convert transactions and balance snapshots into the reporting currency (spec S4.5).
 
-Rows already in `settings.REPORTING_CURRENCY` are converted first and need no rate, so a
-Frankfurter outage still leaves them done. The others use the cached ECB rate the pure
-rules in `ledger.domain.fx` pick; missing days are fetched first. Logs carry counts and
-error codes, never amounts.
+Rows already in `settings.REPORTING_CURRENCY`, and card rows whose own amount is in it, are
+converted first and need no rate, so a Frankfurter outage still leaves them done. The
+others use the cached ECB rate the pure rules in `ledger.domain.fx` pick; missing days are
+fetched first. Logs carry counts and error codes, never amounts.
 """
 
 import logging
@@ -22,7 +22,7 @@ from django.db.models import F, Max, Min, Model, Q, QuerySet
 from connections.connectors.base import ConnectorError
 from connections.connectors.frankfurter import fetch_ecb_quotes
 from connections.models import BalanceSnapshot
-from ledger.domain.fx import pick_rate, rates_to
+from ledger.domain.fx import card_amount, pick_rate, rates_to
 from ledger.models import FxRate, Transaction
 from ledger.pipeline import StageContext, StageResult
 from spending.money import Money, convert
@@ -32,7 +32,15 @@ logger = logging.getLogger(__name__)
 NAME = "fx"
 MAX_AGE_DAYS = 7
 _BATCH = 500
-_ALWAYS_COUNTED = ("converted_same", "converted_ecb", "no_rate", "waiting", "kept", "rates_written")
+_ALWAYS_COUNTED = (
+    "converted_same",
+    "converted_card",
+    "converted_ecb",
+    "no_rate",
+    "waiting",
+    "kept",
+    "rates_written",
+)
 _NONE = Transaction.FxSource.NONE.value
 _ECB = Transaction.FxSource.ECB.value
 _CARD = Transaction.FxSource.CARD.value
@@ -123,12 +131,39 @@ def _convert_same(table: _Table, ctx: StageContext) -> int:
     return int(_scope(table, ctx).filter(currency=reporting).update(**fields))
 
 
+def _convert_card(ctx: StageContext) -> int:
+    """Rows whose own card amount is in the reporting currency take it, with no rate."""
+    reporting = settings.REPORTING_CURRENCY
+    rows = (
+        _scope(_TABLES[0], ctx)
+        .filter(original_currency=reporting)
+        .exclude(currency=reporting)
+        .order_by("id")
+    )
+    changed: list[Transaction] = []
+    for row in rows:
+        original = Money(row.original_amount, row.original_currency)
+        result = card_amount(Money(row.amount, row.currency), original, reporting)
+        if result is None:
+            continue
+        row.amount_reporting, row.fx_rate = result
+        row.reporting_currency, row.fx_source = reporting, _CARD
+        changed.append(row)
+    fields = ["amount_reporting", "reporting_currency", "fx_rate", "fx_source"]
+    Transaction.objects.bulk_update(changed, fields, batch_size=_BATCH)
+    return len(changed)
+
+
 def _foreign(table: _Table, ctx: StageContext) -> QuerySet[Any]:
     reporting = settings.REPORTING_CURRENCY
     qs = _scope(table, ctx).exclude(currency=reporting)
     if table.has_rate:
         # A card-scheme rate is the statement's own number: the ECB never replaces it.
         qs = qs.exclude(fx_source=_CARD, reporting_currency=reporting)
+        # A row whose own amount is in the reporting currency takes that, never a rate.
+        # A zero on either side has no usable implied rate, so `card_amount` refuses it:
+        # that row goes to the ECB.
+        qs = qs.exclude(Q(original_currency=reporting) & ~Q(amount=0) & ~Q(original_amount=0))
     return qs.order_by("id")
 
 
@@ -245,6 +280,7 @@ def convert_to_reporting(ctx: StageContext, *, http: httpx.Client, today: date) 
     with transaction.atomic():
         for table in _TABLES:
             counts["converted_same"] += _convert_same(table, ctx)
+        counts["converted_card"] += _convert_card(ctx)
         foreign = {table: list(_foreign(table, ctx)) for table in _TABLES}
         currencies = {row.currency for rows in foreign.values() for row in rows}
         if span is not None and currencies:
