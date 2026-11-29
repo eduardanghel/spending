@@ -243,11 +243,11 @@ the Apple sign-in settings, then clear the first inbox.
   `CATEGORISER_MIN_CONFIDENCE` (`Decimal("0.8")`, must be in (0, 1]), `CATEGORISER_BATCH` (40, 1–100),
   `CATEGORISER_MAX_CALLS` (25, ≥ 1).
 
-- [ ] **Step 1: Write failing tests** (`httpx.MockTransport`): `test_posts_to_eu_rep_host_and_path` (URL is `https://aiplatform.eu.rep.googleapis.com/v1/projects/p/locations/eu/publishers/google/models/m:generateContent`, with a bearer header), `test_vertex_host_global_and_region`, `test_http_500_raises_code_http_500`, `test_timeout_raises_timeout`, `test_disabled_when_model_blank` (`make_categoriser()` is None), and the settings tests for bad values.
-- [ ] **Step 2: Run** `uv run pytest tests/ledger/test_categoriser_adapter.py tests/test_settings_context.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** The token comes from `google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])`, refreshed through `google.auth.transport.requests.Request` only when expired. The client uses `httpx.Client(timeout=30.0)`. The project is `settings.GOOGLE_CLOUD_PROJECT` (already in env).
-- [ ] **Step 4: Run** the tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Call Gemini on Vertex AI through a small adapter".
+- [x] **Step 1: Write failing tests** (`httpx.MockTransport`): `test_posts_to_eu_rep_host_and_path` (URL is `https://aiplatform.eu.rep.googleapis.com/v1/projects/p/locations/eu/publishers/google/models/m:generateContent`, with a bearer header), `test_vertex_host_global_and_region`, `test_http_500_raises_code_http_500`, `test_timeout_raises_timeout`, `test_disabled_when_model_blank` (`make_categoriser()` is None), and the settings tests for bad values.
+- [x] **Step 2: Run** `uv run pytest tests/ledger/test_categoriser_adapter.py tests/test_settings_context.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** The token comes from `google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])`, refreshed through `google.auth.transport.requests.Request` only when expired. The client uses `httpx.Client(timeout=30.0)`. The project is `settings.GOOGLE_CLOUD_PROJECT` (already in env).
+- [x] **Step 4: Run** the tests. Expected: PASS.
+- [x] **Step 5: Commit** "Call Gemini on Vertex AI through a small adapter".
 
 ### Task 2.3: Model step in the categorise stage
 

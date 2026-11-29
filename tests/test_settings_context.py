@@ -60,3 +60,62 @@ def test_an_apple_entry_with_inner_whitespace_stops_startup(name: str) -> None:
     out = _run("print(1)", **{name: "good.one,bad one"})
     assert out.returncode != 0
     assert name in out.stderr
+
+
+def test_categoriser_settings_default() -> None:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CATEGORISER_")}
+    out = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            "-c",
+            _PRINT + "print(repr(settings.CATEGORISER_MODEL), settings.CATEGORISER_LOCATION,"
+            " repr(settings.CATEGORISER_MIN_CONFIDENCE), settings.CATEGORISER_BATCH,"
+            " settings.CATEGORISER_MAX_CALLS)",
+        ],
+        env={**env, "DJANGO_SETTINGS_MODULE": "spending.settings"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["''", "eu", "Decimal('0.8')", "40", "25"]
+
+
+def test_categoriser_settings_come_from_the_environment() -> None:
+    out = _run(
+        "print(settings.CATEGORISER_MODEL, settings.CATEGORISER_LOCATION,"
+        " repr(settings.CATEGORISER_MIN_CONFIDENCE), settings.CATEGORISER_BATCH,"
+        " settings.CATEGORISER_MAX_CALLS)",
+        CATEGORISER_MODEL="gemini-x",
+        CATEGORISER_LOCATION="global",
+        CATEGORISER_MIN_CONFIDENCE="1",
+        CATEGORISER_BATCH="100",
+        CATEGORISER_MAX_CALLS="1",
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["gemini-x", "global", "Decimal('1')", "100", "1"]
+
+
+@pytest.mark.parametrize(
+    ("name", "bad"),
+    [
+        ("CATEGORISER_MIN_CONFIDENCE", "0"),
+        ("CATEGORISER_MIN_CONFIDENCE", "-0.1"),
+        ("CATEGORISER_MIN_CONFIDENCE", "1.01"),
+        ("CATEGORISER_MIN_CONFIDENCE", "NaN"),
+        ("CATEGORISER_MIN_CONFIDENCE", "Infinity"),
+        ("CATEGORISER_MIN_CONFIDENCE", "high"),
+        ("CATEGORISER_BATCH", "0"),
+        ("CATEGORISER_BATCH", "101"),
+        ("CATEGORISER_BATCH", "forty"),
+        ("CATEGORISER_MAX_CALLS", "0"),
+        ("CATEGORISER_MAX_CALLS", "1.5"),
+        ("CATEGORISER_LOCATION", ""),
+        ("CATEGORISER_LOCATION", "eu/../x"),
+    ],
+)
+def test_a_bad_categoriser_setting_stops_startup(name: str, bad: str) -> None:
+    out = _run(f"print(settings.{name})", **{name: bad})
+    assert out.returncode != 0
+    assert name in out.stderr
+    assert "ImproperlyConfigured" in out.stderr
