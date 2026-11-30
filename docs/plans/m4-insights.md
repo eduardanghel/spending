@@ -823,6 +823,6 @@ summary and a description, and delete their planned entries.
 
 ### Task 13.4: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_api_edits.py`. `test_patch_category_on_staging` uses a synthetic row with `category_review`: PATCH its category with `apply_to_similar`, assert the learned rule exists, and clean up. `test_budget_put_on_staging` PUTs a synthetic category's limit, GETs `/budgets` and sees it, then cleans up. `test_sync_endpoint_on_staging` POSTs `/sync`, expecting 202 or 429 (a deploy's own sync may be running), and an immediate second POST gets 429. That holds even if the first started an execution, because its `SyncRequest` is already committed. `test_device_register_on_staging` POSTs a synthetic 64-hex token and deletes it.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check the API edits and sync trigger on staging".
+- [x] **Step 1: Write** `tests/acceptance/test_api_edits.py`. `test_patch_category_on_staging` uses a synthetic row with `category_review`: PATCH its category with `apply_to_similar`, assert the learned rule exists, and clean up. `test_budget_put_on_staging` PUTs a synthetic category's limit, GETs `/budgets` and sees it, then cleans up. `test_sync_endpoint_on_staging` POSTs `/sync`, expecting 202 or 429 (a deploy's own sync may be running), and an immediate second POST gets 429. That holds even if the first started an execution, because its `SyncRequest` is already committed. `test_device_register_on_staging` POSTs a synthetic 64-hex token and deletes it.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check the API edits and sync trigger on staging".
