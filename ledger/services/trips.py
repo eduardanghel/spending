@@ -247,12 +247,20 @@ class TripGone(SafeError):
     """The trip was deleted, most likely by the trips stage. The message holds its id only."""
 
 
+class TripEditRefused(ValidationError):
+    """Eddie's change, laid over the trip as it is now, doesn't validate.
+
+    A subclass, so the admin can tell this apart from any other `ValidationError`.
+    """
+
+
 def edit_trip(trip_id: int, changes: Mapping[str, object]) -> Trip:
     """Write only the fields Eddie changed onto the trip as it is now, under a row lock.
 
     A form opened before a sync still holds the dates the sync has since replaced. Writing
     back just the changed fields keeps the sync's, and a new name is kept by the stage from
-    then on. A trip the stage deleted meanwhile raises `TripGone` instead of coming back.
+    then on. A trip the stage deleted meanwhile raises `TripGone` instead of coming back,
+    and a change that no longer fits the trip raises `TripEditRefused`.
     """
     with transaction.atomic():
         trip = Trip.objects.select_for_update(no_key=True).filter(id=trip_id).first()
@@ -265,7 +273,10 @@ def edit_trip(trip_id: int, changes: Mapping[str, object]) -> Trip:
             trip.name_edited = True
             fields.append("name_edited")
         if fields:
-            trip.full_clean()
+            try:
+                trip.full_clean()
+            except ValidationError as exc:
+                raise TripEditRefused(exc) from exc
             trip.save(update_fields=fields)
     return trip
 

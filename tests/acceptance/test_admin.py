@@ -1,6 +1,28 @@
-import pytest
+"""The admin on staging: behind IAP, and its change forms safe against syncs that land
+while a form is open (spec S4.7, S4.12)."""
 
+import datetime as dt
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from django.db.backends.base.base import BaseDatabaseWrapper
+
+from tests.acceptance.admin_forms import page_messages
+from tests.acceptance.admin_pages import admin_client, open_form
 from tests.acceptance.conftest import Fetch
+from tests.acceptance.insights_data import (
+    add_transaction,
+    new_tag,
+    synthetic_account,
+    synthetic_category,
+    synthetic_trip,
+)
+
+if TYPE_CHECKING:
+    from django.test import Client
+
+    from ledger.models import Transaction, Trip
 
 
 def test_admin_url_set(admin_url: str) -> None:
@@ -30,3 +52,160 @@ def test_admin_requires_iap(fetch: Fetch, admin_url: str, path: str) -> None:
             f"unexpected status {resp.status} from {source}: {str(resp.body)[:200]}"
         )
     assert "Django administration" not in str(resp.body)
+
+
+@pytest.fixture
+def staff(db_connection: BaseDatabaseWrapper) -> Iterator["Client"]:
+    with admin_client() as client:
+        yield client
+
+
+@pytest.fixture
+def row(db_connection: BaseDatabaseWrapper) -> Iterator["Transaction"]:
+    """A booked spend row on its own synthetic account, deleted afterwards."""
+    from django.utils import timezone
+
+    with synthetic_account("Admin") as account:
+        yield add_transaction(
+            account,
+            amount=-1234,
+            day=timezone.localdate() - dt.timedelta(days=3),
+            merchant=f"Acceptance Admin {new_tag()}",
+        )
+
+
+@pytest.fixture
+def trip(db_connection: BaseDatabaseWrapper) -> Iterator["Trip"]:
+    from django.utils import timezone
+
+    today = timezone.localdate()
+    with synthetic_trip(
+        start=today - dt.timedelta(days=10), end=today - dt.timedelta(days=5), countries=["JP"]
+    ) as made:
+        yield made
+
+
+def _txn_url(row: "Transaction") -> str:
+    return f"/admin/ledger/transaction/{row.id}/change/"
+
+
+def _trip_url(trip: "Trip") -> str:
+    return f"/admin/ledger/trip/{trip.id}/change/"
+
+
+def _messages(response: Any) -> list[str]:
+    assert response.status_code == 200, f"the admin answered {response.status_code}"
+    return page_messages(response.content.decode())
+
+
+def test_stale_transaction_form_keeps_the_sync_category(
+    staff: "Client", row: "Transaction", trip: "Trip"
+) -> None:
+    from ledger.domain.rules import fold
+    from ledger.models import Rule, Transaction
+    from ledger.services.review import set_category
+
+    with synthetic_category("Acceptance Admin") as category:
+        try:
+            form = open_form(staff, _txn_url(row))
+            # A sync categorises the row while Eddie has the form open.
+            set_category(row.id, category.id, require_pending=False)
+            response = staff.post(_txn_url(row), {**form, "trip": str(trip.id)})
+            assert response.status_code == 302, f"the save answered {response.status_code}"
+            saved = Transaction.objects.get(id=row.id)
+            assert saved.category_id == category.id, "the stale form overwrote the category"
+            assert (saved.trip_id, saved.trip_locked) == (trip.id, True)
+        finally:
+            Transaction.objects.filter(id=row.id).update(category=None)
+            Rule.objects.filter(
+                source=Rule.Source.LEARNED, match_merchant_exact=fold(row.merchant)
+            ).delete()
+
+
+def test_a_trip_that_no_longer_exists_saves_nothing(
+    staff: "Client", row: "Transaction", trip: "Trip", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ledger.admin import TransactionAdmin
+    from ledger.models import Transaction, Trip
+
+    form = open_form(staff, _txn_url(row))
+    changed = {**form, "trip": str(trip.id), "description": "Changed in the admin"}
+
+    # A sync removes the trip after the form checked it, before the save. The delete runs
+    # in the view's transaction, so it rolls back with the refused save.
+    real = TransactionAdmin.save_form
+
+    def delete_then_save(self: TransactionAdmin, *args: Any, **kwargs: Any) -> Any:
+        Trip.objects.filter(id=trip.id).delete()
+        return real(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(TransactionAdmin, "save_form", delete_then_save)
+        messages = _messages(staff.post(_txn_url(row), changed, follow=True))
+    assert any("no longer exists" in m and "Nothing was saved" in m for m in messages), messages
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.trip_id, saved.trip_locked, saved.description) == (None, False, "")
+
+    # A trip already gone when the form is posted is refused by the form itself.
+    gone = Trip.objects.create(name=f"Acceptance Gone {new_tag()}", start=trip.start)
+    gone_id = gone.id
+    gone.delete()
+    response = staff.post(_txn_url(row), {**changed, "trip": str(gone_id)})
+    assert response.status_code == 200, f"a vanished trip id gave {response.status_code}"
+    assert b"Select a valid choice" in response.content, "the form showed no error"
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.trip_id, saved.trip_locked, saved.description) == (None, False, "")
+
+
+def test_kind_changed_with_the_lock_ticked_clears_the_review_item(
+    staff: "Client", row: "Transaction"
+) -> None:
+    from ledger.models import FlowKind, Transaction
+
+    Transaction.objects.filter(id=row.id).update(
+        review_reason="transfer_unmatched", needs_review=True
+    )
+    form = open_form(staff, _txn_url(row))
+    response = staff.post(
+        _txn_url(row), {**form, "flow_kind": FlowKind.FEE, "flow_kind_locked": "on"}
+    )
+    assert response.status_code == 302, f"the save answered {response.status_code}"
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.flow_kind, saved.flow_kind_locked) == (FlowKind.FEE, True)
+    assert (saved.review_reason, saved.needs_review) == ("", False), "the item stayed open"
+
+
+def test_trip_deleted_by_a_sync_mid_save_is_reported(
+    staff: "Client", trip: "Trip", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ledger.admin import TripAdmin
+    from ledger.models import Trip
+
+    form = open_form(staff, _trip_url(trip))
+    real = TripAdmin.save_form
+
+    def delete_then_save(self: TripAdmin, *args: Any, **kwargs: Any) -> Any:
+        Trip.objects.filter(id=trip.id).delete()  # rolls back with the refused save
+        return real(self, *args, **kwargs)
+
+    name = f"Acceptance Renamed {new_tag()}"
+    with monkeypatch.context() as patch:
+        patch.setattr(TripAdmin, "save_form", delete_then_save)
+        messages = _messages(staff.post(_trip_url(trip), {**form, "name": name}, follow=True))
+    assert any("no longer exists" in m for m in messages), messages
+    assert not Trip.objects.filter(name=name).exists(), "the rename was saved"
+
+
+def test_trip_change_that_no_longer_fits_is_reported(staff: "Client", trip: "Trip") -> None:
+    from ledger.models import Trip
+
+    form = open_form(staff, _trip_url(trip))
+    # A sync moves the start later while the form is open.
+    later = trip.start + dt.timedelta(days=2)
+    Trip.objects.filter(id=trip.id).update(start=later)
+    # An end on the old first day was fine in the form, but ends before the new start.
+    end = trip.start.isoformat()
+    messages = _messages(staff.post(_trip_url(trip), {**form, "end": end}, follow=True))
+    assert any("no longer fits" in m and "Nothing was saved" in m for m in messages), messages
+    trip.refresh_from_db()
+    assert (trip.start, trip.end) == (later, later + dt.timedelta(days=3))
