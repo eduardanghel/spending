@@ -15,7 +15,6 @@ import importlib.util
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -25,8 +24,6 @@ R = os.environ["GITHUB_REPOSITORY"]
 # Retries when a write was lost to another writer (a triage run ticking items).
 RETRIES = 2
 RETRY_SLEEP = float(os.environ.get("RETRY_SLEEP", "2"))
-# Tries for one gh call that fails outright (a 502 or a timeout from the API).
-GH_TRIES = 4
 HEADING = re.compile(r"^\s*(#{1,6}\s*|\*\*|\d+\.\s*\*\*)?\s*follow-?ups\b", re.IGNORECASE)
 ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ x]\]\s+)?(.+\S)\s*$")
 NONE = re.compile(r"^(none|n/a|nothing)\b", re.IGNORECASE)
@@ -39,40 +36,20 @@ INTRO = (
 )
 
 
-def _sanitize() -> Any:
+def _sibling(name: str) -> Any:
     # python3 -I leaves this script's directory off sys.path, so load it by path.
-    spec = importlib.util.spec_from_file_location(
-        "sanitize", Path(__file__).with_name("sanitize.py")
-    )
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-clean = _sanitize().clean
-
-
-def gh(*args: str, retry: bool = True) -> str:
-    """gh's output, trying again when a call fails for a moment.
-
-    This runs once, straight after a merge, so a passing API error (a 502, a timeout)
-    would lose the PR's follow-ups for good. Every call here is safe to repeat except
-    creating the tracker, which passes retry=False so a retry can't open a second one.
-    When gh keeps failing, its own message is what gets reported.
-    """
-    cmd = ["gh", *args]  # gh is resolved from PATH on the runner
-    tries = GH_TRIES if retry else 1
-    for attempt in range(tries):
-        if attempt:
-            time.sleep(RETRY_SLEEP * attempt)
-        try:
-            return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()  # noqa: S603
-        except subprocess.CalledProcessError as e:
-            # Not the whole command: an edit carries the tracker's body.
-            error = f"gh {' '.join(args[:2])} failed: {(e.stderr or '').strip()}"
-            print(f"collect-followups: {error}", file=sys.stderr)
-    sys.exit(f"collect-followups: {error}")
+clean = _sibling("sanitize").clean
+# This runs once, straight after a merge, so a passing API error (a 502, a timeout) would
+# lose the PR's follow-ups for good. Every call here is safe to repeat except creating the
+# tracker, which passes retry=False so a retry can't open a second one.
+gh = _sibling("gh_retry").caller("collect-followups")
 
 
 def section_items(text: str) -> list[str]:

@@ -290,7 +290,8 @@ def _run(
     scripts = tmp_path / "scripts"
     scripts.mkdir(parents=True)
     shutil.copy(SCRIPTS / "orchestrate.sh", scripts / "orchestrate.sh")
-    shutil.copy(SCRIPTS / "snapshot.py", scripts / "snapshot.py")
+    for name in ("snapshot.py", "gh_retry.py"):
+        shutil.copy(SCRIPTS / name, scripts / name)
     (scripts / "pipeline_bug.py").write_text(FAKE_PIPELINE_BUG)
     (scripts / "hold.py").write_text(FAKE_HOLD)
     for name, text in (("behind.sh", FAKE_BEHIND_SH), ("owner-feedback.sh", FAKE_OWNER_FEEDBACK)):

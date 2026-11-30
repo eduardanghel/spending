@@ -10,6 +10,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from tests.pipeline.flaky_gh import ERROR, make_flaky
+
 SCRIPT = Path(__file__).resolve().parents[2] / "pipeline" / "scripts" / "snapshot.py"
 
 FAKE_GH = r"""#!/usr/bin/env python3
@@ -244,10 +246,20 @@ def _responses() -> dict[str, Any]:
 def _run(
     tmp_path: Path, responses: dict[str, Any], *args: str
 ) -> tuple[dict[str, Any], list[list[str]]]:
+    result, calls = _call(tmp_path, responses, *args)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout), calls
+
+
+def _call(
+    tmp_path: Path, responses: dict[str, Any], *args: str, flaky: tuple[str, int] | None = None
+) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "gh").write_text(FAKE_GH)
     (bin_dir / "gh").chmod(0o755)
+    if flaky:
+        make_flaky(bin_dir, *flaky)
     (tmp_path / "responses.json").write_text(json.dumps(responses))
     log = tmp_path / "calls.log"
     log.touch()
@@ -262,11 +274,11 @@ def _run(
             "GITHUB_REPOSITORY": "o/r",
             "FAKE_LOG": str(log),
             "FAKE_RESPONSES": str(tmp_path / "responses.json"),
+            "RETRY_SLEEP": "0",
         },
     )
-    assert result.returncode == 0, result.stderr
     calls = [json.loads(ln) for ln in log.read_text().splitlines()]
-    return json.loads(result.stdout), calls
+    return result, calls
 
 
 def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
@@ -510,3 +522,17 @@ def test_statuses_only_from_the_head(tmp_path: Path) -> None:
     responses["graphql_prs_first"]["data"]["repository"]["open"]["nodes"] = [stale, gone]
     snap, _ = _run(tmp_path, responses)
     assert [p["statuses"] for p in snap["prs"]] == [None, None]
+
+
+def test_snapshot_retries_a_call_that_fails_for_a_moment(tmp_path: Path) -> None:
+    result, _ = _call(tmp_path, _responses(), flaky=("api graphql", 1))
+    assert result.returncode == 0, result.stderr
+    assert ERROR in result.stderr  # the failure that was retried is still reported
+    assert [p["number"] for p in json.loads(result.stdout)["prs"]]
+
+
+def test_snapshot_reports_what_gh_said_when_a_call_keeps_failing(tmp_path: Path) -> None:
+    result, _ = _call(tmp_path, _responses(), flaky=("api graphql", 99))
+    assert result.returncode != 0
+    assert f"snapshot: gh api graphql failed: {ERROR}" in result.stderr
+    assert result.stdout == ""  # no half-read state for the orchestrator to act on

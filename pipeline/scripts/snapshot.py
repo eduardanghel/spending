@@ -21,11 +21,12 @@ Env: GITHUB_REPOSITORY, GH_TOKEN.
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import re
-import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 TITLE = re.compile(r"^Agent (\S+) #(\d+)$")
@@ -76,10 +77,21 @@ query($owner: String!, $name: String!, $cursor: String) {
 """
 
 
+def _sibling(name: str) -> Any:
+    # python3 -I leaves this script's directory off sys.path, so load it by path.
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_gh = _sibling("gh_retry").caller("snapshot")
+
+
 def gh(*args: str) -> Any:
-    cmd = ["gh", *args]  # gh is resolved from PATH on the runner
-    out = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout  # noqa: S603
-    return json.loads(out)
+    """gh's JSON output. Every call here is a read, so a failed one is tried again."""
+    return json.loads(_gh(*args))
 
 
 def rate(repo_limits: dict[str, Any]) -> tuple[int, int]:
