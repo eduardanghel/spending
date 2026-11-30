@@ -1,4 +1,4 @@
-"""The deployed api answers only on its own hosts, and /health answers on any."""
+"""The deployed api and admin answer only on their own hosts, and /health answers on any."""
 
 import json
 import logging
@@ -13,11 +13,12 @@ API = "api-123.europe-west2.run.app"
 
 
 @pytest.mark.parametrize("environment", ["staging", "prod"])
+@pytest.mark.parametrize("role", ["api", "admin"])
 @pytest.mark.parametrize("raw", [None, "", " , ", "*", f"{API},*"])
-def test_a_deployed_api_without_pinned_hosts_refuses_to_start(
-    environment: str, raw: str | None
+def test_a_deployed_service_without_pinned_hosts_refuses_to_start(
+    environment: str, role: str, raw: str | None
 ) -> None:
-    env = {"ENVIRONMENT": environment, "SERVICE_ROLE": "api"}
+    env = {"ENVIRONMENT": environment, "SERVICE_ROLE": role, "IAP_AUDIENCE": "x"}
     if raw is not None:
         env["ALLOWED_HOSTS"] = raw
     with pytest.raises(RuntimeError, match="ALLOWED_HOSTS"):
@@ -35,11 +36,11 @@ def test_a_deployed_api_takes_its_hosts_from_the_environment() -> None:
         {},
         {"ENVIRONMENT": "ci", "SERVICE_ROLE": "api"},
         {"ENVIRONMENT": "staging", "SERVICE_ROLE": "job"},
-        {"ENVIRONMENT": "staging", "SERVICE_ROLE": "admin", "IAP_AUDIENCE": "x"},
+        {"ENVIRONMENT": "local", "SERVICE_ROLE": "admin"},
     ],
 )
 def test_everything_else_defaults_to_any_host(env: dict[str, str]) -> None:
-    # Local runs, tests, jobs (no HTTP ingress) and the IAP-fronted admin.
+    # Local runs, tests and jobs, which take no HTTP traffic.
     assert resolve_allowed_hosts(env) == ["*"]
 
 

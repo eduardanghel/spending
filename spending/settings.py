@@ -59,13 +59,14 @@ ADMIN_EMAILS = [e.strip().lower() for e in _admin_emails if e.strip()]
 
 
 def resolve_allowed_hosts(env: Mapping[str, str]) -> list[str]:
-    """The hosts Django answers on. A deployed api must name its own: it builds absolute
-    `next` links from the Host header. Everything else may answer on any host: local runs
-    and tests, jobs (which take no HTTP traffic) and the admin, which sits behind IAP."""
+    """The hosts Django answers on. The deployed api and admin must name their own, so a
+    forged Host gets a 400 whatever sits in front of them. Local runs, tests and jobs (which
+    take no HTTP traffic) may answer on any host."""
     hosts = [h.strip() for h in env.get("ALLOWED_HOSTS", "").split(",") if h.strip()]
     deployed = env.get("ENVIRONMENT", "local") in ("staging", "prod")
-    if deployed and resolve_service_role(env) == "api" and (not hosts or "*" in hosts):
-        raise RuntimeError("ALLOWED_HOSTS must name the api's own hosts in staging/prod")
+    role = resolve_service_role(env)
+    if deployed and role in ("api", "admin") and (not hosts or "*" in hosts):
+        raise RuntimeError(f"ALLOWED_HOSTS must name the {role}'s own hosts in staging/prod")
     return hosts or ["*"]
 
 

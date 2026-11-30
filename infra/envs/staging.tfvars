@@ -5,3 +5,5 @@ banksync_requests_per_minute = 8
 apple_audiences              = "com.example.acceptance"
 # The URL the deploy smoke test, the acceptance job and the pipeline's workflows use.
 api_extra_hosts = ["api-vlrumuabwq-nw.a.run.app"]
+# The admin's older URL, which Eddie's browser uses as well as the deterministic one.
+admin_extra_hosts = ["admin-vlrumuabwq-nw.a.run.app"]

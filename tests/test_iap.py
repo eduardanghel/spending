@@ -257,3 +257,48 @@ def test_verify_error_text_has_no_token() -> None:
     with pytest.raises(IapError) as info:
         verify_iap_jwt(valid + ".x", AUD, CERTS)
     assert all(segment not in str(info.value) for segment in valid.split("."))
+
+
+ADMIN_HOSTS = ["admin-123.europe-west2.run.app", "admin-abc123-nw.a.run.app"]
+
+
+@pytest.fixture
+def pinned_admin() -> Iterator[Client]:
+    # The deployed admin's whole middleware stack, with its hosts pinned the way Terraform
+    # pins them.
+    from django.conf import settings
+
+    middleware = list(settings.MIDDLEWARE)
+    if "spending.iap.IapAuthMiddleware" not in middleware:
+        auth = middleware.index("django.contrib.auth.middleware.AuthenticationMiddleware")
+        middleware.insert(auth + 1, "spending.iap.IapAuthMiddleware")
+    with (
+        override_settings(
+            MIDDLEWARE=middleware,
+            IAP_AUDIENCE=AUD,
+            ADMIN_EMAILS=[EMAIL],
+            ROOT_URLCONF="tests.urlconfs.admin_iap",
+            ALLOWED_HOSTS=ADMIN_HOSTS,
+        ),
+        patch("spending.iap.fetch_certs", return_value=CERTS),
+    ):
+        yield Client()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("path", ["/admin/", "/admin/login/", "/static/admin/css/base.css"])
+@pytest.mark.parametrize("host", ["forged.example", "admin-123.europe-west2.run.app.evil"])
+def test_admin_with_a_forged_host_never_serves_a_page(
+    pinned_admin: Client, path: str, host: str
+) -> None:
+    # Even with a valid IAP assertion, a Host the admin doesn't own gets a 400 or 404.
+    response = pinned_admin.get(path, headers=hdr(make_token()), HTTP_HOST=host)
+    assert response.status_code in (400, 404)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("host", ADMIN_HOSTS)
+def test_admin_answers_on_each_of_its_own_hosts(pinned_admin: Client, host: str) -> None:
+    response = pinned_admin.get("/admin/", headers=hdr(make_token()), HTTP_HOST=host)
+    assert response.status_code == 200
+    assert "Site administration" in response.content.decode()

@@ -236,10 +236,23 @@ def test_api_links_and_acceptance_url_share_one_base() -> None:
     assert re.search(r'name\s*=\s*"API_URL"\s*\n\s*value\s*=\s*local\.api_base_url', job)
 
 
-def test_admin_does_not_inherit_the_api_hosts() -> None:
-    # admin_env merges api_env, so without its own value it would refuse its own host.
+def test_admin_answers_only_on_its_own_hosts() -> None:
+    # admin_env merges api_env, so it must name its own hosts or it would take the api's.
     admin_env = _env_local("admin_env", IAP_TF)
-    assert re.search(r'(?m)^\s*ALLOWED_HOSTS\s*=\s*"\*"\s*$', admin_env)
+    match = re.search(r"(?ms)^\s*ALLOWED_HOSTS\s*=\s*join\((.*?)\)\)\s*$", admin_env)
+    assert match, "admin_env must pin ALLOWED_HOSTS"
+    hosts = match.group(1)
+    assert '"admin-${data.google_project.this.number}.${var.region}.run.app"' in hosts
+    assert "var.admin_extra_hosts" in hosts
+    assert "*" not in hosts
+
+
+def test_acceptance_job_knows_the_admin_hosts() -> None:
+    job = _resources()["google_cloud_run_v2_job.acceptance"]
+    assert re.search(
+        r'name\s*=\s*"ADMIN_ALLOWED_HOSTS"\s*\n\s*value\s*=\s*local\.admin_env\.ALLOWED_HOSTS',
+        job,
+    )
 
 
 def test_acceptance_job_knows_the_api_hosts() -> None:
