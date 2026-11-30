@@ -3,6 +3,7 @@
 import logging
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
@@ -338,3 +339,167 @@ def test_a_killed_runs_trips_are_deleted_first() -> None:
     with scenario(SCENARIO):
         assert not Trip.objects.filter(id=stale_trip.id).exists()
         assert Trip.objects.filter(id=kept_trip.id).exists()
+
+
+# --- teardown runs every step, and never hides the test's own error ------------------------
+
+
+class _FailingDelete:
+    def delete(self) -> None:
+        from django.db import DatabaseError
+
+        raise DatabaseError("synthetic delete failure")
+
+
+@pytest.fixture
+def transaction_delete_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cleanup's delete of the scenario's transactions raises. The stages' own deletes,
+    and the cleanup's other steps, still work."""
+    import tests.acceptance.scenario as module
+
+    real = module._scenario_rows
+
+    def rows(*args: Any) -> dict[str, Any]:
+        found: dict[str, Any] = real(*args)
+        found["transactions"] = _FailingDelete()
+        return found
+
+    monkeypatch.setattr(module, "_scenario_rows", rows)
+
+
+@pytest.mark.usefixtures("transaction_delete_fails")
+def test_a_failed_row_delete_still_removes_the_residence_and_keeps_the_tests_error() -> None:
+    with (
+        pytest.raises(RuntimeError, match="the test's own failure") as raised,
+        scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc,
+    ):
+        sc.run_round(1)
+        raise RuntimeError("the test's own failure")
+    assert not Residence.objects.exists()
+    # The cleanup's failure is reported after the test's own error, not instead of it.
+    notes = "\n".join(getattr(raised.value, "__notes__", []))
+    assert "delete transactions" in notes and "synthetic delete failure" in notes
+
+
+@pytest.mark.usefixtures("transaction_delete_fails")
+def test_a_failed_row_delete_fails_a_passing_test_after_every_step_ran(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tests.acceptance.scenario as module
+
+    settled: list[set[int]] = []
+    monkeypatch.setattr(module, "_settle_shared_trips", settled.append)
+    with (
+        pytest.raises(ExceptionGroup, match="the scenario's cleanup failed") as raised,
+        scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc,
+    ):
+        trip = _scenario_trip(sc)
+    failed = raised.value.exceptions
+    # The first failure is ours. The ones after it are rows that can't go while it stays.
+    assert str(failed[0]) == "synthetic delete failure"
+    assert "delete transactions" in "\n".join(getattr(failed[0], "__notes__", []))
+    monkeypatch.undo()  # `leftovers` reads the real rows
+    # Every later step still ran: the rates, the Residence and the trip settling.
+    assert "fx_rates" not in leftovers(sc)
+    assert not Residence.objects.exists()
+    assert settled == [{trip.id}]
+
+
+@pytest.mark.usefixtures("transaction_delete_fails")
+def test_a_failed_cleanup_is_not_hidden_by_a_skip() -> None:
+    with (
+        pytest.raises(ExceptionGroup, match="the scenario's cleanup failed"),
+        scenario(SCENARIO),
+    ):
+        pytest.skip("nothing to check here")
+
+
+def test_a_clean_run_reports_no_cleanup_failure() -> None:
+    with scenario(SCENARIO) as sc:
+        pass
+    assert leftovers(sc) == {}
+
+
+# --- the temporary Residence is marked, so a killed run's is found without its banks --------
+
+
+def _killed_runs_home() -> Residence:
+    """What a run killed after `_ensure_home`, but before it made any bank, leaves."""
+    from tests.acceptance.scenario import _ensure_home
+
+    data = load_expected(SCENARIO)
+    made = _ensure_home(data, "deadbeef")
+    assert made is not None
+    return Residence.objects.get(id=made)
+
+
+def test_a_killed_runs_residence_with_no_banks_is_deleted_first() -> None:
+    stale = _killed_runs_home()
+    assert not Connection.objects.exists()
+    with scenario(SCENARIO) as sc:
+        # Not taken for Eddie's: the run made its own again.
+        assert sc._residence_id is not None and sc._residence_id != stale.id
+        assert list(Residence.objects.values_list("id", flat=True)) == [sc._residence_id]
+    assert not Residence.objects.exists()
+    assert leftovers(sc) == {}
+    assert not Institution.objects.exists()  # no marker left either
+
+
+def test_leftovers_reports_a_marked_residence() -> None:
+    with scenario(SCENARIO) as sc:
+        pass
+    _killed_runs_home()
+    assert leftovers(sc) == {"marked_residences": 1}
+
+
+def test_a_marker_never_deletes_a_residence_of_another_date() -> None:
+    from tests.acceptance.scenario import RESIDENCE_MARKER
+
+    kept = Residence.objects.create(country="GB", since=date(2005, 6, 1))
+    Institution.objects.create(
+        name=f"{RESIDENCE_MARKER}deadbeef", connector_type="manual", notes=str(kept.id)
+    )
+    with scenario(SCENARIO) as sc:
+        assert sc._residence_id is None
+    assert list(Residence.objects.all()) == [kept]
+    assert leftovers(sc) == {}
+
+
+# --- the scenario never builds the categoriser model -----------------------------------------
+
+
+def test_the_scenario_builds_no_model_even_when_one_is_configured(
+    monkeypatch: pytest.MonkeyPatch, settings: Any
+) -> None:
+    import ledger.categoriser
+
+    settings.CATEGORISER_MODEL = "configured-model"
+
+    def refuse(**_: Any) -> None:
+        pytest.fail("the scenario built the categoriser model")
+
+    monkeypatch.setattr(ledger.categoriser, "VertexCategoriser", refuse)
+    with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
+        results = sc.run_round(1)
+    assert failed_stages(results) == []
+    categorise = next(r for r in results if r.name == "categorise")
+    assert categorise.counts["disabled_review"] > 0  # it ran, with the model off
+
+
+def test_an_injected_no_model_categorise_counts_its_runs() -> None:
+    from tests.acceptance.scenario import NoModelCategorise, model_use
+
+    categorise = NoModelCategorise()
+    overrides = {"fx": no_network_fx(), "categorise": categorise}
+    with scenario(SCENARIO, stage_overrides=overrides) as sc:
+        results = [*sc.run_round(1), *sc.run_round(2)]
+    assert categorise.runs == 2
+    assert model_use(results) == []
+
+
+def test_model_use_reports_a_model_call() -> None:
+    from tests.acceptance.scenario import model_use
+
+    asked = StageResult("categorise", ok=True, counts={"model_applied": 3, "disabled_review": 0})
+    off = StageResult("categorise", ok=True, counts={"model_applied": 0, "disabled_review": 4})
+    assert model_use([off, asked]) == ["model_applied=3"]

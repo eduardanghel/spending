@@ -14,7 +14,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -133,8 +133,9 @@ INSTITUTION_PREFIX = "Acceptance "
 def _delete_stale_runs(data: Mapping[str, Any]) -> None:
     """Delete what a killed earlier run left: only connections and banks matching both prefixes.
 
-    The Residence such a run may have made goes too, matched by its date and country.
-    Left behind, it would pass for Eddie's and give staging a home it never had.
+    The Residence such a run may have made goes too: by its marker, or for a run older
+    than the marker, by its date and country next to the stale banks. Left behind, it
+    would pass for Eddie's and give staging a home it never had.
     """
     from connections.models import Connection, Institution
     from ledger.models import Residence
@@ -146,6 +147,7 @@ def _delete_stale_runs(data: Mapping[str, Any]) -> None:
     )
     connection_ids = list(stale.values_list("id", flat=True))
     institution_ids = list(stale.values_list("institution_id", flat=True).distinct())
+    _delete_marked_residences(data)
     if not connection_ids:
         return
     # No institution ids and no rates: the banks go below, the stale rates in `scenario`.
@@ -162,19 +164,61 @@ def _fx_rows(rates: Mapping[tuple[date, str], Decimal]) -> QuerySet[Any]:
     return FxRate.objects.filter(date__in={d for d, _ in rates}, currency__in={c for _, c in rates})
 
 
-def _ensure_home(data: Mapping[str, Any]) -> int | None:
+# A Residence the scenario makes is marked by an institution of this name, created in the
+# same transaction, whose `notes` hold the Residence's id. A run killed before its banks
+# exist still leaves the marker, so the next run can tell its Residence from Eddie's.
+RESIDENCE_MARKER = "Scenario residence "
+
+
+def _residence_markers() -> QuerySet[Any]:
+    from connections.models import Institution
+
+    return Institution.objects.filter(
+        name__startswith=RESIDENCE_MARKER,
+        connector_type="manual",
+        connections__isnull=True,
+    )
+
+
+def _marked_residences(data: Mapping[str, Any]) -> QuerySet[Any]:
+    """The Residences the markers name, if they still have the date and home the scenario
+    gives them. One Eddie has since edited is never matched."""
+    from ledger.models import Residence
+
+    notes = _residence_markers().values_list("notes", flat=True)
+    ids = [int(n) for n in notes if n.isdigit()]
+    return Residence.objects.filter(id__in=ids, since=data["since"], country=data["home"])
+
+
+def _delete_marked_residences(data: Mapping[str, Any]) -> None:
+    from django.db import transaction
+
+    with transaction.atomic():
+        _marked_residences(data).delete()
+        _residence_markers().delete()
+
+
+def _ensure_home(data: Mapping[str, Any], run_id: str) -> int | None:
     """Make sure the home on every scenario day is `data["home"]`, without changing Eddie's.
 
-    When no Residence covers any of the days, one is made from the first day and its id
-    returned, for the cleanup to delete. When one does but says another country, the
+    When no Residence covers any of the days, one is made from the first day, marked, and
+    its id returned for the cleanup to delete. When one does but says another country, the
     scenario's expected trips can't hold, so it fails rather than guess.
     """
+    from django.db import transaction
+
+    from connections.models import Institution
     from ledger.models import Residence
 
     since, until = date.fromisoformat(data["since"]), date.fromisoformat(data["until"])
     found = list(Residence.objects.filter(since__lte=until).values_list("since", "country"))
     if not found:
-        return Residence.objects.create(country=data["home"], since=since).id
+        with transaction.atomic():
+            made = Residence.objects.create(country=data["home"], since=since)
+            Institution.objects.create(
+                name=f"{RESIDENCE_MARKER}{run_id}", connector_type="manual", notes=str(made.id)
+            )
+        return made.id
     on_first = max((r for r in found if r[0] <= since), default=None)
     homes = {country for day, country in found if day > since}
     homes.add(on_first[1] if on_first else "none")
@@ -380,6 +424,44 @@ def no_network_fx() -> Stage:
     return FxStage(http_factory=factory)
 
 
+class NoModelCategorise:
+    """The categorise stage with the model switched off, so no run calls the LLM.
+
+    Rows no rule matches go straight to review, as they do wherever the model is off. The
+    scenario's expected values hold either way: they check kinds and review reasons, which
+    the model never sets. `runs` counts how often the stage ran on this factory.
+    """
+
+    name = "categorise"
+
+    def __init__(self) -> None:
+        from ledger.stages import CategoriseStage
+
+        self.runs = 0
+        self._stage = CategoriseStage(categoriser_factory=self._no_model)
+
+    def _no_model(self) -> None:
+        self.runs += 1
+
+    def run(self, ctx: StageContext) -> StageResult:
+        return self._stage.run(ctx)
+
+
+# Categorise counts that only move when a model was built and asked.
+_MODEL_CALL_COUNTS = ("model_applied", "model_review", "model_failed", "bad_answer", "deferred")
+
+
+def model_use(results: Sequence[StageResult]) -> list[str]:
+    """Each categorise run's counts that show a model was asked. Empty when none was."""
+    return [
+        f"{name}={r.counts[name]}"
+        for r in results
+        if r.name == "categorise"
+        for name in _MODEL_CALL_COUNTS
+        if r.counts.get(name)
+    ]
+
+
 def reporting_mismatch(path: Path) -> str | None:
     """Why the scenario's expected values can't apply here, or None when they can."""
     from django.conf import settings
@@ -412,7 +494,8 @@ def scenario(
     """Create the scenario's banks under the sync lock, and delete everything on the way out.
 
     `stage_overrides` swaps a later stage for another by name, for example an FX stage
-    whose transport fails the test if it's called.
+    whose transport fails the test if it's called. Categorise always builds no model
+    unless overridden: the synthetic merchants are never worth a paid, flaky model call.
 
     The live sync (the `acceptance_sync` fixture) must never run while this is open: its
     discovery would revoke the scenario's connections, which BankSync doesn't know. Today
@@ -420,11 +503,11 @@ def scenario(
     which sorts before `test_scenario.py`.
     """
     from connections.models import Account, Connection, Institution
-    from ledger.models import FxRate, Residence, Transaction
+    from ledger.models import FxRate, Transaction
     from ops.locks import job_lock
     from ops.stages import SYNC_STAGES
 
-    overrides = dict(stage_overrides or {})
+    overrides: dict[str, Stage] = {"categorise": NoModelCategorise(), **(stage_overrides or {})}
     if unknown := sorted(overrides.keys() - {s.name for s in SYNC_STAGES}):
         raise ValueError(f"no sync stage named {unknown}")
     later = [overrides.get(s.name, s) for s in SYNC_STAGES if s.name != "ingest"]
@@ -442,11 +525,12 @@ def scenario(
         sc: Scenario | None = None
         residence_id: int | None = None
         trip_ids: set[int] = set()
+        error: BaseException | None = None
         try:
             # Left by a run that died before its cleanup. No real rate is dated 2010.
             _delete_stale_runs(data)
             _fx_rows(rates).delete()
-            residence_id = _ensure_home(data)
+            residence_id = _ensure_home(data, run_id)
             FxRate.objects.bulk_create(
                 FxRate(
                     date=day, currency=currency, quote_currency=data["fx_quote_currency"], rate=rate
@@ -488,20 +572,70 @@ def scenario(
                 _residence_id=residence_id,
             )
             yield sc
+        except BaseException as exc:
+            error = exc
+            raise
         finally:
-            trip_ids.update(
-                Transaction.objects.filter(
-                    account__connection_id__in=connection_ids, trip__isnull=False
-                ).values_list("trip_id", flat=True)
-            )
-            if sc is not None:
-                sc._trip_ids.update(trip_ids)
-            for rows in _scenario_rows(connection_ids, institution_ids, rates).values():
-                rows.delete()
+
+            def held_trips() -> None:
+                trip_ids.update(
+                    Transaction.objects.filter(
+                        account__connection_id__in=connection_ids, trip__isnull=False
+                    ).values_list("trip_id", flat=True)
+                )
+                if sc is not None:
+                    sc._trip_ids.update(trip_ids)
+
+            steps: list[tuple[str, Callable[[], object]]] = [("find held trips", held_trips)]
+            steps += [
+                (f"delete {kind}", rows.delete)
+                for kind, rows in _scenario_rows(connection_ids, institution_ids, rates).items()
+            ]
             if residence_id is not None:
-                Residence.objects.filter(id=residence_id).delete()
+                rid = residence_id
+                steps.append(("delete residence", lambda: _delete_home(rid)))
             # After the Residence goes, so the trips are judged as the next sync will judge them.
-            _settle_shared_trips(trip_ids)
+            steps.append(("settle shared trips", lambda: _settle_shared_trips(trip_ids)))
+            _report_cleanup(_run_each(steps), error)
+
+
+def _delete_home(residence_id: int) -> None:
+    """Delete the Residence the run made, and its marker with it."""
+    from django.db import transaction
+
+    from ledger.models import Residence
+
+    with transaction.atomic():
+        Residence.objects.filter(id=residence_id).delete()
+        _residence_markers().filter(notes=str(residence_id)).delete()
+
+
+def _run_each(steps: Sequence[tuple[str, Callable[[], object]]]) -> list[tuple[str, Exception]]:
+    """Run every step, even after one fails, and return each failure with its step's name."""
+    failures: list[tuple[str, Exception]] = []
+    for name, step in steps:
+        try:
+            step()
+        except Exception as exc:
+            failures.append((name, exc))
+    return failures
+
+
+def _report_cleanup(failures: Sequence[tuple[str, Exception]], error: BaseException | None) -> None:
+    """Fail on the cleanup's errors, after the test's own error if it had one.
+
+    When the test already failed, its error is the one raised, with each cleanup failure
+    added to it as a note, so a teardown problem never hides the real cause.
+    """
+    for name, exc in failures:
+        exc.add_note(f"in the scenario's cleanup step: {name}")
+        if error is not None:
+            error.add_note(
+                f"The scenario's cleanup also failed at {name}: {type(exc).__name__}: {exc}"
+            )
+    # A skip shows no notes, so a cleanup that failed under one fails the test instead.
+    if failures and (error is None or isinstance(error, pytest.skip.Exception)):
+        raise ExceptionGroup("the scenario's cleanup failed", [exc for _, exc in failures])
 
 
 def leftovers(sc: Scenario) -> dict[str, int]:
@@ -522,6 +656,8 @@ def leftovers(sc: Scenario) -> dict[str, int]:
     ).count()
     if sc._residence_id is not None:
         counts["residence"] = Residence.objects.filter(id=sc._residence_id).count()
+    # Any run's, including one killed before it made a bank: the next run would delete it.
+    counts["marked_residences"] = _marked_residences(sc._data).count()
     return {name: n for name, n in counts.items() if n}
 
 
