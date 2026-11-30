@@ -79,11 +79,16 @@ def _signed(magnitude: Decimal, status: object, currency: str) -> int:
 
 
 class _Builder:
-    """Turns the tags, in file order, into accounts. Every statement must balance."""
+    """Turns the tags, in file order, into accounts. Every statement must balance.
 
-    def __init__(self) -> None:
+    With `keep_copies` a statement keeps the entries an earlier one in the file already
+    holds, as every file was read before #210.
+    """
+
+    def __init__(self, *, keep_copies: bool = False) -> None:
         self.events: list[tuple[str, Any]] = []
         self.accounts: dict[str, _Account] = {}
+        self.keep_copies = keep_copies
 
     def hook(self, kind: str, key: str) -> Callable[..., dict[str, Any]]:
         def record(
@@ -191,7 +196,10 @@ class _Builder:
         account = self.accounts.setdefault(segment.account, _Account(currency, segment.opened_on))
         if account.currency != currency:
             raise _Bad
-        account.rows.extend(_new_rows(account.rows, segment.rows))
+        if self.keep_copies:
+            account.rows.extend(segment.rows)
+        else:
+            account.rows.extend(_new_rows(account.rows, segment.rows))
         account.opened_on = min(account.opened_on, segment.opened_on)
         if account.closing is None or as_of >= account.closing.as_of:
             account.closing = StatementBalance(as_of, closing, currency)
@@ -270,21 +278,30 @@ class Mt940Importer:
         return start.startswith(("{1:", ":20:"))
 
     def parse(self, data: bytes) -> Statement:
-        builder = _Builder()
-        try:
-            transactions = Transactions(
-                processors=builder.processors(), options=Options(unbounded_details=True)
-            )
-            transactions.parse(_text(data))
-            accounts = builder.build()
-        except StatementError:
-            raise
-        except Exception:
-            # Parser messages can quote the file, so only the code leaves this module.
-            raise StatementError("bad_file") from None
-        if not accounts:
-            raise StatementError("no_accounts")
-        return Statement(format=FORMAT, accounts=accounts)
+        return _parse(data, _Builder())
+
+
+def parse_keeping_copies(data: bytes) -> Statement:
+    """`data` read as it was before #210: overlapping statements in one file book every
+    copy of the entries they share. Only for finding the rows such reads left behind."""
+    return _parse(data, _Builder(keep_copies=True))
+
+
+def _parse(data: bytes, builder: _Builder) -> Statement:
+    try:
+        transactions = Transactions(
+            processors=builder.processors(), options=Options(unbounded_details=True)
+        )
+        transactions.parse(_text(data))
+        accounts = builder.build()
+    except StatementError:
+        raise
+    except Exception:
+        # Parser messages can quote the file, so only the code leaves this module.
+        raise StatementError("bad_file") from None
+    if not accounts:
+        raise StatementError("no_accounts")
+    return Statement(format=FORMAT, accounts=accounts)
 
 
 MT940_IMPORTER = Mt940Importer()

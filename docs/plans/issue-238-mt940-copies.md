@@ -46,7 +46,7 @@ file, else a content key with an occurrence counted over the whole account in fi
 Approach (Ruling: compare key sets rather than guess at row content - keys are what
 normalise upserts on, so a key normalise no longer produces is exactly a row it will never
 touch again - if wrong, rows are missed, never wrongly removed):
-- [ ] `connections/connectors/files/mt940.py`: a public `parse_keeping_copies(data) ->
+- [x] `connections/connectors/files/mt940.py`: a public `parse_keeping_copies(data) ->
   Statement` that parses as before #210, keeping every copy (same builder, a flag that skips
   `_new_rows`). `Mt940Importer.parse` is unchanged in behaviour.
 - [ ] New service `ledger/services/copies.py`:
