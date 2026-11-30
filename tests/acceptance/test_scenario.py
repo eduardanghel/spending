@@ -15,10 +15,12 @@ from django.db.backends.base.base import BaseDatabaseWrapper
 
 from tests.acceptance.scenario import (
     SCENARIO_DIR,
+    NoModelCategorise,
     Scenario,
     failed_stages,
     leftovers,
     load_expected,
+    model_use,
     no_network_fx,
     pair_mismatches,
     pairs_touching,
@@ -41,6 +43,8 @@ class Month:
     sc: Scenario
     failed: list[str]
     round_1: list[str]
+    categorise_runs: int  # how often categorise ran on the no-model factory
+    model_use: list[str]
 
 
 @pytest.fixture(scope="module")
@@ -65,12 +69,15 @@ def month(db_connection: BaseDatabaseWrapper) -> Iterator[Month]:
         if not got:
             pytest.fail(f"another sync held the job lock for {LOCK_WAIT_SECONDS}s")
         TripsStage().run(StageContext())  # whatever staging's own rows need, done first
-        with scenario(path, stage_overrides={"fx": no_network_fx()}) as sc:
+        categorise = NoModelCategorise()
+        overrides = {"fx": no_network_fx(), "categorise": categorise}
+        with scenario(path, stage_overrides=overrides) as sc:
             first = sc.run_round(1)
             round_1 = round_1_problems(sc, EXPECTED)
             second = sc.run_round(2)
             trip_ids = set(scenario_trips(sc).values_list("id", flat=True))
-            yield Month(sc, failed_stages([*first, *second]), round_1)
+            both = [*first, *second]
+            yield Month(sc, failed_stages(both), round_1, categorise.runs, model_use(both))
         after = TripsStage().run(StageContext()).counts
     # Nothing of the scenario is left, including the trip its foreign days made. An emptied
     # trip would be deleted by the next unscoped sync and muddy its counts.
@@ -121,6 +128,13 @@ def test_scenario_totals(month: Month) -> None:
 def test_scenario_trips(month: Month) -> None:
     # Rows 10 (France) and 11 (Romania) make one closed auto trip, ended by two home days.
     assert trip_mismatches(month.sc, EXPECTED) == []
+
+
+def test_scenario_makes_no_model_call(month: Month) -> None:
+    # Both rounds ran categorise on a factory that builds no model, so the synthetic
+    # merchants never reach the LLM: no paid call, and nothing that can flake.
+    assert month.categorise_runs == 2
+    assert month.model_use == []
 
 
 def test_scenario_canary_marker(month: Month) -> None:

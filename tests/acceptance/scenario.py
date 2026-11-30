@@ -424,6 +424,44 @@ def no_network_fx() -> Stage:
     return FxStage(http_factory=factory)
 
 
+class NoModelCategorise:
+    """The categorise stage with the model switched off, so no run calls the LLM.
+
+    Rows no rule matches go straight to review, as they do wherever the model is off. The
+    scenario's expected values hold either way: they check kinds and review reasons, which
+    the model never sets. `runs` counts how often the stage ran on this factory.
+    """
+
+    name = "categorise"
+
+    def __init__(self) -> None:
+        from ledger.stages import CategoriseStage
+
+        self.runs = 0
+        self._stage = CategoriseStage(categoriser_factory=self._no_model)
+
+    def _no_model(self) -> None:
+        self.runs += 1
+
+    def run(self, ctx: StageContext) -> StageResult:
+        return self._stage.run(ctx)
+
+
+# Categorise counts that only move when a model was built and asked.
+_MODEL_CALL_COUNTS = ("model_applied", "model_review", "model_failed", "bad_answer", "deferred")
+
+
+def model_use(results: Sequence[StageResult]) -> list[str]:
+    """Each categorise run's counts that show a model was asked. Empty when none was."""
+    return [
+        f"{name}={r.counts[name]}"
+        for r in results
+        if r.name == "categorise"
+        for name in _MODEL_CALL_COUNTS
+        if r.counts.get(name)
+    ]
+
+
 def reporting_mismatch(path: Path) -> str | None:
     """Why the scenario's expected values can't apply here, or None when they can."""
     from django.conf import settings
@@ -456,7 +494,8 @@ def scenario(
     """Create the scenario's banks under the sync lock, and delete everything on the way out.
 
     `stage_overrides` swaps a later stage for another by name, for example an FX stage
-    whose transport fails the test if it's called.
+    whose transport fails the test if it's called. Categorise always builds no model
+    unless overridden: the synthetic merchants are never worth a paid, flaky model call.
 
     The live sync (the `acceptance_sync` fixture) must never run while this is open: its
     discovery would revoke the scenario's connections, which BankSync doesn't know. Today
@@ -468,7 +507,7 @@ def scenario(
     from ops.locks import job_lock
     from ops.stages import SYNC_STAGES
 
-    overrides = dict(stage_overrides or {})
+    overrides: dict[str, Stage] = {"categorise": NoModelCategorise(), **(stage_overrides or {})}
     if unknown := sorted(overrides.keys() - {s.name for s in SYNC_STAGES}):
         raise ValueError(f"no sync stage named {unknown}")
     later = [overrides.get(s.name, s) for s in SYNC_STAGES if s.name != "ingest"]

@@ -463,3 +463,43 @@ def test_a_marker_never_deletes_a_residence_of_another_date() -> None:
         assert sc._residence_id is None
     assert list(Residence.objects.all()) == [kept]
     assert leftovers(sc) == {}
+
+
+# --- the scenario never builds the categoriser model -----------------------------------------
+
+
+def test_the_scenario_builds_no_model_even_when_one_is_configured(
+    monkeypatch: pytest.MonkeyPatch, settings: Any
+) -> None:
+    import ledger.categoriser
+
+    settings.CATEGORISER_MODEL = "configured-model"
+
+    def refuse(**_: Any) -> None:
+        pytest.fail("the scenario built the categoriser model")
+
+    monkeypatch.setattr(ledger.categoriser, "VertexCategoriser", refuse)
+    with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
+        results = sc.run_round(1)
+    assert failed_stages(results) == []
+    categorise = next(r for r in results if r.name == "categorise")
+    assert categorise.counts["disabled_review"] > 0  # it ran, with the model off
+
+
+def test_an_injected_no_model_categorise_counts_its_runs() -> None:
+    from tests.acceptance.scenario import NoModelCategorise, model_use
+
+    categorise = NoModelCategorise()
+    overrides = {"fx": no_network_fx(), "categorise": categorise}
+    with scenario(SCENARIO, stage_overrides=overrides) as sc:
+        results = [*sc.run_round(1), *sc.run_round(2)]
+    assert categorise.runs == 2
+    assert model_use(results) == []
+
+
+def test_model_use_reports_a_model_call() -> None:
+    from tests.acceptance.scenario import model_use
+
+    asked = StageResult("categorise", ok=True, counts={"model_applied": 3, "disabled_review": 0})
+    off = StageResult("categorise", ok=True, counts={"model_applied": 0, "disabled_review": 4})
+    assert model_use([off, asked]) == ["model_applied=3"]
