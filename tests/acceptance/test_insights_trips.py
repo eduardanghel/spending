@@ -215,3 +215,62 @@ def test_admin_move_survives_a_rerun_on_staging(synthetic: Synthetic) -> None:
     trip = Trip.objects.get(id=trip_id)
     assert trip.source == Trip.Source.AUTO, "the trip turned manual"
     assert again.counts["trips_created"] == 0, again.counts
+
+
+def test_admin_rename_after_a_sync_keeps_the_sync_on_staging(synthetic: Synthetic) -> None:
+    from django.contrib.admin.sites import site
+    from django.contrib.auth import get_user_model
+    from django.test import RequestFactory
+
+    from ledger.admin import TripAdmin
+    from ledger.models import Transaction, Trip
+    from ledger.pipeline import StageContext
+    from ledger.stages import TripsStage
+
+    ctx = StageContext(connection_ids=(synthetic.account.connection_id,))
+    assert TripsStage().run(ctx).ok, "the trips stage failed"
+    rows = synthetic.foreign_rows
+    found = set(
+        Transaction.objects.filter(id__in=[r.id for r in rows], trip__isnull=False).values_list(
+            "trip_id", flat=True
+        )
+    )
+    synthetic.trip_ids |= found
+    assert len(found) == 1, f"expected one trip holding the foreign rows, found {found}"
+    trip = Trip.objects.get(id=found.pop())
+
+    # Eddie opens the trip's change form. It posts back what it shows, as a browser would.
+    request = RequestFactory().post("/")
+    request.user = get_user_model()(username="acceptance", is_staff=True, is_superuser=True)
+    admin = TripAdmin(Trip, site)
+    form_class = admin.get_form(request, trip, change=True)
+    shown: dict[str, str] = {}
+    for field in form_class(instance=trip):
+        value = field.value()
+        shown[field.html_name] = shown[field.html_initial_name] = (
+            "" if value is None else str(value)
+        )
+
+    # A sync lands while the form is open: the first foreign day turns out to be home spend.
+    Transaction.objects.filter(id=rows[0].id).update(country=synthetic.home)
+    assert TripsStage().run(ctx).ok, "the trips stage failed after the first day went home"
+    trip.refresh_from_db()
+    assert trip.start == rows[1].booked_on, "the sync didn't move the trip's start"
+    synced = (trip.start, trip.end, trip.countries, trip.source)
+
+    form = form_class({**shown, "name": "Acceptance rename"}, instance=trip)
+    assert form.is_valid(), form.errors.as_json()
+    admin.save_model(request, form.save(commit=False), form, change=True)
+    trip.refresh_from_db()
+    # Checked before the next sync, which would put stale dates right again by itself.
+    assert (trip.start, trip.end, trip.countries, trip.source) == synced, (
+        "the rename wrote the form's stale fields back"
+    )
+
+    again = TripsStage().run(ctx)
+    assert again.ok, "the trips stage failed after the rename"
+    trip.refresh_from_db()
+    assert (trip.name, trip.name_edited) == ("Acceptance rename", True)
+    assert (trip.start, trip.end) == (rows[1].booked_on, rows[2].booked_on)
+    assert trip.countries == [synthetic.foreign]
+    assert trip.source == Trip.Source.AUTO

@@ -1,14 +1,15 @@
 from datetime import date, timedelta
+from typing import Any
 
 from django import forms
-from django.contrib import admin
-from django.core.exceptions import PermissionDenied
+from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.forms import ModelForm
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.template.response import TemplateResponse
-from django.urls import URLPattern, path
+from django.urls import URLPattern, path, reverse
 from django.utils import timezone
 
 from connections.domain.statements import StatementError
@@ -25,6 +26,7 @@ from ledger.models import (
     Trip,
 )
 from ledger.selectors import reconcile
+from ledger.services.trips import TripGone, edit_trip
 
 
 class ReconciliationForm(forms.Form):
@@ -81,8 +83,25 @@ class CategoryAdmin(admin.ModelAdmin[Category]):
         self.message_user(request, f"Marked {count} branch{'es' if count != 1 else ''} as {word}.")
 
 
+class TripAdminForm(ModelForm[Trip]):
+    """Posts back the values it showed, so `changed_data` is what Eddie changed.
+
+    Without that, every field a sync moved after the form opened looks changed, because the
+    view compares the post with the trip as it is now.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        for name, field in self.fields.items():
+            # A post without the shown values is compared with the trip as loaded, as usual.
+            field.show_hidden_initial = not self.is_bound or self.add_initial_prefix(name) in (
+                self.data
+            )
+
+
 @admin.register(Trip)
 class TripAdmin(admin.ModelAdmin[Trip]):
+    form = TripAdminForm
     list_display = ("name", "start", "end", "countries", "source", "name_edited")
     list_filter = ("source", "name_edited")
     date_hierarchy = "start"
@@ -92,9 +111,38 @@ class TripAdmin(admin.ModelAdmin[Trip]):
     def save_model(
         self, request: HttpRequest, obj: Trip, form: ModelForm[Trip], change: bool
     ) -> None:
-        if change and "name" in form.changed_data:
-            obj.name_edited = True  # the trips stage keeps a name Eddie chose
-        super().save_model(request, obj, form, change)
+        if not change:
+            super().save_model(request, obj, form, change)
+            return
+        saved = edit_trip(obj.pk, {name: getattr(obj, name) for name in form.changed_data})
+        obj.name_edited = saved.name_edited
+
+    def changeform_view(
+        self,
+        request: HttpRequest,
+        object_id: str | None = None,
+        form_url: str = "",
+        extra_context: dict[str, Any] | None = None,
+    ) -> HttpResponse:
+        try:
+            return super().changeform_view(request, object_id, form_url, extra_context)
+        except TripGone:
+            self.message_user(
+                request,
+                "This trip no longer exists. A sync removed it after you opened it, so "
+                "nothing was saved.",
+                messages.ERROR,
+            )
+            return HttpResponseRedirect(reverse("admin:ledger_trip_changelist"))
+        except ValidationError as exc:
+            # Eddie's change, laid over what a sync wrote meanwhile, doesn't hold together.
+            self.message_user(
+                request,
+                f"A sync changed this trip while you edited it, and your change no longer "
+                f"fits: {' '.join(exc.messages)} Nothing was saved.",
+                messages.ERROR,
+            )
+            return HttpResponseRedirect(request.path)
 
 
 @admin.register(Residence)
