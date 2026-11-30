@@ -31,6 +31,16 @@ from tests.acceptance.scenario import (
     transaction_mismatches,
     trip_mismatches,
 )
+from tests.factories import (
+    AccountFactory,
+    BalanceSnapshotFactory,
+    ConnectionFactory,
+    InstitutionFactory,
+    NotificationFactory,
+    ResidenceFactory,
+    TransactionFactory,
+    TripFactory,
+)
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -132,23 +142,20 @@ def test_mock_sends_amounts_as_bare_numbers() -> None:
 
 
 def _bank(name: str, external_id: str) -> Connection:
-    institution = Institution.objects.create(name=name, country="GB", connector_type="banksync")
-    connection = Connection.objects.create(institution=institution, external_id=external_id)
-    account = Account.objects.create(
-        connection=connection, external_id="acc_1", name="Synthetic", type="current", currency="GBP"
+    institution = InstitutionFactory.create(name=name, connector_type="banksync")
+    connection = ConnectionFactory.create(
+        institution=institution, external_id=external_id, status=Connection.Status.PENDING
     )
-    Transaction.objects.create(
-        account=account, dedupe_hash="h1", booked_on=date(2010, 1, 5), amount=-100, currency="GBP"
-    )
-    BalanceSnapshot.objects.create(
+    account = AccountFactory.create(connection=connection, external_id="acc_1")
+    TransactionFactory.create(account=account, booked_on=date(2010, 1, 5), amount=-100)
+    BalanceSnapshotFactory.create(
         account=account,
         as_of=date(2010, 1, 5),
         amount=100,
-        currency="GBP",
         amount_reporting=100,
         reporting_currency="GBP",
     )
-    Notification.objects.create(
+    NotificationFactory.create(
         type=Notification.Type.SYNC_ISSUE, dedupe_key=f"sync_issue:{connection.id}:normalise"
     )
     return connection
@@ -175,7 +182,7 @@ def test_leftovers_of_a_killed_run_are_deleted_first() -> None:
 
 def test_a_killed_runs_residence_is_deleted_first() -> None:
     _bank("Acceptance A deadbeef", "acceptance-deadbeef-A")
-    Residence.objects.create(country="GB", since=date(2010, 3, 1))  # what the run made
+    ResidenceFactory.create(country="GB", since=date(2010, 3, 1))  # what the run made
     with scenario(SCENARIO) as sc:
         # The run made its own again, rather than take the stale one for Eddie's.
         assert sc._residence_id == Residence.objects.get().id
@@ -183,7 +190,7 @@ def test_a_killed_runs_residence_is_deleted_first() -> None:
 
 
 def test_a_residence_is_kept_when_no_run_was_killed() -> None:
-    kept = Residence.objects.create(country="GB", since=date(2010, 3, 1))
+    kept = ResidenceFactory.create(country="GB", since=date(2010, 3, 1))
     with scenario(SCENARIO) as sc:
         assert sc._residence_id is None
     assert list(Residence.objects.all()) == [kept]
@@ -229,12 +236,11 @@ def test_a_trip_that_also_holds_other_rows_is_kept() -> None:
 def _foreign_spend(connection: Connection, days: list[date]) -> list[int]:
     account = Account.objects.get(connection=connection)
     return [
-        Transaction.objects.create(
+        TransactionFactory.create(
             account=account,
             dedupe_hash=f"foreign-{day}",
             booked_on=day,
             amount=-700,
-            currency="GBP",
             country="FR",
             flow_kind="spend",
         ).id
@@ -247,7 +253,7 @@ def test_a_shared_trip_is_left_as_the_next_sync_would_leave_it() -> None:
 
     The cleanup puts it there, so the next unscoped trips run has nothing to update.
     """
-    Residence.objects.create(country="GB", since=date(2000, 1, 1))
+    ResidenceFactory.create(country="GB", since=date(2000, 1, 1))
     other = _bank("Synthetic Bank", "bid-1")
     mine = _foreign_spend(other, [date(2010, 3, 6), date(2010, 3, 7)])
     with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
@@ -272,7 +278,7 @@ def test_a_shared_trip_is_left_as_the_next_sync_would_leave_it() -> None:
 
 
 def test_a_residence_already_covering_the_days_is_kept() -> None:
-    kept = Residence.objects.create(country="GB", since=date(2005, 6, 1))
+    kept = ResidenceFactory.create(country="GB", since=date(2005, 6, 1))
     with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
         assert Residence.objects.get() == kept
         assert _scenario_trip(sc).countries == ["FR", "RO"]
@@ -292,7 +298,7 @@ def test_a_residence_with_another_home_fails_the_scenario(
     residences: list[tuple[str, date]],
 ) -> None:
     for country, since in residences:
-        Residence.objects.create(country=country, since=since)
+        ResidenceFactory.create(country=country, since=since)
     with (
         pytest.raises(pytest.fail.Exception, match="the scenario's trips need GB"),
         scenario(SCENARIO),
@@ -316,7 +322,7 @@ def test_leftovers_reports_a_trip_the_cleanup_emptied() -> None:
     with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
         trip = _scenario_trip(sc)
     # Put it back as if the cleanup had missed it. Its rows are gone, so it's empty.
-    Trip.objects.create(id=trip.id, name="Left", start=date(2010, 3, 4), source="auto")
+    TripFactory.create(id=trip.id, name="Left", start=date(2010, 3, 4), source="auto")
     assert leftovers(sc) == {"emptied_trips": 1}
 
 
@@ -324,15 +330,15 @@ def test_leftovers_reports_a_residence_the_cleanup_left() -> None:
     with scenario(SCENARIO) as sc:
         made = Residence.objects.get()
     assert sc._residence_id == made.id
-    Residence.objects.create(id=made.id, country="GB", since=made.since)
+    ResidenceFactory.create(id=made.id, country="GB", since=made.since)
     assert leftovers(sc) == {"residence": 1}
 
 
 def test_a_killed_runs_trips_are_deleted_first() -> None:
     stale = _bank("Acceptance A deadbeef", "acceptance-deadbeef-A")
     kept = _bank("Synthetic Bank", "bid-1")
-    stale_trip = Trip.objects.create(name="Stale", start=date(2010, 1, 5), source="auto")
-    kept_trip = Trip.objects.create(name="Kept", start=date(2010, 1, 5), source="auto")
+    stale_trip = TripFactory.create(name="Stale", start=date(2010, 1, 5), source="auto")
+    kept_trip = TripFactory.create(name="Kept", start=date(2010, 1, 5), source="auto")
     Transaction.objects.filter(account__connection=stale).update(trip=stale_trip)
     Transaction.objects.filter(account__connection=kept).update(trip=kept_trip)
 

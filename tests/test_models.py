@@ -16,9 +16,27 @@ from django.test import Client, RequestFactory
 from connections.admin import AccountAdmin, ConnectionAdmin
 from connections.models import Account, BalanceSnapshot, Connection, Institution, RawRecord
 from insights.models import Budget, DebtTerms, ManualValuation, Subscription
-from ledger.models import Category, FxRate, RefundLink, Rule, Transaction, TransferPair, Trip
-from notify.models import Notification
+from ledger.models import Category, FxRate, RefundLink, Rule, Transaction, TransferPair
 from ops.models import JobRun
+from tests.factories import (
+    AccountFactory,
+    BalanceSnapshotFactory,
+    BudgetFactory,
+    CategoryFactory,
+    ConnectionFactory,
+    DebtTermsFactory,
+    FxRateFactory,
+    InstitutionFactory,
+    JobRunFactory,
+    ManualValuationFactory,
+    NotificationFactory,
+    RawRecordFactory,
+    RefundLinkFactory,
+    RuleFactory,
+    SubscriptionFactory,
+    TransferPairFactory,
+    TripFactory,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -44,7 +62,7 @@ def test_there_are_21_models() -> None:
 
 
 def test_jobrun_defaults() -> None:
-    run = JobRun.objects.create(name=JobRun.Name.SYNC, trigger=JobRun.Trigger.MANUAL)
+    run = JobRunFactory.create()
     assert run.status == JobRun.Status.RUNNING
     assert run.stages == []
     assert run.started_at is not None
@@ -113,13 +131,7 @@ def test_duplicate_external_id_on_same_account_rejected(make_txn: MakeTxn) -> No
 
 
 def test_same_external_id_on_another_account_allowed(make_txn: MakeTxn, account: Account) -> None:
-    other = Account.objects.create(
-        connection=account.connection,
-        external_id="acc-2",
-        name="Synthetic card",
-        type="card",
-        currency="GBP",
-    )
+    other = AccountFactory.create(connection=account.connection, external_id="acc-2")
     make_txn(external_id="tx-1")
     make_txn(external_id="tx-1", account=other)
     assert Transaction.objects.filter(external_id="tx-1").count() == 2
@@ -142,9 +154,7 @@ def test_duplicate_dedupe_hash_on_same_account_rejected(make_txn: MakeTxn) -> No
 
 
 def test_same_dedupe_hash_on_another_account_allowed(make_txn: MakeTxn, account: Account) -> None:
-    other = Account.objects.create(
-        connection=account.connection, external_id="acc-2", name="x", type="card", currency="GBP"
-    )
+    other = AccountFactory.create(connection=account.connection, external_id="acc-2")
     make_txn(dedupe_hash="abc")
     make_txn(dedupe_hash="abc", account=other)
 
@@ -229,48 +239,38 @@ def test_account_with_transactions_cannot_be_deleted(make_txn: MakeTxn, account:
 
 def test_transfer_pair_legs_must_differ(make_txn: MakeTxn) -> None:
     t = make_txn()
-    rejects(lambda: TransferPair.objects.create(out_txn=t, in_txn=t, confidence=1, method="auto"))
+    rejects(lambda: TransferPairFactory.create(out_txn=t, in_txn=t))
 
 
 def test_transaction_is_in_at_most_one_transfer_as_out_leg(make_txn: MakeTxn) -> None:
     out, in1, in2 = make_txn(), make_txn(amount=1234), make_txn(amount=1234)
-    TransferPair.objects.create(out_txn=out, in_txn=in1, confidence=Decimal("0.9"), method="auto")
-    rejects(
-        lambda: TransferPair.objects.create(
-            out_txn=out, in_txn=in2, confidence=Decimal("0.9"), method="auto"
-        )
-    )
+    TransferPairFactory.create(out_txn=out, in_txn=in1)
+    rejects(lambda: TransferPairFactory.create(out_txn=out, in_txn=in2))
 
 
 def test_transaction_is_in_at_most_one_transfer_as_in_leg(make_txn: MakeTxn) -> None:
     out1, out2, inn = make_txn(), make_txn(), make_txn(amount=1234)
-    TransferPair.objects.create(out_txn=out1, in_txn=inn, confidence=1, method="auto")
-    rejects(
-        lambda: TransferPair.objects.create(out_txn=out2, in_txn=inn, confidence=1, method="auto")
-    )
+    TransferPairFactory.create(out_txn=out1, in_txn=inn)
+    rejects(lambda: TransferPairFactory.create(out_txn=out2, in_txn=inn))
 
 
 @pytest.mark.parametrize("confidence", [Decimal("-0.001"), Decimal("1.001")])
 def test_transfer_confidence_bounded(make_txn: MakeTxn, confidence: Decimal) -> None:
     a, b = make_txn(), make_txn(amount=1234)
-    rejects(
-        lambda: TransferPair.objects.create(
-            out_txn=a, in_txn=b, confidence=confidence, method="manual"
-        )
-    )
+    rejects(lambda: TransferPairFactory.create(out_txn=a, in_txn=b, confidence=confidence))
 
 
 def test_refund_cannot_link_to_itself(make_txn: MakeTxn) -> None:
     t = make_txn()
-    rejects(lambda: RefundLink.objects.create(refund_txn=t, original_txn=t))
+    rejects(lambda: RefundLinkFactory.create(refund_txn=t, original_txn=t))
 
 
 def test_refund_links_to_one_original_but_original_can_have_many(make_txn: MakeTxn) -> None:
     original, r1, r2 = make_txn(), make_txn(amount=500), make_txn(amount=300)
-    RefundLink.objects.create(refund_txn=r1, original_txn=original)
-    RefundLink.objects.create(refund_txn=r2, original_txn=original)
+    RefundLinkFactory.create(refund_txn=r1, original_txn=original)
+    RefundLinkFactory.create(refund_txn=r2, original_txn=original)
     assert original.refunds.count() == 2
-    rejects(lambda: RefundLink.objects.create(refund_txn=r1, original_txn=make_txn()))
+    rejects(lambda: RefundLinkFactory.create(refund_txn=r1, original_txn=make_txn()))
 
 
 # --- connections --------------------------------------------------------------------
@@ -278,37 +278,22 @@ def test_refund_links_to_one_original_but_original_can_have_many(make_txn: MakeT
 
 def test_duplicate_account_external_id_per_connection_rejected(account: Account) -> None:
     rejects(
-        lambda: Account.objects.create(
-            connection=account.connection,
-            external_id=account.external_id,
-            name="dupe",
-            type="current",
-            currency="GBP",
+        lambda: AccountFactory.create(
+            connection=account.connection, external_id=account.external_id
         )
     )
 
 
 def test_one_balance_snapshot_per_account_per_day(account: Account) -> None:
     day = dt.date(2026, 11, 1)
-    BalanceSnapshot.objects.create(account=account, as_of=day, amount=100, currency="GBP")
-    rejects(
-        lambda: BalanceSnapshot.objects.create(
-            account=account, as_of=day, amount=200, currency="GBP"
-        )
-    )
+    BalanceSnapshotFactory.create(account=account, as_of=day, amount=100)
+    rejects(lambda: BalanceSnapshotFactory.create(account=account, as_of=day, amount=200))
 
 
 def test_identical_raw_payload_stored_once(account: Account) -> None:
     conn = account.connection
-    now = dt.datetime(2026, 11, 1, tzinfo=dt.UTC)
-    RawRecord.objects.create(
-        connection=conn, kind="transactions", payload={}, fetched_at=now, hash="h"
-    )
-    rejects(
-        lambda: RawRecord.objects.create(
-            connection=conn, kind="transactions", payload={}, fetched_at=now, hash="h"
-        )
-    )
+    RawRecordFactory.create(connection=conn, hash="h")
+    rejects(lambda: RawRecordFactory.create(connection=conn, hash="h"))
 
 
 def test_institution_in_use_cannot_be_deleted(account: Account) -> None:
@@ -320,7 +305,7 @@ def test_institution_in_use_cannot_be_deleted(account: Account) -> None:
 
 
 def _rate(currency: str = "EUR", quote: str = "GBP", rate: str = "0.86") -> FxRate:
-    return FxRate.objects.create(
+    return FxRateFactory.create(
         date=dt.date(2026, 11, 1), currency=currency, quote_currency=quote, rate=Decimal(rate)
     )
 
@@ -341,24 +326,22 @@ def test_fx_rate_needs_two_different_iso_currencies() -> None:
 
 
 def test_trip_cannot_end_before_it_starts() -> None:
-    rejects(
-        lambda: Trip.objects.create(name="x", start=dt.date(2026, 9, 5), end=dt.date(2026, 9, 4))
-    )
+    rejects(lambda: TripFactory.create(start=dt.date(2026, 9, 5), end=dt.date(2026, 9, 4)))
 
 
 def test_open_trip_allowed() -> None:
-    trip = Trip.objects.create(name="Japan, Sep 2026", start=dt.date(2026, 9, 5), countries=["JP"])
+    trip = TripFactory.create(start=dt.date(2026, 9, 5), countries=["JP"])
     trip.refresh_from_db()
     assert trip.end is None and trip.countries == ["JP"]
 
 
 def test_duplicate_top_level_category_rejected() -> None:
-    rejects(lambda: Category.objects.create(name="Groceries"))
+    rejects(lambda: CategoryFactory.create(name="Groceries"))
 
 
 def test_duplicate_child_category_rejected() -> None:
     parent = Category.objects.get(name="Groceries", parent=None)
-    rejects(lambda: Category.objects.create(name="Supermarket", parent=parent))
+    rejects(lambda: CategoryFactory.create(name="Supermarket", parent=parent))
 
 
 def test_category_tree_is_at_most_two_levels() -> None:
@@ -370,16 +353,16 @@ def test_category_tree_is_at_most_two_levels() -> None:
 def test_rule_amount_range_must_be_ordered() -> None:
     cat = Category.objects.get(name="Supermarket")
     rejects(
-        lambda: Rule.objects.create(set_category=cat, match_amount_min=100, match_amount_max=-100)
+        lambda: RuleFactory.create(set_category=cat, match_amount_min=100, match_amount_max=-100)
     )
 
 
 def test_rule_must_set_something() -> None:
-    rejects(lambda: Rule.objects.create(match_merchant_regex="TESCO"))
+    rejects(lambda: RuleFactory.create(match_merchant_regex="TESCO"))
 
 
 def test_rule_must_match_something() -> None:
-    rejects(lambda: Rule.objects.create(set_flow_kind="spend"))
+    rejects(lambda: RuleFactory.create(set_flow_kind="spend"))
 
 
 def test_rule_regex_validated() -> None:
@@ -393,68 +376,46 @@ def test_rule_regex_validated() -> None:
 
 def test_one_budget_per_category_per_month() -> None:
     cat = Category.objects.get(name="Groceries", parent=None)
-    Budget.objects.create(category=cat, month=dt.date(2026, 11, 1), limit=30000, currency="GBP")
-    rejects(
-        lambda: Budget.objects.create(
-            category=cat, month=dt.date(2026, 11, 1), limit=1, currency="GBP"
-        )
-    )
+    BudgetFactory.create(category=cat, month=dt.date(2026, 11, 1), limit=30000)
+    rejects(lambda: BudgetFactory.create(category=cat, month=dt.date(2026, 11, 1), limit=1))
 
 
 def test_budget_month_must_be_first_of_month() -> None:
     cat = Category.objects.get(name="Groceries", parent=None)
-    rejects(
-        lambda: Budget.objects.create(
-            category=cat, month=dt.date(2026, 11, 2), limit=1, currency="GBP"
-        )
-    )
+    rejects(lambda: BudgetFactory.create(category=cat, month=dt.date(2026, 11, 2), limit=1))
 
 
 def test_budget_limit_cannot_be_negative() -> None:
     cat = Category.objects.get(name="Groceries", parent=None)
-    rejects(
-        lambda: Budget.objects.create(
-            category=cat, month=dt.date(2026, 11, 1), limit=-1, currency="GBP"
-        )
-    )
+    rejects(lambda: BudgetFactory.create(category=cat, month=dt.date(2026, 11, 1), limit=-1))
 
 
 def test_one_manual_valuation_per_account_per_day(account: Account) -> None:
     day = dt.date(2026, 11, 1)
-    ManualValuation.objects.create(account=account, as_of=day, amount=1, currency="GBP")
-    rejects(
-        lambda: ManualValuation.objects.create(account=account, as_of=day, amount=2, currency="GBP")
-    )
+    ManualValuationFactory.create(account=account, as_of=day, amount=1)
+    rejects(lambda: ManualValuationFactory.create(account=account, as_of=day, amount=2))
 
 
 def test_one_debt_terms_per_account(account: Account) -> None:
-    DebtTerms.objects.create(account=account, apr=Decimal("24.9"), currency="GBP")
-    rejects(lambda: DebtTerms.objects.create(account=account, currency="GBP"))
+    DebtTermsFactory.create(account=account, apr=Decimal("24.9"))
+    rejects(lambda: DebtTermsFactory.create(account=account))
 
 
 def test_debt_apr_cannot_be_negative(account: Account) -> None:
-    rejects(lambda: DebtTerms.objects.create(account=account, apr=Decimal("-1"), currency="GBP"))
+    rejects(lambda: DebtTermsFactory.create(account=account, apr=Decimal("-1")))
 
 
 def test_subscription_interval_must_be_positive() -> None:
-    rejects(
-        lambda: Subscription.objects.create(
-            merchant="x",
-            interval_days=0,
-            typical_amount=-999,
-            currency="GBP",
-            last_seen=dt.date(2026, 11, 1),
-        )
-    )
+    rejects(lambda: SubscriptionFactory.create(interval_days=0, typical_amount=-999))
 
 
 # --- notify -------------------------------------------------------------------------
 
 
 def test_notification_dedupe_key_is_unique() -> None:
-    Notification.objects.create(type="budget_threshold", dedupe_key="budget:12:2026-11:80")
+    NotificationFactory.create(type="budget_threshold", dedupe_key="budget:12:2026-11:80")
     rejects(
-        lambda: Notification.objects.create(
+        lambda: NotificationFactory.create(
             type="budget_threshold", dedupe_key="budget:12:2026-11:80"
         )
     )
@@ -617,7 +578,7 @@ def test_txn_country_blank_allowed(make_txn: MakeTxn) -> None:
 
 
 def _snapshot(account: Account, day: int, **fields: object) -> BalanceSnapshot:
-    return BalanceSnapshot.objects.create(
+    return BalanceSnapshotFactory.create(
         account=account, as_of=dt.date(2026, 11, day), amount=100, **fields
     )
 
@@ -645,12 +606,8 @@ def test_balance_snapshot_reporting_amount_and_currency_set_together(account: Ac
 
 
 def test_institution_country_must_be_two_letters() -> None:
-    rejects(
-        lambda: Institution.objects.create(name="Nowhere", country="G1", connector_type="manual")
-    )
-    rejects(
-        lambda: Institution.objects.create(name="Nowhere", country="gb", connector_type="manual")
-    )
+    rejects(lambda: InstitutionFactory.create(country="G1"))
+    rejects(lambda: InstitutionFactory.create(country="gb"))
 
 
 # --- cross-row validators -----------------------------------------------------------
@@ -658,12 +615,8 @@ def test_institution_country_must_be_two_letters() -> None:
 
 @pytest.fixture
 def other_account(account: Account) -> Account:
-    return Account.objects.create(
-        connection=account.connection,
-        external_id="acc-2",
-        name="Synthetic savings",
-        type="savings",
-        currency="GBP",
+    return AccountFactory.create(
+        connection=account.connection, external_id="acc-2", type=Account.Type.SAVINGS
     )
 
 
@@ -723,7 +676,7 @@ def test_parent_is_spend_change_rejected_while_children_disagree() -> None:
         parent.full_clean()
     assert "is_spend" in exc.value.message_dict
 
-    childless = Category.objects.create(name="Childless", is_spend=True)
+    childless = CategoryFactory.create(name="Childless", is_spend=True)
     childless.is_spend = False
     childless.full_clean()
 
@@ -759,13 +712,13 @@ def test_seeded_children_match_parent_is_spend() -> None:
 
 
 def test_connection_external_id_unique_per_institution() -> None:
-    bank_a = Institution.objects.create(name="Synthetic A", country="GB", connector_type="banksync")
-    bank_b = Institution.objects.create(name="Synthetic B", country="GB", connector_type="banksync")
-    Connection.objects.create(institution=bank_a)
-    Connection.objects.create(institution=bank_a)  # blanks never clash
-    Connection.objects.create(institution=bank_a, external_id="b-1")
-    rejects(lambda: Connection.objects.create(institution=bank_a, external_id="b-1"))
-    Connection.objects.create(institution=bank_b, external_id="b-1")
+    bank_a = InstitutionFactory.create(connector_type="banksync")
+    bank_b = InstitutionFactory.create(connector_type="banksync")
+    ConnectionFactory.create(institution=bank_a)
+    ConnectionFactory.create(institution=bank_a)  # blanks never clash
+    ConnectionFactory.create(institution=bank_a, external_id="b-1")
+    rejects(lambda: ConnectionFactory.create(institution=bank_a, external_id="b-1"))
+    ConnectionFactory.create(institution=bank_b, external_id="b-1")
 
 
 def test_review_reason_defaults_blank_and_flow_kind_unlocked(make_txn: MakeTxn) -> None:
@@ -778,20 +731,12 @@ def test_review_reason_defaults_blank_and_flow_kind_unlocked(make_txn: MakeTxn) 
 
 def test_new_nullable_columns_default_to_null(account: Account) -> None:
     assert account.history_start is None
-    raw = RawRecord.objects.create(
-        connection=account.connection,
-        kind="accounts",
-        payload={},
-        fetched_at=dt.datetime(2026, 11, 1, tzinfo=dt.UTC),
-        hash="h",
-    )
+    raw = RawRecordFactory.create(connection=account.connection, kind=RawRecord.Kind.ACCOUNTS)
     assert raw.normalised_at is None
 
 
 def test_jobrun_can_be_skipped() -> None:
-    run = JobRun.objects.create(
-        name=JobRun.Name.SYNC, trigger=JobRun.Trigger.MANUAL, status=JobRun.Status.SKIPPED
-    )
+    run = JobRunFactory.create(status=JobRun.Status.SKIPPED)
     assert run.status == "skipped"
 
 
