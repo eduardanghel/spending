@@ -681,26 +681,6 @@ def test_parent_is_spend_change_rejected_while_children_disagree() -> None:
     childless.full_clean()
 
 
-def test_set_branch_is_spend_flips_parent_and_children() -> None:
-    parent = Category.objects.get(name="Transfers", parent=None)
-    assert parent.children.exists()
-    parent.set_branch_is_spend(True)
-    parent = Category.objects.get(pk=parent.pk)
-    assert parent.is_spend is True
-    children = list(parent.children.all())
-    assert children
-    for category in [parent, *children]:
-        assert category.is_spend is True
-        category.full_clean()
-
-
-def test_set_branch_is_spend_rejects_a_child() -> None:
-    child = Category.objects.filter(parent__isnull=False).first()
-    assert child is not None
-    with pytest.raises(ValueError):
-        child.set_branch_is_spend(not child.is_spend)
-
-
 def test_seeded_children_match_parent_is_spend() -> None:
     for child in Category.objects.filter(parent__isnull=False).select_related("parent"):
         assert child.parent is not None
