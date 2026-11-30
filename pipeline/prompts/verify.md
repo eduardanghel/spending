@@ -18,8 +18,9 @@ If the issue has no acceptance criteria of its own (an issue Eddie wrote, say), 
 
 A `pipeline` bug has no staging behaviour to curl. Its evidence is the log of the next real
 run of the step that failed, after the fix merged:
-- for `orchestrate`, `corrections-apply`, `collect-followups` and `release-email`, the
-  orchestrator runs (`gh run list --workflow orchestrator.yml`, then `gh run view <id> --log`);
+- for `orchestrate`, `corrections-apply`, `collect-followups`, `release-email` and
+  `prod-notes`, the orchestrator runs (`gh run list --workflow orchestrator.yml`, then
+  `gh run view <id> --log`);
 - for `agent-<mode>` bugs, the next agent run on the issue or PR named under "Related" in
   the bug (`gh run list --workflow agent.yml`, titled `Agent <mode> #<n>`).
 

@@ -44,6 +44,7 @@
 #   4. The last decisive staging deploy failed      -> file a bug listing what it took
 #      (a deploy fix in verification: no deploy since -> redeploy; it failed again -> rebuild)
 #   5. A milestone finished                                        -> release email
+#      (the newest open release issue gets docs/prod-notes.md's pending steps when they change)
 #   6. An issue whose PR Eddie merged by hand                      -> verification
 #   Then in-progress issues with no run in flight lose the label.
 #
@@ -75,8 +76,8 @@
 # A review, fix, verify or build that ends without a result 3 times files a pipeline bug
 # (pipeline_bug.py), and the item waits on it, labelled blocked-by-pipeline. That bug is per
 # mode, not per item, and while it's open the mode starts nothing except pipeline work.
-# Side steps (the corrections apply, follow-up collection, the release email) also file a
-# pipeline bug when they fail, and are skipped while it's open.
+# Side steps (the corrections apply, follow-up collection, the release email, the prod notes)
+# also file a pipeline bug when they fail, and are skipped while it's open.
 #
 # Exit codes, read by orchestrate-loop.sh, which runs passes until one exits 0:
 #   0  = something in flight will wake us (an agent run or a deploy), Eddie was asked,
@@ -969,8 +970,29 @@ if [ "$deploy_busy" = false ] && [ -n "$last" ] && [ "$last_ok" = false ]; then
 fi
 
 # --- 5. Finished milestones -> release email -------------------------------------------
+# docs/prod-notes.md lists the manual steps the next prod deploy needs, such as a tfvars line
+# Terraform can't work out. Its Pending section goes into each new release issue, and onto
+# the newest open one whenever it changes. The marker records which version an issue has.
+PROD_NOTES="${PROD_NOTES:-$HERE/../../docs/prod-notes.md}"
+pending_notes() {  # the Pending section's text, or nothing when it has no entries
+  [ -f "$PROD_NOTES" ] || return 0
+  local text
+  text=$(awk '/^## /{p = ($0 == "## Pending"); next} p' "$PROD_NOTES" | sed -e '/./,$!d')
+  if grep -q '^### ' <<<"$text"; then printf '%s\n' "$text"; fi
+}
+notes=$(pending_notes)
+notes_marker="<!-- prod-notes: $(cksum <<<"$notes" | cut -d' ' -f1) -->"
+notes_section() {
+  printf '**Before you deploy**\n\n%s\n\nOnce a step is done, it moves under Done in `docs/prod-notes.md`.\n' "$notes"
+}
 release_email() {  # $1 = milestone
-  local ms="$1" list staging_sha everything listed
+  local ms="$1" list staging_sha everything listed before="" marker=""
+  if [ -n "$notes" ]; then before="$(notes_section)
+
+" marker="
+
+$notes_marker"
+  fi
   list=$(gh issue list -R "$R" --milestone "$ms" --state closed --label kind:chunk --limit 200 --json number,title --jq '.[] | "- #\(.number) \(.title)"')
   staging_sha=$(gh run list -R "$R" --workflow deploy-staging.yml --branch staging --status success --limit 1 --json headSha --jq '.[0].headSha // empty') || staging_sha=""
   everything="(couldn't list what a promotion would take)"
@@ -982,7 +1004,7 @@ release_email() {  # $1 = milestone
   ensure_label release 1D76DB
   act gh issue create -R "$R" --label release --milestone "$ms" --title "Release ${ms%% *} to prod" --body "@$OWNER **$ms** is complete and verified on staging. You can promote it to prod whenever you like.
 
-**Deploy:** run \`make promote\` in the repo. It shows exactly what goes, asks you to confirm, fast-forwards \`main\` and starts *Deploy prod*.
+$before**Deploy:** run \`make promote\` in the repo. It shows exactly what goes, asks you to confirm, fast-forwards \`main\` and starts *Deploy prod*.
 
 **What's in it**
 $list
@@ -990,7 +1012,7 @@ $list
 **Everything a promotion would take right now**
 $everything
 
-Close this issue once it's deployed."
+Close this issue once it's deployed.$marker"
 }
 milestones=$(snap '.milestones | sort_by(.title) | .[] | .title')
 while IFS= read -r ms; do
@@ -1016,6 +1038,38 @@ while IFS= read -r ms; do
     fi
   fi
 done <<<"$milestones"
+
+# A release issue opened before the notes changed gets them as a comment, and its body the
+# new marker, so later passes see it's been told without reading comments. Only the newest
+# open one: a promotion takes everything, so that's the one Eddie deploys from.
+post_notes() {  # $1 = issue number, $2 = its body
+  local body
+  body=$(jq -r '.body // "" | gsub("[\r\n]*<!-- prod-notes: [0-9]+ -->[\r\n]*"; "")' <<<"$2")
+  act gh issue comment "$1" -R "$R" --body "@$OWNER the next prod deploy needs these steps.
+
+$(notes_section)"
+  act gh issue edit "$1" -R "$R" --body "$body
+
+$notes_marker"
+}
+if [ -n "$notes" ]; then
+  release=$(snap '[.issues[] | select([.labels[].name] | index("release"))] | max_by(.number) // empty')
+  if [ -n "$release" ] && ! jq -e --arg m "$notes_marker" '.body // "" | contains($m)' <<<"$release" >/dev/null; then
+    n=$(jq -r .number <<<"$release")
+    if ! side_step_ok prod-notes; then
+      log "not posting the prod notes on #$n while their pipeline bug is open"
+    else
+      err=$(mktemp)
+      set +e; (set -e; post_notes "$n" "$release") 2>"$err"; rc=$?; set -e
+      cat "$err" >&2
+      if [ "$rc" != 0 ]; then
+        { echo "prod-notes: posting the prod notes on the release issue failed"; echo; cat "$err"; } > "$err.error"
+        bug=$(file_bug prod-notes "$err.error" "$err")
+        log "posting the prod notes on #$n failed; pipeline bug #$bug"
+      fi
+    fi
+  fi
+fi
 
 # --- 6. A fix Eddie merged by hand ------------------------------------------------------
 issues=$(issues_with ready)
