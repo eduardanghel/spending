@@ -9,6 +9,7 @@ The tracker is append-only: triage addresses items by their position among the
 checklist lines, so lines are never removed or reordered here.
 
 Usage: python3 collect-followups.py PR_NUMBER   (env: GITHUB_REPOSITORY, GH_TOKEN)
+With DRY_RUN=true it reads and writes nothing, as in the orchestrator's dry runs.
 """
 
 import importlib.util
@@ -112,6 +113,8 @@ def _tracker() -> dict[str, Any] | None:
 
 
 def main(pr: str) -> None:
+    if os.environ.get("DRY_RUN") == "true":
+        return
     info = json.loads(gh("pr", "view", pr, "-R", R, "--json", "body,comments"))
     reviews = [c["body"] for c in info["comments"] if c["body"].startswith("<!-- agent-review -->")]
     items = section_items(info["body"] or "")

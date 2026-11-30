@@ -156,6 +156,13 @@ else:
     sys.stdout.write(out.stdout)
 """
 
+# collect-followups.py fails for the PRs in FAKE_COLLECT_FAIL, as the real one does when
+# gh keeps failing, and otherwise does nothing.
+FAKE_COLLECT = """import os, sys
+if sys.argv[1] in os.environ.get("FAKE_COLLECT_FAIL", "").split():
+    sys.exit(f"collect-followups: gh pr view failed: HTTP 502 for #{sys.argv[1]}")
+"""
+
 FAKE_PIPELINE_BUG = """import json, os, shutil, sys
 if os.environ.get("FAKE_BUG_ARGS"):
     with open(os.environ["FAKE_BUG_ARGS"], "a") as f:
@@ -295,6 +302,7 @@ def _run(
         shutil.copy(SCRIPTS / name, scripts / name)
     (scripts / "pipeline_bug.py").write_text(FAKE_PIPELINE_BUG)
     (scripts / "hold.py").write_text(FAKE_HOLD)
+    (scripts / "collect-followups.py").write_text(FAKE_COLLECT)
     for name, text in (("behind.sh", FAKE_BEHIND_SH), ("owner-feedback.sh", FAKE_OWNER_FEEDBACK)):
         (scripts / name).write_text(text)
         (scripts / name).chmod(0o755)
@@ -1330,6 +1338,22 @@ def test_follow_ups_of_an_old_merge_are_still_collected(tmp_path: Path) -> None:
     assert UNPEND.format(pr=50) in acts
 
 
+def test_catch_up_stops_at_the_first_failed_collection(tmp_path: Path) -> None:
+    # A failure files the step's bug, and the rest wait for its fix: collecting them now
+    # would only fail again, each one filing a repeat of the same bug.
+    bug_args = tmp_path / "bug-args"
+    result, _ = _run(tmp_path, _pending(), FAKE_COLLECT_FAIL="50", FAKE_BUG_ARGS=str(bug_args))
+    assert result.returncode == 0, result.stderr
+    acts = _acts(result)
+    assert f"{COLLECT} 50" in acts, result.stdout
+    assert f"{COLLECT} 51" not in acts
+    # Neither mark comes off, so a later pass collects both.
+    assert not [a for a in acts if "--remove-label followups-pending" in a]
+    assert "couldn't collect follow-ups from #50" in result.stdout
+    filed = [json.loads(ln) for ln in bug_args.read_text().splitlines()]
+    assert [a[a.index("--step") + 1] for a in filed if "--step" in a] == ["collect-followups"]
+
+
 def test_skipped_follow_ups_wait_while_the_step_is_broken(tmp_path: Path) -> None:
     # Its fix's merge is the one that tests the step; until then, the marks stay.
     state = _pending(_bug(7, "collect-followups", "ready"))
@@ -1342,6 +1366,19 @@ def test_merge_collects_follow_ups_when_no_bug_is_open(tmp_path: Path) -> None:
     result, _ = _run(tmp_path, _approved((42, 3), issues=[_issue(3, "kind:chunk")]))
     assert result.returncode == 0, result.stderr
     assert f"{COLLECT} 42" in _acts(result)
+
+
+def test_a_failed_collection_at_merge_marks_the_pr(tmp_path: Path) -> None:
+    state = _approved((42, 3), issues=[_issue(3, "kind:chunk")])
+    bug_args = tmp_path / "bug-args"
+    result, _ = _run(tmp_path, state, FAKE_COLLECT_FAIL="42", FAKE_BUG_ARGS=str(bug_args))
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["42"]  # the merge stands, and its deploy still goes out
+    acts = _acts(result)
+    assert acts.index(f"{COLLECT} 42") < acts.index(PENDING.format(pr=42))
+    assert DEPLOY in acts
+    assert "HTTP 502 for #42" in result.stderr  # what the collector said reaches the log
+    assert "collect-followups" in bug_args.read_text()
 
 
 def test_merge_oldest_ready_only(tmp_path: Path) -> None:

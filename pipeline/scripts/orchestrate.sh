@@ -175,11 +175,13 @@ own_bug() {  # $1 = step, $2 = issue number
 
 # Put a merged PR's follow-ups on the tracker. If that fails, file the step's pipeline bug
 # and return 1. Only ever called after a merge, so it must not stop the pass itself.
+# collect-followups.py honours DRY_RUN itself (it writes nothing), so a dry run still goes
+# down the failure path when the script fails.
 collect_followups() {  # $1 = PR
   local err rc bug
-  if [ "$DRY_RUN" = true ]; then log "→ python3 collect-followups.py $1"; return 0; fi
+  if [ "$DRY_RUN" = true ]; then log "→ python3 collect-followups.py $1"; fi
   err=$(mktemp)
-  rc=0; python3 -I "$HERE/collect-followups.py" "$1" 2>"$err" || rc=$?
+  rc=0; DRY_RUN="$DRY_RUN" python3 -I "$HERE/collect-followups.py" "$1" 2>"$err" || rc=$?
   cat "$err" >&2   # either way: a retry that then succeeded still says what failed
   if [ "$rc" -ne 0 ]; then
     { echo "collect-followups: collect-followups.py failed"; echo; cat "$err"; } > "$err.error"
