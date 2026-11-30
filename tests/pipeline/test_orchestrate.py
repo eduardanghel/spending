@@ -1354,6 +1354,22 @@ def test_catch_up_stops_at_the_first_failed_collection(tmp_path: Path) -> None:
     assert [a[a.index("--step") + 1] for a in filed if "--step" in a] == ["collect-followups"]
 
 
+def test_pending_follow_ups_wait_out_a_staging_deploy(tmp_path: Path) -> None:
+    # The header promises no bug filing while a deploy is in flight, and a failed
+    # collection files one, so the catch-up waits. The deploy wakes the next pass.
+    for status in ("in_progress", "queued"):
+        state = _pending()
+        _deploy_running(state, status)
+        bug_args = tmp_path / status / "bug-args"
+        result, _ = _run(
+            tmp_path / status, state, FAKE_COLLECT_FAIL="50", FAKE_BUG_ARGS=str(bug_args)
+        )
+        assert result.returncode == 0, result.stderr
+        assert not [a for a in _acts(result) if COLLECT in a or "followups-pending" in a]
+        assert "pending follow-ups wait for it" in result.stdout
+        assert "--step" not in bug_args.read_text()  # read the open bugs, filed none
+
+
 def test_skipped_follow_ups_wait_while_the_step_is_broken(tmp_path: Path) -> None:
     # Its fix's merge is the one that tests the step; until then, the marks stay.
     state = _pending(_bug(7, "collect-followups", "ready"))
