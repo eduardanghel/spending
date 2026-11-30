@@ -56,6 +56,8 @@ class Category(models.Model):
     def clean(self) -> None:
         if self.parent is not None and self.parent.parent_id is not None:
             raise ValidationError({"parent": "Categories are at most two levels deep."})
+        if self.parent is not None and self.pk is not None and self.children.exists():
+            raise ValidationError({"parent": "A category with children can't have a parent."})
         if self.parent is not None and self.parent.is_spend != self.is_spend:
             raise ValidationError(
                 {"parent": "A child category must have the same is_spend as its parent."}
