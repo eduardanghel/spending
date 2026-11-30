@@ -227,6 +227,52 @@ def test_mt940_reused_reference_on_staging(db_connection: BaseDatabaseWrapper) -
     assert throwaway.leftovers() == {}
 
 
+def test_mt940_overlapping_statements_on_staging(db_connection: BaseDatabaseWrapper) -> None:
+    """One file with two overlapping statements, through the admin import form, books each
+    real transaction once, and a re-normalise doesn't add any."""
+    from django.core.files.uploadedfile import SimpleUploadedFile
+
+    from ledger.forms import ImportForm
+    from ledger.pipeline import StageContext
+    from ledger.stages import NormaliseStage
+
+    if os.environ.get("ENVIRONMENT") == "prod":
+        pytest.skip("the import check writes rows, so it never runs on prod")
+    data = (STATEMENTS_DIR / "overlap_in_one.mt940").read_bytes()
+    keys = statement_account_ids("overlap_in_one.mt940", data)
+
+    with throwaway_import(keys) as throwaway:
+        upload = SimpleUploadedFile("overlap_in_one.mt940", data)
+        form = ImportForm({"new_institution": throwaway.institution}, {"file": upload})
+        assert form.is_valid(), form.errors
+        # The form imports as of today; the fixture's October 2026 rows are kept for 12 months.
+        result = form.run()
+        assert not result.already_imported, result
+        assert result.counts.get("too_old", 0) == 0, result.counts
+        assert (result.counts["rows"], result.counts["new"]) == (4, 4), result.counts
+        ctx = StageContext(connection_ids=(result.connection_id,))
+        assert failed_stages([NormaliseStage().run(ctx)]) == []
+
+        txns = throwaway.rows()["transactions"]
+        bookings = sorted(txns.values_list("booked_on", "amount", "external_id"))
+        assert bookings == [
+            (date(2026, 10, 2), 250000, "REF0101"),
+            (date(2026, 10, 5), -4550, None),
+            (date(2026, 10, 10), -30000, "REF0103"),
+            (date(2026, 10, 12), -1800, None),  # a different booking that reuses REF0102
+        ]
+        assert _total(txns) == 213650
+
+        before = _state(throwaway)
+        rerun = NormaliseStage().run(
+            StageContext(connection_ids=ctx.connection_ids, since=date(2026, 10, 1))
+        )
+        assert failed_stages([rerun]) == []
+        assert _state(throwaway) == before
+
+    assert throwaway.leftovers() == {}
+
+
 def test_card_csvs_on_staging(db_connection: BaseDatabaseWrapper) -> None:
     from django.conf import settings
 

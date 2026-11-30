@@ -14,7 +14,7 @@ from django.conf import settings
 from django.core.management import CommandError, call_command
 from django.db import connection as db_connection
 
-from connections.connectors.files.mt940 import MT940_IMPORTER
+from connections.connectors.files.mt940 import MT940_IMPORTER, Mt940Importer
 from connections.domain.statements import (
     Rejected,
     Statement,
@@ -732,6 +732,130 @@ def test_more_imports_and_a_renormalise_keep_the_same_bookings() -> None:
     assert list(Transaction.objects.order_by("id").values_list("id", "dedupe_hash", "amount")) == (
         before
     )
+
+
+def test_overlapping_statements_in_one_file_book_each_booking_once() -> None:
+    data = (FIXTURES / "overlap_in_one.mt940").read_bytes()
+
+    result = import_statement(filename="o.sta", data=data, new_institution="H", now=NOW)
+
+    assert (result.counts["rows"], result.counts["new"]) == (4, 4), result.counts
+    assert _bookings() == [
+        (date(2026, 10, 2), 250000, "REF0101"),
+        (date(2026, 10, 5), -4550, None),
+        (date(2026, 10, 10), -30000, "REF0103"),
+        (date(2026, 10, 12), -1800, None),  # a different booking that reuses REF0102
+    ]
+    normalise(StageContext(since=date(2026, 10, 1)), today=NOW.date())
+    assert Transaction.objects.count() == 4
+
+
+# A row stored by its reference, then a later export repeating that reference for another
+# booking, then a parser fix. A re-normalise from a date after the first file must still
+# leave one row for it.
+REUSED_FIRST = (FIXTURES / "reused_first.mt940").read_bytes()
+REUSED_LATER = (FIXTURES / "reused_later.mt940").read_bytes()
+AFTER_FIRST = date(2026, 10, 1)  # the first file's window ends on 09-30
+
+
+def _parser_fix(monkeypatch: pytest.MonkeyPatch, text: str, **changes: Any) -> None:
+    """From now on, MT940 rows whose description holds `text` parse with `changes`."""
+    real = Mt940Importer.parse
+
+    def parse(self: Mt940Importer, data: bytes) -> Statement:
+        statement = real(self, data)
+        accounts = [
+            dataclasses.replace(
+                account,
+                rows=[
+                    dataclasses.replace(row, **changes) if text in row.description else row
+                    for row in account.rows
+                ],
+            )
+            for account in statement.accounts
+        ]
+        return dataclasses.replace(statement, accounts=accounts)
+
+    monkeypatch.setattr(Mt940Importer, "parse", parse)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"amount": -4505}, {"booked_on": date(2026, 9, 6)}],
+    ids=["amount", "date"],
+)
+def test_a_since_renormalise_after_a_parser_fix_keeps_one_row(
+    monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any]
+) -> None:
+    import_statement(filename="f.sta", data=REUSED_FIRST, new_institution="H", now=NOW)
+    import_statement(filename="l.sta", data=REUSED_LATER, now=NOW)
+    assert _bookings() == [
+        (date(2026, 9, 5), -4550, "REF0003"),
+        (date(2026, 10, 8), -1200, None),
+        (date(2026, 11, 3), -3000, "REF0007"),
+    ]
+    _parser_fix(monkeypatch, "Bakery", **changes)
+
+    counts = normalise(StageContext(since=AFTER_FIRST), today=NOW.date()).counts
+
+    bakery = {"booked_on": date(2026, 9, 5), "amount": -4550, **changes}
+    assert _bookings() == [
+        (bakery["booked_on"], bakery["amount"], "REF0003"),
+        (date(2026, 10, 8), -1200, None),
+        (date(2026, 11, 3), -3000, "REF0007"),
+    ]
+    assert counts["records"] == 2  # the later export, and the first file it shares REF0003 with
+
+
+def test_a_since_renormalise_leaves_files_sharing_no_reference_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unrelated = REUSED_FIRST.replace(b"REF0003", b"REF0009").replace(b"Bakery", b"Deli")
+    import_statement(filename="u.sta", data=unrelated, new_institution="H", now=NOW)
+    import_statement(filename="f.sta", data=REUSED_FIRST, now=NOW)
+    import_statement(filename="l.sta", data=REUSED_LATER, now=NOW)
+    before = list(Transaction.objects.order_by("id").values_list("id", "dedupe_hash", "amount"))
+
+    counts = normalise(StageContext(since=AFTER_FIRST), today=NOW.date()).counts
+
+    assert counts["records"] == 2
+    after = list(Transaction.objects.order_by("id").values_list("id", "dedupe_hash", "amount"))
+    assert after == before
+
+
+def _september(*entries: tuple[str, str, int, str, str]) -> bytes:
+    """A statement for the reused fixtures' account whose window ends on 09-30."""
+    balance = 100000
+    lines = [":20:STMTS", ":25:CH4431999123000889012", ":28C:9/1", ":60F:C260901CHF1000,00"]
+    for dates, mark, cents, reference, text in entries:
+        balance += cents if mark == "C" else -cents
+        lines += [f":61:{dates}{mark}{cents // 100},{cents % 100:02d}NMSC//{reference}", "X"]
+        lines.append(f":86:{text}")
+    lines.append(f":62F:C260930CHF{balance // 100},{balance % 100:02d}")
+    return ("\n".join(lines) + "\n").encode()
+
+
+def test_a_since_renormalise_follows_shared_references_through_older_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The later export reaches the middle file by REF0003, and only through it the oldest
+    # file, which holds the tea as the one row with REF0011.
+    bakery = ("2609050905", "D", 4550, "REF0003", "Corner Bakery Sampleton")
+    tea = ("2609100910", "D", 650, "REF0011", "Hilltop Tea Room Sampleton")
+    cake = ("2609120912", "D", 900, "REF0011", "Hilltop Cake Stall Sampleton")
+    import_statement(filename="o.sta", data=_september(tea), new_institution="H", now=NOW)
+    import_statement(filename="m.sta", data=_september(bakery, tea, cake), now=NOW)
+    import_statement(filename="l.sta", data=REUSED_LATER, now=NOW)
+    assert Transaction.objects.count() == 5
+    _parser_fix(monkeypatch, "Tea Room", amount=-605)
+
+    counts = normalise(StageContext(since=AFTER_FIRST), today=NOW.date()).counts
+
+    assert counts["records"] == 3
+    assert list(
+        Transaction.objects.filter(description__contains="Tea").values_list("amount", "external_id")
+    ) == [(-605, "REF0011")]
+    assert Transaction.objects.count() == 5
 
 
 def _other_session() -> psycopg.Connection:

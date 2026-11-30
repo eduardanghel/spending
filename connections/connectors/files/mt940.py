@@ -25,6 +25,7 @@ from connections.domain.statements import (
     StatementRow,
     check_running_total,
     mt940_direction,
+    normalise_description,
     signed_amount,
     statement_account_id,
 )
@@ -190,7 +191,7 @@ class _Builder:
         account = self.accounts.setdefault(segment.account, _Account(currency, segment.opened_on))
         if account.currency != currency:
             raise _Bad
-        account.rows.extend(segment.rows)
+        account.rows.extend(_new_rows(account.rows, segment.rows))
         account.opened_on = min(account.opened_on, segment.opened_on)
         if account.closing is None or as_of >= account.closing.as_of:
             account.closing = StatementBalance(as_of, closing, currency)
@@ -230,6 +231,35 @@ class _Builder:
             closing=account.closing,
             skipped={},
         )
+
+
+def _copy_key(row: StatementRow) -> tuple[str, date, int, str, str]:
+    return (
+        row.reference,
+        row.booked_on,
+        row.amount,
+        row.currency,
+        normalise_description(row.description),
+    )
+
+
+def _new_rows(earlier: list[StatementRow], rows: list[StatementRow]) -> list[StatementRow]:
+    """`rows` of a statement without the ones an earlier statement in the file already holds.
+
+    Overlapping statements repeat the entries they share, so an entry with the same
+    reference, date, amount and description is one booking. Each earlier copy accounts
+    for one repeat. A row without a reference can't be told from a second booking, so it
+    is always kept, as is a repeat inside one statement.
+    """
+    held = Counter(_copy_key(row) for row in earlier if row.reference)
+    kept = []
+    for row in rows:
+        key = _copy_key(row)
+        if row.reference and held[key]:
+            held[key] -= 1
+            continue
+        kept.append(row)
+    return kept
 
 
 class Mt940Importer:

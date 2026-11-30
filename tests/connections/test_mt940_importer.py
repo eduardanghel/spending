@@ -258,13 +258,46 @@ def test_shared_references_have_no_external_id_but_keep_their_reference() -> Non
     assert [r.reference for r in account.rows] == [f"REF000{n}" for n in (1, 2, 3, 2, 5)]
 
 
-def test_references_must_be_unique_across_the_files_statements() -> None:
-    # Two statements for one account: a reference repeated across them is not unique.
+def test_a_row_repeated_identically_across_the_files_statements_is_one_row() -> None:
+    # Two overlapping statements for one account: the entries they share are one booking.
     data = fixture("statement.mt940") + fixture("overlap.mt940")
     [account] = MT940_IMPORTER.parse(data).accounts
-    assert [r.external_id for r in account.rows] == (
-        ["REF0001", "REF0002"] + [None] * 6 + ["REF0006"]
+    assert [r.external_id for r in account.rows] == [f"REF000{n}" for n in range(1, 7)]
+    assert sum(r.amount for r in account.rows) == 213785
+
+
+def test_overlapping_statements_keep_a_different_row_that_reuses_a_reference() -> None:
+    [account] = MT940_IMPORTER.parse(fixture("overlap_in_one.mt940")).accounts
+    assert [(r.booked_on.day, r.amount, r.external_id, r.reference) for r in account.rows] == [
+        (2, 250000, "REF0101", "REF0101"),
+        (5, -4550, None, "REF0102"),
+        (10, -30000, "REF0103", "REF0103"),
+        (12, -1800, None, "REF0102"),  # another booking under the bakery's reference
+    ]
+    assert account.closing == StatementBalance(date(2026, 10, 12), 313650, "CHF")
+
+
+def test_identical_rows_within_one_statement_stay_apart() -> None:
+    # Only a repeat across statements is an overlap; inside one it is a second booking.
+    entry = b":61:2610051005D45,50NMSC0002//REF0002\nCARD PAYMENT\n:86:Corner Bakery Sampleton\n"
+    data = (
+        fixture("statement.mt940")
+        .replace(entry, entry * 2)
+        .replace(b"C261031CHF3149,85", b"C261031CHF3104,35")
     )
+    [account] = MT940_IMPORTER.parse(data).accounts
+    assert [r.reference for r in account.rows].count("REF0002") == 2
+
+
+def test_a_repeat_across_statements_matches_one_copy_each() -> None:
+    # Twice in each statement is the same two bookings, not four.
+    entry = b":61:2610101010D300,00NTRF0003//REF0003\nSTANDING ORDER\n:86:Savings top-up\n"
+    first = fixture("statement.mt940").replace(entry, entry * 2)
+    first = first.replace(b"C261031CHF3149,85", b"C261031CHF2849,85")
+    second = fixture("overlap.mt940").replace(entry, entry * 2)
+    second = second.replace(b"C261103CHF3137,85", b"C261103CHF2837,85")
+    [account] = MT940_IMPORTER.parse(first + second).accounts
+    assert [r.reference for r in account.rows].count("REF0003") == 2
 
 
 @pytest.mark.parametrize(
@@ -275,6 +308,7 @@ def test_references_must_be_unique_across_the_files_statements() -> None:
         "two_accounts.mt940",
         "reused_monthly.mt940",
         "reused_export.mt940",
+        "overlap_in_one.mt940",
     ],
 )
 def test_acceptance_copies_match(name: str) -> None:
