@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.acceptance.conftest import Fetch
+
 if TYPE_CHECKING:
     from connections.models import Account
     from ledger.models import Transaction
@@ -274,3 +276,48 @@ def test_admin_rename_after_a_sync_keeps_the_sync_on_staging(synthetic: Syntheti
     assert (trip.start, trip.end) == (rows[1].booked_on, rows[2].booked_on)
     assert trip.countries == [synthetic.foreign]
     assert trip.source == Trip.Source.AUTO
+
+
+def test_trip_cost_nets_a_refund_after_the_trip_on_staging(
+    sync_lock: None, fetch: Fetch, api_token: str
+) -> None:
+    """A trip purchase refunded after the trip ends: `GET /trips` shows the net cost."""
+    from django.conf import settings
+    from django.utils import timezone
+
+    from ledger.models import RefundLink
+    from ledger.pipeline import StageContext
+    from ledger.stages import RefundsStage
+    from tests.acceptance.insights_data import (
+        add_transaction,
+        new_tag,
+        synthetic_account,
+        synthetic_trip,
+    )
+
+    today = timezone.localdate()
+    start, end = today - dt.timedelta(days=20), today - dt.timedelta(days=18)
+    merchant = f"Acceptance Ryokan {new_tag()}"
+    with (
+        synthetic_account("Trip Refunds", kind="card") as card,
+        synthetic_trip(start=start, end=end, countries=["JP"]) as trip,
+    ):
+        hotel = add_transaction(card, amount=-5000, day=start, merchant=merchant, trip=trip)
+        cafe = f"Acceptance Cafe {new_tag()}"
+        add_transaction(card, amount=-1200, day=end, merchant=cafe, trip=trip)
+        credit = add_transaction(card, amount=2000, day=today, merchant=merchant)
+        result = RefundsStage().run(StageContext(connection_ids=(card.connection_id,)))
+        assert result.ok, "the refunds stage failed"
+        assert RefundLink.objects.filter(refund_txn=credit, original_txn=hotel).exists(), (
+            "the refund was not linked to the trip purchase"
+        )
+
+        path = "/api/v1/trips"
+        resp = fetch(path, headers={"Authorization": f"Bearer {api_token}"})
+        assert resp.status == 200, f"{path} got {resp.status}"
+        line = next((t for t in resp.body if t["id"] == trip.id), None)
+        assert line is not None, "the trip is missing from /trips"
+        assert line["spend"] == {"amount": 4200, "currency": settings.REPORTING_CURRENCY}, (
+            "the trip's cost did not net the refund of its purchase"
+        )
+        assert line["unconverted"] == 0

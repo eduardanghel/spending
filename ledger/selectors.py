@@ -287,19 +287,21 @@ class TripLine:
 
 
 def trips() -> list[TripLine]:
-    """Every trip, newest first, with spend in the reporting currency from `totals`."""
+    """Every trip, newest first, with spend in the reporting currency from `totals`.
+
+    A refund of a trip purchase nets that trip's cost whenever it lands, since trips tag
+    only spend rows. A refund tagged with a trip itself counts there, and only there.
+    """
     currency = settings.REPORTING_CURRENCY
+    fields = ("amount_reporting", "reporting_currency", "amount", "flow_kind", "status")
     rows: dict[int, list[TotalRow]] = defaultdict(list)
-    values = Transaction.objects.filter(trip__isnull=False).values_list(
-        "trip_id",
-        "amount_reporting",
-        "reporting_currency",
-        "amount",
-        "flow_kind",
-        "status",
-        "needs_review",
+    tagged = Transaction.objects.filter(trip__isnull=False).values_list(
+        "trip_id", *fields, "needs_review"
     )
-    for trip_id, reporting, reporting_cur, amount, kind, status, review in values:
+    refunds = Transaction.objects.filter(
+        trip__isnull=True, refund_of__original_txn__trip__isnull=False
+    ).values_list("refund_of__original_txn__trip_id", *fields, "needs_review")
+    for trip_id, reporting, reporting_cur, amount, kind, status, review in (*tagged, *refunds):
         rows[trip_id].append(TotalRow(reporting, reporting_cur, amount, kind, status, review))
     return [
         TripLine(

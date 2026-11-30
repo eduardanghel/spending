@@ -420,6 +420,9 @@ def detect(merchant, currency, charges, *, today) -> list[Series]
   open) whose country isn't the home country get `trip` (blank-country rows on those days
   included). That way a hotel paid on a home card during the trip counts, and home-country
   bills don't.
+- **Trip cost** (`ledger.selectors.trips`) is `totals().spend` over the trip's rows plus
+  any refund linked to a purchase on the trip, whatever day the refund lands. A refund
+  tagged with a trip of its own counts there instead, and is never counted twice (#215).
 - **Edits survive.** `Trip` gains `source` (`auto`/`manual`), `name_edited` and
   `auto_name`. `Transaction` gains `trip_locked`. A re-run matches each detected span to the
   existing auto trip it overlaps most, and updates its dates, countries and `auto_name`. The
