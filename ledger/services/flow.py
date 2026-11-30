@@ -6,10 +6,11 @@ contents.
 """
 
 from collections import Counter
+from collections.abc import Collection
 from datetime import timedelta
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from connections.models import Account, Institution
@@ -55,75 +56,95 @@ def _considered(ctx: StageContext) -> Q:
 
 def classify_window(ctx: StageContext) -> StageResult:
     """Classify the booked, unlocked rows in the run's window, plus any with a blank kind."""
-    counts: Counter[str] = Counter(classified=0, changed=0, unmatched=0)
     with transaction.atomic():
         rows_qs = Transaction.objects.filter(
             _considered(ctx), status=Transaction.Status.BOOKED, flow_kind_locked=False
-        ).select_related("account__connection__institution")
+        )
         if ctx.connection_ids:
             rows_qs = rows_qs.filter(account__connection_id__in=ctx.connection_ids)
-        rows = list(rows_qs)
-
-        pair_type: dict[int, str] = {}
-        ids = [r.id for r in rows]
-        pairs = TransferPair.objects.filter(Q(out_txn_id__in=ids) | Q(in_txn_id__in=ids))
-        for out_id, in_id, in_type in pairs.values_list(
-            "out_txn_id", "in_txn_id", "in_txn__account__type"
-        ):
-            pair_type[out_id] = pair_type[in_id] = in_type
-        refunds = set(
-            RefundLink.objects.filter(refund_txn_id__in=ids).values_list("refund_txn_id", flat=True)
-        )
-
-        names = _investing_names()
-        rules = load_rules()
-        writes: dict[tuple[str, str], list[int]] = {}
-        for row in rows:
-            own = row.account.connection.institution_id
-            investing = frozenset(n for i, n in names.items() if i != own and n)
-            ruled = first_flow_kind(
-                rules,
-                RuleTarget(
-                    merchant=row.merchant or row.description,
-                    account_id=row.account_id,
-                    amount=row.amount,
-                ),
-            )
-            kind, reason = classify(
-                FlowInput(
-                    amount=row.amount,
-                    account_type=row.account.type,
-                    descriptor=row.description or row.merchant,
-                    hint=row.flow_hint,
-                    pair_in_account_type=pair_type.get(row.id),
-                    current_reason=row.review_reason,
-                    rule_kind=ruled.flow_kind if ruled is not None else "",
-                    is_refund=row.id in refunds,
-                ),
-                investing,
-            )
-            counts[kind] += 1
-            counts["classified"] += 1
-            counts["unmatched"] += reason == TRANSFER_UNMATCHED
-            # "keep" leaves review_reason and needs_review alone.
-            action = "keep"
-            if reason == TRANSFER_UNMATCHED:
-                if row.review_reason != TRANSFER_UNMATCHED or not row.needs_review:
-                    action = "flag"
-            elif row.review_reason == TRANSFER_UNMATCHED:
-                action = "clear"
-            if kind != row.flow_kind or action != "keep":
-                writes.setdefault((kind, action), []).append(row.id)
-                counts["changed"] += 1
-
-        now = timezone.now()
-        for (kind, action), group in writes.items():
-            extra: dict[str, object] = {}
-            if action == "flag":
-                extra = {"review_reason": TRANSFER_UNMATCHED, "needs_review": True}
-            elif action == "clear":
-                extra = {"review_reason": "", "needs_review": False}
-            Transaction.objects.filter(id__in=group, flow_kind_locked=False).update(
-                flow_kind=kind, updated_at=now, **extra
-            )
+        counts = _classify(rows_qs)
     return StageResult(NAME, ok=True, counts=dict(counts))
+
+
+def reclassify(ids: Collection[int]) -> None:
+    """Give these rows now the kinds and review reason the stage would give them.
+
+    For a caller that has just changed what decides a row's kind, such as a new pair, so
+    totals are right before the next sync. Locked and unbooked rows are left alone, as the
+    stage leaves them. Call it inside the caller's transaction, with the rows locked.
+    """
+    _classify(
+        Transaction.objects.filter(
+            id__in=ids, status=Transaction.Status.BOOKED, flow_kind_locked=False
+        )
+    )
+
+
+def _classify(rows_qs: QuerySet[Transaction]) -> Counter[str]:
+    """Classify the rows and write the ones whose kind or stage-owned reason changes."""
+    counts: Counter[str] = Counter(classified=0, changed=0, unmatched=0)
+    rows = list(rows_qs.select_related("account__connection__institution"))
+
+    pair_type: dict[int, str] = {}
+    ids = [r.id for r in rows]
+    pairs = TransferPair.objects.filter(Q(out_txn_id__in=ids) | Q(in_txn_id__in=ids))
+    for out_id, in_id, in_type in pairs.values_list(
+        "out_txn_id", "in_txn_id", "in_txn__account__type"
+    ):
+        pair_type[out_id] = pair_type[in_id] = in_type
+    refunds = set(
+        RefundLink.objects.filter(refund_txn_id__in=ids).values_list("refund_txn_id", flat=True)
+    )
+
+    names = _investing_names()
+    rules = load_rules()
+    writes: dict[tuple[str, str], list[int]] = {}
+    for row in rows:
+        own = row.account.connection.institution_id
+        investing = frozenset(n for i, n in names.items() if i != own and n)
+        ruled = first_flow_kind(
+            rules,
+            RuleTarget(
+                merchant=row.merchant or row.description,
+                account_id=row.account_id,
+                amount=row.amount,
+            ),
+        )
+        kind, reason = classify(
+            FlowInput(
+                amount=row.amount,
+                account_type=row.account.type,
+                descriptor=row.description or row.merchant,
+                hint=row.flow_hint,
+                pair_in_account_type=pair_type.get(row.id),
+                current_reason=row.review_reason,
+                rule_kind=ruled.flow_kind if ruled is not None else "",
+                is_refund=row.id in refunds,
+            ),
+            investing,
+        )
+        counts[kind] += 1
+        counts["classified"] += 1
+        counts["unmatched"] += reason == TRANSFER_UNMATCHED
+        # "keep" leaves review_reason and needs_review alone.
+        action = "keep"
+        if reason == TRANSFER_UNMATCHED:
+            if row.review_reason != TRANSFER_UNMATCHED or not row.needs_review:
+                action = "flag"
+        elif row.review_reason == TRANSFER_UNMATCHED:
+            action = "clear"
+        if kind != row.flow_kind or action != "keep":
+            writes.setdefault((kind, action), []).append(row.id)
+            counts["changed"] += 1
+
+    now = timezone.now()
+    for (kind, action), group in writes.items():
+        extra: dict[str, object] = {}
+        if action == "flag":
+            extra = {"review_reason": TRANSFER_UNMATCHED, "needs_review": True}
+        elif action == "clear":
+            extra = {"review_reason": "", "needs_review": False}
+        Transaction.objects.filter(id__in=group, flow_kind_locked=False).update(
+            flow_kind=kind, updated_at=now, **extra
+        )
+    return counts

@@ -14,7 +14,6 @@ from connections.models import (
 from insights.models import Budget, ManualValuation, Subscription
 from ledger.models import Category, Rule, Transaction, TransferPair, Trip
 from ledger.pipeline import StageContext
-from ledger.services.flow import classify_window
 from ledger.services.trips import tag_trips
 from notify.models import Device
 from tests.api.conftest import CheckedClient
@@ -92,9 +91,9 @@ def test_patch_kind_transfer_requires_pair_with(
     pair = TransferPair.objects.get()
     assert (pair.out_txn_id, pair.in_txn_id) == (row.id, other.id)
     assert pair.method == TransferPair.Method.MANUAL
-    # The PATCH records the pair. The flow-kind stage, run by the next sync, turns it into
-    # kinds, and the pair is what makes both legs transfers rather than spend and income.
-    classify_window(StageContext())
+    # The pair gives both legs their transfer kinds at once, so neither the response nor
+    # any total waits for the next sync to stop counting a leg as spend or income.
+    assert response.json()["flow_kind"] == "transfer"
     assert set(Transaction.objects.values_list("id", "flow_kind")) == {
         (row.id, "transfer"),
         (other.id, "transfer"),
