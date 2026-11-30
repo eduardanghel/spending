@@ -66,3 +66,27 @@ def test_openapi_tells_the_client_about_cursors_and_net_worth_range(
     assert "malformed `cursor` or `limit` answers 400" in review, review
     net_worth = ops["net_worth"]["description"]
     assert "first Sunday on or after the first snapshot" in net_worth, net_worth
+
+
+# The reporting-currency fields each insight schema must list (#224).
+REPORTING_FIELDS = {
+    "ReviewItem": {"amount_reporting"},
+    "ReviewPage": {"unconverted"},
+    "Subscription": {"typical_reporting", "monthly_equivalent_reporting", "unconverted"},
+    "Debt": {"owed_reporting", "monthly_payment_reporting", "unconverted"},
+    "DebtTerms": {"min_payment_reporting"},
+    "DebtProjection": {"balance_at_promo_end_reporting", "total_interest_reporting"},
+}
+
+
+def test_api_schema_lists_reporting_amounts(fetch: Fetch, api_token: str) -> None:
+    resp = fetch("/api/v1/schema", headers={"Authorization": f"Bearer {api_token}"})
+    assert resp.status == 200, f"/api/v1/schema got {resp.status}"
+    assert isinstance(resp.body, dict), "the schema didn't come back as JSON"
+    schemas = resp.body["components"]["schemas"]
+    missing = {
+        name: sorted(fields - set(schemas.get(name, {}).get("properties", {})))
+        for name, fields in REPORTING_FIELDS.items()
+    }
+    missing = {name: fields for name, fields in missing.items() if fields}
+    assert not missing, f"the staging schema lacks these fields: {missing}"

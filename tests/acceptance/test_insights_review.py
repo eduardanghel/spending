@@ -2,7 +2,20 @@
 
 import uuid
 
+import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
+
+from tests.acceptance.conftest import Fetch
+from tests.acceptance.insights_data import (
+    add_transaction,
+    ensure_current_rate,
+    foreign_currency,
+    in_reporting,
+    new_tag,
+    synthetic_account,
+    synthetic_subscription,
+)
+from tests.acceptance.test_api_insights import read, retry
 
 
 def test_review_inbox_on_staging(db_connection: BaseDatabaseWrapper) -> None:
@@ -127,3 +140,61 @@ def test_review_inbox_on_staging(db_connection: BaseDatabaseWrapper) -> None:
         Account.objects.filter(connection__institution=institution).delete()
         Connection.objects.filter(institution=institution).delete()
         institution.delete()
+
+
+@pytest.mark.usefixtures("sync_lock")
+def test_foreign_review_items_in_reporting_currency_on_staging(
+    fetch: Fetch, api_token: str
+) -> None:
+    from decimal import Decimal
+
+    from django.conf import settings
+    from django.utils import timezone
+
+    from insights.models import Subscription
+    from ledger.models import Transaction
+
+    currency = foreign_currency()
+    ensure_current_rate(currency)
+    reporting = settings.REPORTING_CURRENCY
+    today = timezone.localdate()
+    with (
+        synthetic_account("Foreign Review", currency=currency) as account,
+        synthetic_subscription(
+            account,
+            interval_days=30,
+            typical_amount=999,
+            status=Subscription.Status.NEW,
+            last_seen=today,
+        ) as subscription,
+    ):
+        # A row the FX stage has converted: the inbox shows the stored amount as it is.
+        row = add_transaction(
+            account,
+            amount=-1000,
+            day=today,
+            merchant=f"Acceptance Foreign Review {new_tag()}",
+            category_review=True,
+            amount_reporting=-861,
+            reporting_currency=reporting,
+            fx_rate=Decimal("0.861"),
+            fx_source=Transaction.FxSource.ECB,
+        )
+        wanted = {f"txn:{row.id}", f"sub:{subscription.id}"}
+
+        def check() -> None:
+            page = read(fetch, api_token, "/api/v1/review?limit=100")
+            assert isinstance(page["unconverted"], int)
+            found = {r["id"]: r for r in page["results"]}
+            while wanted - found.keys() and page["next"]:
+                page = read(fetch, api_token, page["next"])
+                found.update((r["id"], r) for r in page["results"])
+            assert wanted <= found.keys(), f"missing from the inbox: {wanted - found.keys()}"
+            txn = found[f"txn:{row.id}"]
+            assert txn["amount"] == {"amount": -1000, "currency": currency}
+            assert txn["amount_reporting"] == {"amount": -861, "currency": reporting}
+            sub = found[f"sub:{subscription.id}"]
+            assert sub["amount"] == {"amount": -999, "currency": currency}
+            assert sub["amount_reporting"] == in_reporting(-999, currency)
+
+        retry(check)
