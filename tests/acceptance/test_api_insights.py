@@ -141,6 +141,51 @@ def test_review_on_staging(fetch: Fetch, api_token: str) -> None:
         retry(check)
 
 
+def test_review_count_and_unconverted_match_its_pages_on_staging(
+    fetch: Fetch, api_token: str
+) -> None:
+    from django.utils import timezone
+
+    today = timezone.localdate()
+    tag = new_tag()
+    with synthetic_account("Review Totals") as account:
+        # One waiting row with a reporting amount and two without, so a skewed
+        # `unconverted` shows even on an inbox whose other items are all converted.
+        unconverted: dict[str, Any] = {"amount_reporting": None, "reporting_currency": ""}
+        rows = [
+            add_transaction(
+                account,
+                amount=-(1100 + n),
+                day=today,
+                merchant=f"Acceptance Totals {tag}",
+                category_review=True,
+                **({} if n == 0 else unconverted),
+            )
+            for n in range(3)
+        ]
+        ours = {f"txn:{r.id}" for r in rows}
+
+        def check() -> None:
+            # A small page size, so the walk follows `next` even on a quiet inbox.
+            page = read(fetch, api_token, "/api/v1/review?limit=2")
+            first = (page["count"], page["unconverted"])
+            items = list(page["results"])
+            while page["next"]:
+                page = read(fetch, api_token, page["next"])
+                items += page["results"]
+            ids = [i["id"] for i in items]
+            assert len(ids) == len(set(ids)), "an item was listed on two pages"
+            assert ours <= set(ids), f"missing from the inbox: {ours - set(ids)}"
+            mine = {i["id"]: i["amount_reporting"] for i in items if i["id"] in ours}
+            assert sum(v is None for v in mine.values()) == 2, mine
+            unconverted = sum(1 for i in items if i["amount_reporting"] is None)
+            assert first == (len(items), unconverted), (
+                f"count/unconverted {first} vs {len(items)}/{unconverted} walked"
+            )
+
+        retry(check)
+
+
 def test_budgets_on_staging(fetch: Fetch, api_token: str) -> None:
     from django.utils import timezone
 

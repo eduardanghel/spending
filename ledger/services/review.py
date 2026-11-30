@@ -21,6 +21,7 @@ from ledger.domain.links import Leg, transfer_pair_errors
 from ledger.domain.rules import RuleSpec, RuleTarget, first_category, fold
 from ledger.models import Category, FlowKind, Rule, Transaction, TransferPair, Trip
 from ledger.services.categorise import CATEGORISED_KINDS, RULE_SOURCES, load_rules
+from ledger.services.flow import reclassify
 from ledger.services.refunds import follow_purchases
 from spending.errors import SafeError
 
@@ -222,10 +223,13 @@ def _stage_rule(specs: list[RuleSpec], row: Transaction) -> int | None:
 
 
 def pair_with(txn_id: int, other_id: int, *, require_pending: bool = True) -> None:
-    """Pair two rows as a manual transfer. The flow-kind stage then gives them their kinds.
+    """Pair two rows as a manual transfer and give both legs the kinds the pair implies.
 
-    Both legs must be booked. Pairing is Eddie's newest decision, so it clears an earlier
-    "not a transfer" lock on either leg; otherwise one leg would stay counted as spend.
+    The kinds come from the flow-kind stage's own classification, in this transaction, so
+    totals leave the legs out at once rather than after the next sync, and the stage then
+    changes nothing. Both legs must be booked. Pairing is Eddie's newest decision, so it
+    clears an earlier "not a transfer" lock on either leg; otherwise one leg would stay
+    counted as spend.
     """
     with transaction.atomic():
         rows = {
@@ -261,6 +265,7 @@ def pair_with(txn_id: int, other_id: int, *, require_pending: bool = True) -> No
         Transaction.objects.filter(id__in=rows).update(
             review_reason="", needs_review=False, flow_kind_locked=False, updated_at=timezone.now()
         )
+        reclassify(list(rows))
         logger.info("review: pair_with out=%s in=%s", out.id, into.id)
 
 

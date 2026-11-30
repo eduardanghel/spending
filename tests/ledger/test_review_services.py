@@ -2,9 +2,11 @@
 
 import re
 import sys
+from datetime import date
 from decimal import Decimal
 from itertools import count
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from django.contrib.auth import get_user_model
@@ -15,11 +17,12 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from connections.models import Account, Connection, Institution
+from insights.selectors import totals_between
 from ledger.models import Category, RefundLink, Rule, Transaction, TransferPair
 from ledger.pipeline import StageContext
 from ledger.services import review
 from ledger.services.categorise import categorise_window
-from ledger.services.flow import classify_window
+from ledger.services.flow import classify_window, reclassify
 from ledger.services.review import (
     ReviewStale,
     edit_transaction,
@@ -452,6 +455,73 @@ def test_pair_with_unlocks_both_legs_so_both_become_transfers(acc: Account) -> N
     for leg in (out, into):
         got = _fresh(leg)
         assert got.flow_kind == "transfer"
+
+
+def _converted(account: Account, amount: int, **kw: Any) -> Transaction:
+    """A GBP row the FX stage has converted, so totals count it."""
+    return _txn(account, amount, amount_reporting=amount, reporting_currency="GBP", **kw)
+
+
+def test_pair_with_gives_both_legs_their_kinds_without_a_stage_run(acc: Account) -> None:
+    # Both legs start as spend and income, as an unmatched transfer does, so the month's
+    # spend counts the outgoing leg until the pair gives it its transfer kind.
+    out = _converted(
+        acc, -2500, flow_kind="spend", review_reason="transfer_unmatched", needs_review=True
+    )
+    into = _converted(_account(), 2500, flow_kind="income")
+    month = (date(2026, 11, 1), date(2026, 11, 30))
+    assert totals_between(*month).spend == 2500
+
+    pair_with(out.id, into.id)
+
+    assert {_fresh(leg).flow_kind for leg in (out, into)} == {"transfer"}
+    assert totals_between(*month).spend == 0
+
+
+@pytest.mark.parametrize(
+    ("into_type", "kind"),
+    [("card", "debt_repayment"), ("savings", "saving_investing"), ("current", "transfer")],
+)
+def test_pair_with_sets_the_kind_the_stage_would_and_the_stage_then_changes_nothing(
+    acc: Account, into_type: str, kind: str
+) -> None:
+    into_acc = _account()
+    into_acc.type = into_type
+    into_acc.save(update_fields=["type"])
+    out = _txn(acc, -2500, flow_kind="spend", review_reason="transfer_unmatched", needs_review=True)
+    into = _txn(into_acc, 2500, flow_kind="spend", flow_kind_locked=True)
+
+    pair_with(out.id, into.id)
+
+    legs = [_fresh(out), _fresh(into)]
+    assert [leg.flow_kind for leg in legs] == [kind, kind]
+    before = [(r.flow_kind, r.review_reason, r.needs_review, r.updated_at) for r in legs]
+
+    result = classify_window(StageContext())
+
+    assert result.counts["changed"] == 0
+    after = [_fresh(out), _fresh(into)]
+    assert [(r.flow_kind, r.review_reason, r.needs_review, r.updated_at) for r in after] == before
+
+
+def test_pair_with_sets_the_kinds_inside_its_own_transaction(acc: Account) -> None:
+    # The kinds are written, then something fails. Only if the kinds share the pair's
+    # transaction do the pair and the kinds roll back together.
+    out = _txn(acc, -2500, flow_kind="spend", review_reason="transfer_unmatched", needs_review=True)
+    into = _txn(_account(), 2500, flow_kind="income")
+    written: list[set[str]] = []
+
+    def then_fail(ids: list[int]) -> None:
+        reclassify(ids)
+        written.append({_fresh(out).flow_kind, _fresh(into).flow_kind})
+        raise RuntimeError("boom")
+
+    with patch.object(review, "reclassify", then_fail), pytest.raises(RuntimeError):
+        pair_with(out.id, into.id)
+
+    assert written == [{"transfer"}]
+    assert not TransferPair.objects.exists()
+    assert (_fresh(out).flow_kind, _fresh(into).flow_kind) == ("spend", "income")
 
 
 def test_pair_with_refuses_unbooked_leg(acc: Account) -> None:
