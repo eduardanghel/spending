@@ -130,9 +130,14 @@ def _scenario_rows(
 INSTITUTION_PREFIX = "Acceptance "
 
 
-def _delete_stale_runs() -> None:
-    """Delete what a killed earlier run left: only connections and banks matching both prefixes."""
+def _delete_stale_runs(data: Mapping[str, Any]) -> None:
+    """Delete what a killed earlier run left: only connections and banks matching both prefixes.
+
+    The Residence such a run may have made goes too, matched by its date and country.
+    Left behind, it would pass for Eddie's and give staging a home it never had.
+    """
     from connections.models import Connection, Institution
+    from ledger.models import Residence
 
     stale = Connection.objects.filter(
         external_id__startswith=CONNECTION_PREFIX,
@@ -148,12 +153,66 @@ def _delete_stale_runs() -> None:
         rows.delete()
     # A bank that somehow holds another connection stays, rather than lose that connection.
     Institution.objects.filter(id__in=institution_ids, connections__isnull=True).delete()
+    Residence.objects.filter(since=data["since"], country=data["home"]).delete()
 
 
 def _fx_rows(rates: Mapping[tuple[date, str], Decimal]) -> QuerySet[Any]:
     from ledger.models import FxRate
 
     return FxRate.objects.filter(date__in={d for d, _ in rates}, currency__in={c for _, c in rates})
+
+
+def _ensure_home(data: Mapping[str, Any]) -> int | None:
+    """Make sure the home on every scenario day is `data["home"]`, without changing Eddie's.
+
+    When no Residence covers any of the days, one is made from the first day and its id
+    returned, for the cleanup to delete. When one does but says another country, the
+    scenario's expected trips can't hold, so it fails rather than guess.
+    """
+    from ledger.models import Residence
+
+    since, until = date.fromisoformat(data["since"]), date.fromisoformat(data["until"])
+    found = list(Residence.objects.filter(since__lte=until).values_list("since", "country"))
+    if not found:
+        return Residence.objects.create(country=data["home"], since=since).id
+    on_first = max((r for r in found if r[0] <= since), default=None)
+    homes = {country for day, country in found if day > since}
+    homes.add(on_first[1] if on_first else "none")
+    if homes != {data["home"]}:
+        pytest.fail(
+            f"the staging Residence rows give {sorted(homes)} as the home over {since} to "
+            f"{until}; the scenario's trips need {data['home']} on every day"
+        )
+    return None
+
+
+def _settle_shared_trips(trip_ids: set[int]) -> None:
+    """Give each auto trip that kept other rows the extent the next unscoped sync would.
+
+    Once the scenario's rows are gone, a trip shared with other rows still has the dates and
+    countries they gave it. The next sync would put that right and count it as its own
+    work. So the trips stage runs over everything in a transaction, the shared trips' new
+    values are read, and the run is rolled back. Only those trips are then written.
+    """
+    from django.db import transaction
+
+    from ledger.models import Trip
+    from ledger.pipeline import StageContext
+    from ledger.stages import TripsStage
+
+    shared = Trip.objects.filter(
+        id__in=trip_ids, source=Trip.Source.AUTO, transactions__isnull=False
+    ).distinct()
+    if not shared.exists():
+        return
+    columns = ("name", "auto_name", "start", "end", "countries", "source")
+    with transaction.atomic():
+        TripsStage().run(StageContext())
+        # A trip the run would delete stays as it is: deleting other rows' trip isn't ours.
+        settled = list(Trip.objects.filter(id__in=shared.values("id")).values("id", *columns))
+        transaction.set_rollback(True)
+    for values in settled:
+        Trip.objects.filter(id=values.pop("id")).update(**values)
 
 
 @dataclass
@@ -169,6 +228,8 @@ class Scenario:
     _client: BankSyncClient | None = field(default=None, repr=False)
     # Every trip that held a scenario row when the cleanup began.
     _trip_ids: set[int] = field(default_factory=set, repr=False)
+    # The Residence the scenario made because staging had none for its days, if it did.
+    _residence_id: int | None = field(default=None, repr=False)
 
     @property
     def ctx(self) -> StageContext:
@@ -193,7 +254,26 @@ class Scenario:
     def rerun_stages(self) -> list[StageResult]:
         """Every stage after ingest, over the same window."""
         ctx = self.ctx
-        return [stage.run(ctx) for stage in self._later]
+        results = []
+        for stage in self._later:
+            results.append(stage.run(ctx))
+            if stage.name == "normalise":
+                self._write_countries()
+        return results
+
+    def _write_countries(self) -> None:
+        """Put each row's `country` on its stored row, as normalise would from a location.
+
+        BankSync sends no location, so the mock never does either. Without a country no
+        row is ever foreign, and the trips stage would have nothing to find.
+        """
+        from ledger.models import Transaction
+
+        for row in self._data["transactions"]:
+            if "country" in row:
+                Transaction.objects.filter(
+                    account_id=self.account_ids[row["account"]], external_id=row["id"]
+                ).update(country=row["country"])
 
     def _connector_for(self, connection: Connection) -> BankSyncConnector:
         from connections.connectors.banksync import BankSyncClient, BankSyncConnector
@@ -340,7 +420,7 @@ def scenario(
     which sorts before `test_scenario.py`.
     """
     from connections.models import Account, Connection, Institution
-    from ledger.models import FxRate, Transaction
+    from ledger.models import FxRate, Residence, Transaction
     from ops.locks import job_lock
     from ops.stages import SYNC_STAGES
 
@@ -360,10 +440,13 @@ def scenario(
         institution_ids: list[int] = []
         connection_ids: list[int] = []
         sc: Scenario | None = None
+        residence_id: int | None = None
+        trip_ids: set[int] = set()
         try:
             # Left by a run that died before its cleanup. No real rate is dated 2010.
-            _delete_stale_runs()
+            _delete_stale_runs(data)
             _fx_rows(rates).delete()
+            residence_id = _ensure_home(data)
             FxRate.objects.bulk_create(
                 FxRate(
                     date=day, currency=currency, quote_currency=data["fx_quote_currency"], rate=rate
@@ -402,17 +485,23 @@ def scenario(
                 _data=data,
                 _banks=banks,
                 _later=later,
+                _residence_id=residence_id,
             )
             yield sc
         finally:
+            trip_ids.update(
+                Transaction.objects.filter(
+                    account__connection_id__in=connection_ids, trip__isnull=False
+                ).values_list("trip_id", flat=True)
+            )
             if sc is not None:
-                sc._trip_ids.update(
-                    Transaction.objects.filter(
-                        account__connection_id__in=connection_ids, trip__isnull=False
-                    ).values_list("trip_id", flat=True)
-                )
+                sc._trip_ids.update(trip_ids)
             for rows in _scenario_rows(connection_ids, institution_ids, rates).values():
                 rows.delete()
+            if residence_id is not None:
+                Residence.objects.filter(id=residence_id).delete()
+            # After the Residence goes, so the trips are judged as the next sync will judge them.
+            _settle_shared_trips(trip_ids)
 
 
 def leftovers(sc: Scenario) -> dict[str, int]:
@@ -421,13 +510,18 @@ def leftovers(sc: Scenario) -> dict[str, int]:
     `emptied_trips` counts trips that held scenario rows and now hold none, which the
     next unscoped trips run would delete and count as its own work.
     """
-    from ledger.models import Trip
+    from ledger.models import Residence, Trip
 
     rows = _scenario_rows(sc.connection_ids, sc.institution_ids, fx_rates(sc._data))
     counts = {name: qs.count() for name, qs in rows.items()}
+    # A manual trip is never deleted, so one holding only scenario rows is left empty and
+    # counted here: the check then fails. The scenario never makes one; a test that does
+    # expects this.
     counts["emptied_trips"] = Trip.objects.filter(
         id__in=sc._trip_ids, transactions__isnull=True
     ).count()
+    if sc._residence_id is not None:
+        counts["residence"] = Residence.objects.filter(id=sc._residence_id).count()
     return {name: n for name, n in counts.items() if n}
 
 
@@ -582,6 +676,35 @@ def snapshot_mismatches(sc: Scenario, expected: Mapping[str, Any]) -> list[str]:
         else:
             problems += _field_mismatches(label, snapshot, want)
     problems += [f"snapshot {key} {as_of}: unexpected" for key, as_of in sorted(actual)]
+    return problems
+
+
+def scenario_trips(sc: Scenario) -> QuerySet[Any]:
+    """Every trip holding a scenario row."""
+    from ledger.models import Trip
+
+    return Trip.objects.filter(transactions__account_id__in=sc.account_ids.values()).distinct()
+
+
+def trip_mismatches(sc: Scenario, expected: Mapping[str, Any]) -> list[str]:
+    """Every difference between the scenario's trips and `expected["trips"]`.
+
+    Each expected trip is found by the scenario rows it holds, then compared field by field.
+    """
+    left = {}
+    for trip in scenario_trips(sc):
+        ids = _transactions(sc).filter(trip=trip).values_list("external_id", flat=True)
+        left[tuple(sorted(e or "" for e in ids))] = trip
+    problems: list[str] = []
+    for want in expected["trips"]:
+        key = tuple(sorted(want["rows"]))
+        label = f"trip of {', '.join(key)}"
+        trip = left.pop(key, None)
+        if trip is None:
+            problems.append(f"{label}: missing")
+            continue
+        problems += _field_mismatches(label, trip, {k: v for k, v in want.items() if k != "rows"})
+    problems += [f"unexpected trip of {', '.join(key)}" for key in sorted(left)]
     return problems
 
 

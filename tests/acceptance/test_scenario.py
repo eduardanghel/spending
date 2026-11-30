@@ -26,9 +26,11 @@ from tests.acceptance.scenario import (
     reporting_mismatch,
     round_1_problems,
     scenario,
+    scenario_trips,
     snapshot_mismatches,
     state,
     transaction_mismatches,
+    trip_mismatches,
 )
 
 EXPECTED = load_expected(SCENARIO_DIR / "expected.json")
@@ -43,20 +45,40 @@ class Month:
 
 @pytest.fixture(scope="module")
 def month(db_connection: BaseDatabaseWrapper) -> Iterator[Month]:
-    """Both ingest rounds, run once for this module; the rows go when it ends."""
+    """Both ingest rounds, run once for this module; the rows go when it ends.
+
+    An unscoped trips run before and after, under the sync lock, shows the scenario left
+    the trips as it found them: the second run has nothing to do.
+    """
+    from ledger.models import Trip
+    from ledger.pipeline import StageContext
+    from ledger.stages import TripsStage
+    from ops.locks import job_lock
+    from tests.acceptance.scenario import LOCK_WAIT_SECONDS
+
     if os.environ.get("ENVIRONMENT") == "prod":
         pytest.skip("the synthetic scenario writes rows, so it never runs on prod")
     path = SCENARIO_DIR / "scenario.json"
     if why := reporting_mismatch(path):
         pytest.skip(why)
-    with scenario(path, stage_overrides={"fx": no_network_fx()}) as sc:
-        first = sc.run_round(1)
-        round_1 = round_1_problems(sc, EXPECTED)
-        second = sc.run_round(2)
-        yield Month(sc, failed_stages([*first, *second]), round_1)
-    # Nothing of the scenario is left, including a trip its rows made when staging has a
-    # Residence. An emptied trip would be deleted by the next unscoped sync and muddy its counts.
+    with job_lock("sync", wait_seconds=LOCK_WAIT_SECONDS) as got:
+        if not got:
+            pytest.fail(f"another sync held the job lock for {LOCK_WAIT_SECONDS}s")
+        TripsStage().run(StageContext())  # whatever staging's own rows need, done first
+        with scenario(path, stage_overrides={"fx": no_network_fx()}) as sc:
+            first = sc.run_round(1)
+            round_1 = round_1_problems(sc, EXPECTED)
+            second = sc.run_round(2)
+            trip_ids = set(scenario_trips(sc).values_list("id", flat=True))
+            yield Month(sc, failed_stages([*first, *second]), round_1)
+        after = TripsStage().run(StageContext()).counts
+    # Nothing of the scenario is left, including the trip its foreign days made. An emptied
+    # trip would be deleted by the next unscoped sync and muddy its counts.
     assert leftovers(sc) == {}, "the scenario left rows or emptied trips behind"
+    assert trip_ids, "the scenario made no trip"
+    assert not Trip.objects.filter(id__in=trip_ids).exists(), "the scenario's trip was kept"
+    changed = {k: after[k] for k in ("trips_created", "trips_updated", "trips_removed")}
+    assert changed == dict.fromkeys(changed, 0), "the next trips run had scenario work to do"
 
 
 def test_scenario_normalises_as_expected(month: Month) -> None:
@@ -94,6 +116,11 @@ def test_scenario_totals(month: Month) -> None:
     by_account = {a.account_id: a for a in result.accounts}
     drift = {key: by_account[pk].drift for key, pk in month.sc.account_ids.items()}
     assert drift == EXPECTED["drift"]
+
+
+def test_scenario_trips(month: Month) -> None:
+    # Rows 10 (France) and 11 (Romania) make one closed auto trip, ended by two home days.
+    assert trip_mismatches(month.sc, EXPECTED) == []
 
 
 def test_scenario_canary_marker(month: Month) -> None:
