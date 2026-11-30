@@ -32,8 +32,8 @@ CHECKLIST = re.compile(r"^\s*[-*+]\s+\[[ xX]\]\s+(.*?)\s*$")
 SOURCE = re.compile(r"\s*\(from #\d+\)\s*$")
 TITLE = "Follow-ups"
 INTRO = (
-    "Non-blocking follow-ups from merged PRs. When no follow-up issue is being built, "
-    "a triage run turns them into issues."
+    "Non-blocking follow-ups from merged PRs. While fewer follow-up issues are waiting or "
+    "being built than there are ordinary run slots, a triage run turns more of them into issues."
 )
 
 
