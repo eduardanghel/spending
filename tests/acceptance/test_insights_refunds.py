@@ -65,7 +65,15 @@ def test_refund_links_on_staging(db_connection: BaseDatabaseWrapper) -> None:
         )
 
         ctx = StageContext(connection_ids=(connection.id,))
-        stages = (FxStage(), TransfersStage(), FlowKindStage(), CategoriseStage(), RefundsStage())
+        # The rule categorises the rows, so the model has nothing to do. Building none keeps
+        # the test off Vertex: no paid call, and nothing that can flake.
+        built: list[None] = []
+
+        def no_model() -> None:
+            built.append(None)
+
+        categorise = CategoriseStage(categoriser_factory=no_model)
+        stages = (FxStage(), TransfersStage(), FlowKindStage(), categorise, RefundsStage())
 
         def run_all() -> dict[str, Mapping[str, int]]:
             counts = {}
@@ -77,8 +85,13 @@ def test_refund_links_on_staging(db_connection: BaseDatabaseWrapper) -> None:
 
         first = run_all()
         assert first["refunds"]["linked"] == 1, "the credit was not linked to its purchase"
+        assert first["categorise"]["rule_applied"] >= 1, "the rule did not categorise the rows"
+        # With no model, a row the rule missed would go to review instead: none did.
+        assert first["categorise"]["disabled_review"] == 0, "a row was left for the model"
 
         second = run_all()
+        assert len(built) == 2, "the categorise stage did not run on the injected factory"
+        assert second["categorise"]["disabled_review"] == 0, "a row was left for the model"
         assert second["refunds"]["linked"] == 0, "a second run linked again"
         assert second["refunds"]["kept"] == 1, "a second run did not keep the link"
         assert second["refunds"]["removed"] == 0, "a second run removed the link"
@@ -107,8 +120,8 @@ def test_refund_links_on_staging(db_connection: BaseDatabaseWrapper) -> None:
 # --- currencies, locks and manual links (#215) ----------------------------------------------
 # These use the sync lock, so a real sync can't relink or recategorise the rows mid-test.
 
-# The first run skips categorise, so the model is never asked about a synthetic credit. Once
-# linked, the credit's category comes from its purchase and the categoriser leaves it alone.
+# The first run skips categorise. Once linked, the credit's category comes from its purchase
+# and categorise leaves it alone. Categorise builds no model, so no row goes to Vertex.
 # Transfers is left out: it could pair a synthetic credit with a real row elsewhere.
 FIRST_RUN = ("flow_kind", "refunds")
 SYNC_RUN = ("flow_kind", "categorise", "refunds")
@@ -118,7 +131,8 @@ def _run_stages(connection_id: int, names: tuple[str, ...]) -> None:
     from ledger.pipeline import StageContext
     from ledger.stages import CategoriseStage, FlowKindStage, RefundsStage
 
-    by_name = {s.name: s for s in (FlowKindStage(), CategoriseStage(), RefundsStage())}
+    stages = (FlowKindStage(), CategoriseStage(categoriser_factory=lambda: None), RefundsStage())
+    by_name = {s.name: s for s in stages}
     ctx = StageContext(connection_ids=(connection_id,))
     for name in names:
         result = by_name[name].run(ctx)
