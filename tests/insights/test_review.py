@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from django.core.exceptions import ValidationError
 
-from connections.models import Account, Connection, Institution
+from connections.models import Account
 from insights.models import Subscription
 from insights.selectors import (
     ReviewItem,
@@ -18,8 +18,9 @@ from insights.selectors import (
     review_unconverted,
 )
 from insights.services.review import resolve
-from ledger.models import Category, FxRate, Transaction, TransferPair
+from ledger.models import Category, Transaction, TransferPair
 from ledger.services.review import ReviewStale
+from tests.factories import AccountFactory, FxRateFactory, SubscriptionFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -31,12 +32,12 @@ def _cat(name: str) -> Category:
 
 
 def _other_account() -> Account:
-    inst = Institution.objects.create(name="Other Bank", country="GB", connector_type="manual")
-    conn = Connection.objects.create(institution=inst, status="active")
-    return Account.objects.create(
-        connection=conn, external_id="acc-2", name="Synthetic savings", type="savings",
-        currency="GBP",
-    )  # fmt: skip
+    return AccountFactory.create(
+        connection__institution__name="Other Bank",
+        external_id="acc-2",
+        name="Synthetic savings",
+        type="savings",
+    )
 
 
 def _sub(**kw: Any) -> Subscription:
@@ -49,7 +50,7 @@ def _sub(**kw: Any) -> Subscription:
         "status": Subscription.Status.NEW,
     }
     fields.update(kw)
-    return Subscription.objects.create(**fields)
+    return SubscriptionFactory.create(**fields)
 
 
 def _category_row(make_txn: MakeTxn, **kw: Any) -> Transaction:
@@ -365,7 +366,7 @@ TODAY = dt.date(2026, 11, 30)
 
 
 def _eur_rate(rate: str = "0.85", day: dt.date = dt.date(2026, 11, 27)) -> None:
-    FxRate.objects.create(date=day, currency="EUR", quote_currency="GBP", rate=Decimal(rate))
+    FxRateFactory.create(date=day, currency="EUR", rate=Decimal(rate))
 
 
 def _by_id(**kw: Any) -> dict[str, ReviewItem]:
@@ -440,10 +441,9 @@ def test_subscription_item_without_a_fresh_rate_is_unconverted() -> None:
 
 def test_price_rise_item_converts_the_new_charge(make_txn: MakeTxn, account: Account) -> None:
     _eur_rate("0.85")
-    euro = Account.objects.create(
-        connection=account.connection, external_id="eur", name="Euro", type="current",
-        currency="EUR",
-    )  # fmt: skip
+    euro = AccountFactory.create(
+        connection=account.connection, external_id="eur", name="Euro", currency="EUR"
+    )
     sub = _sub(
         merchant="gym club",
         currency="EUR",

@@ -28,6 +28,7 @@ from connections.services.banksync_discovery import discover, prepare_run
 from ledger.pipeline import StageContext
 from ledger.stages import IngestStage
 from notify.models import Notification
+from tests.factories import ConnectionFactory, InstitutionFactory
 from tests.fakes.connector import FakeConnector
 
 pytestmark = pytest.mark.django_db
@@ -141,11 +142,13 @@ def use(fake: FakeBankSync) -> list[str]:
 def banksync_connection(
     name: str, external_id: str, *, status: str = "active", institution_id: str = ""
 ) -> Connection:
-    institution = Institution.objects.create(
-        name=name, country="GB", connector_type="banksync", external_id=institution_id
-    )
-    return Connection.objects.create(
-        institution=institution, status=status, external_id=external_id, secret_ref=REF
+    return ConnectionFactory.create(
+        institution=InstitutionFactory.create(
+            name=name, connector_type="banksync", external_id=institution_id
+        ),
+        status=status,
+        external_id=external_id,
+        secret_ref=REF,
     )
 
 
@@ -291,9 +294,7 @@ def test_same_name_different_institution_ids_get_two_institutions() -> None:
 
 
 def test_blank_id_institution_with_same_name_is_adopted() -> None:
-    older = Institution.objects.create(
-        name="Synthetic Hand Made", country="GB", connector_type="banksync"
-    )
+    older = InstitutionFactory.create(name="Synthetic Hand Made", connector_type="banksync")
     fake = FakeBankSync([bank("bank_h", "synthetic hand made", "ins_h")])
     result = discover(fake.client(), secret_ref=REF)
 
@@ -424,9 +425,7 @@ def test_reconnected_bank_becomes_active_and_is_ingested(keyed: SecretStore) -> 
 def test_missing_bank_is_revoked_then_restored() -> None:
     both = [bank("bank_1", "Synthetic One", "ins_1"), bank("bank_2", "Synthetic Two", "ins_2")]
     discover(FakeBankSync(both).client(), secret_ref=REF)
-    hand_made = Connection.objects.create(
-        institution=Institution.objects.get(external_id="ins_1"), status="active"
-    )
+    hand_made = ConnectionFactory.create(institution=Institution.objects.get(external_id="ins_1"))
 
     before = Connection.objects.get(external_id="bank_2").updated_at
     gone = discover(FakeBankSync(both[:1]).client(), secret_ref=REF)
@@ -477,8 +476,9 @@ def test_discovery_error_with_no_connections_is_still_not_ok(keyed: SecretStore)
 def test_missing_key_skips_cleanly(store: SecretStore, caplog: pytest.LogCaptureFixture) -> None:
     conn = banksync_connection("Synthetic Untouched", "bank_u", status="error")
     before = Connection.objects.values().get(id=conn.id)
-    broker = Institution.objects.create(name="Synthetic File", country="GB", connector_type="file")
-    other = Connection.objects.create(institution=broker, status="active")
+    other = ConnectionFactory.create(
+        institution__name="Synthetic File", institution__connector_type="file"
+    )
     registry.register(
         "file", lambda _: FakeConnector(accounts=[AccountInfo("f-1", "Synth", "GBP", "current")])
     )

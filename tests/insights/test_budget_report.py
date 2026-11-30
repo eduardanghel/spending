@@ -2,10 +2,10 @@ import datetime as dt
 
 import pytest
 
-from connections.models import Account, Connection, Institution
-from insights.models import Budget
+from connections.models import Account
 from insights.selectors import BudgetReportLine, budget_report, month_summary
-from ledger.models import Category, Transaction
+from ledger.models import Category
+from tests.factories import AccountFactory, BudgetFactory, CategoryFactory, TransactionFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -16,17 +16,15 @@ _n = 0
 
 @pytest.fixture
 def account() -> Account:
-    inst = Institution.objects.create(name="Bank", country="GB", connector_type="file")
-    conn = Connection.objects.create(institution=inst, status="active")
-    return Account.objects.create(
-        connection=conn, external_id="a", name="Main", type="current", currency="GBP"
+    return AccountFactory.create(
+        connection__institution__connector_type="file", external_id="a", name="Main"
     )
 
 
 def _spend(account: Account, amount: int, category: Category | None) -> None:
     global _n
     _n += 1
-    Transaction.objects.create(
+    TransactionFactory.create(
         account=account,
         dedupe_hash=f"r{_n}",
         booked_on=dt.date(2026, 3, 5),
@@ -41,7 +39,7 @@ def _spend(account: Account, amount: int, category: Category | None) -> None:
 
 
 def _budget(category: Category, limit: int, currency: str = "GBP") -> None:
-    Budget.objects.create(category=category, month=MARCH, limit=limit, currency=currency)
+    BudgetFactory.create(category=category, month=MARCH, limit=limit, currency=currency)
 
 
 def _spent(lines: list[BudgetReportLine], status: str | None = None) -> dict[int | None, int]:
@@ -51,9 +49,9 @@ def _spent(lines: list[BudgetReportLine], status: str | None = None) -> dict[int
 
 
 def test_parent_line_holds_only_the_unbudgeted_childs_spend(account: Account) -> None:
-    food = Category.objects.create(name="Test Food")
-    groceries = Category.objects.create(name="Groceries", parent=food)
-    takeaway = Category.objects.create(name="Takeaway", parent=food)
+    food = CategoryFactory.create(name="Test Food")
+    groceries = CategoryFactory.create(name="Groceries", parent=food)
+    takeaway = CategoryFactory.create(name="Takeaway", parent=food)
     _budget(groceries, 10000)
     _spend(account, 3000, groceries)
     _spend(account, 1200, takeaway)
@@ -63,9 +61,9 @@ def test_parent_line_holds_only_the_unbudgeted_childs_spend(account: Account) ->
 
 
 def test_parent_whose_spend_is_all_budgeted_children_has_no_line(account: Account) -> None:
-    food = Category.objects.create(name="Test Food")
-    groceries = Category.objects.create(name="Groceries", parent=food)
-    takeaway = Category.objects.create(name="Takeaway", parent=food)
+    food = CategoryFactory.create(name="Test Food")
+    groceries = CategoryFactory.create(name="Groceries", parent=food)
+    takeaway = CategoryFactory.create(name="Takeaway", parent=food)
     _budget(groceries, 10000)
     _budget(takeaway, 10000, "EUR")  # its line still shows the spend, so it still counts
     _spend(account, 3000, groceries)
@@ -75,9 +73,9 @@ def test_parent_whose_spend_is_all_budgeted_children_has_no_line(account: Accoun
 
 
 def test_refunded_budgeted_child_leaves_the_other_childs_spend(account: Account) -> None:
-    food = Category.objects.create(name="Test Food")
-    groceries = Category.objects.create(name="Groceries", parent=food)
-    takeaway = Category.objects.create(name="Takeaway", parent=food)
+    food = CategoryFactory.create(name="Test Food")
+    groceries = CategoryFactory.create(name="Groceries", parent=food)
+    takeaway = CategoryFactory.create(name="Takeaway", parent=food)
     _budget(groceries, 10000)
     _spend(account, -800, groceries)  # a refund larger than this month's grocery spend
     _spend(account, 1200, takeaway)
@@ -86,12 +84,12 @@ def test_refunded_budgeted_child_leaves_the_other_childs_spend(account: Account)
 
 
 def test_lines_never_count_a_row_twice(account: Account) -> None:
-    food = Category.objects.create(name="Test Food")
-    groceries = Category.objects.create(name="Groceries", parent=food)
-    takeaway = Category.objects.create(name="Takeaway", parent=food)
-    travel = Category.objects.create(name="Test Travel")
-    trains = Category.objects.create(name="Trains", parent=travel)
-    home = Category.objects.create(name="Test Home")
+    food = CategoryFactory.create(name="Test Food")
+    groceries = CategoryFactory.create(name="Groceries", parent=food)
+    takeaway = CategoryFactory.create(name="Takeaway", parent=food)
+    travel = CategoryFactory.create(name="Test Travel")
+    trains = CategoryFactory.create(name="Trains", parent=travel)
+    home = CategoryFactory.create(name="Test Home")
     _budget(groceries, 10000)
     _budget(trains, 5000)
     _spend(account, 3000, groceries)

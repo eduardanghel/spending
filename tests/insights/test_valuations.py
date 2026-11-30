@@ -6,7 +6,7 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.test import Client, override_settings
 from django.utils import timezone
 
-from connections.models import Account, BalanceSnapshot, Connection, ConnectorType, Institution
+from connections.models import Account, BalanceSnapshot, Connection, ConnectorType
 from insights.models import ManualValuation
 from insights.services.valuations import (
     add_valuation,
@@ -16,6 +16,7 @@ from insights.services.valuations import (
 from insights.stages import ValuationRemindersTask, ValuationsStage
 from ledger.pipeline import StageContext
 from notify.models import Notification
+from tests.factories import AccountFactory, BalanceSnapshotFactory, ManualValuationFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -25,11 +26,9 @@ DAY = dt.date(2026, 10, 31)
 
 
 def _account(connector_type: str, name: str, currency: str = "GBP") -> Account:
-    institution = Institution.objects.create(name=name, country="GB", connector_type=connector_type)
-    connection = Connection.objects.create(institution=institution, status="active")
-    return Account.objects.create(
-        connection=connection,
-        external_id=f"ext-{name}",
+    return AccountFactory.create(
+        connection__institution__name=name,
+        connection__institution__connector_type=connector_type,
         name=f"{name} pot",
         type="pension",
         currency=currency,
@@ -165,12 +164,16 @@ def test_admin_moving_valuation_to_other_account_cleans_old(staff: Client, manua
 
 
 def test_provider_snapshots_untouched(provider: Account) -> None:
-    BalanceSnapshot.objects.create(
-        account=provider, as_of=DAY, amount=5, currency="GBP", amount_reporting=5,
+    BalanceSnapshotFactory.create(
+        account=provider,
+        as_of=DAY,
+        amount=5,
+        currency="GBP",
+        amount_reporting=5,
         reporting_currency="GBP",
-    )  # fmt: skip
+    )
     # Bypasses clean, as a script or a bad import might.
-    ManualValuation.objects.create(account=provider, as_of=DAY, amount=999, currency="GBP")
+    ManualValuationFactory.create(account=provider, as_of=DAY, amount=999, currency="GBP")
     before = _rows()
     assert snapshot_valuations() == {"snapshots": 0, "removed": 0}
     assert snapshot_valuations([provider.pk]) == {"snapshots": 0, "removed": 0}
@@ -179,8 +182,8 @@ def test_provider_snapshots_untouched(provider: Account) -> None:
 
 @override_settings(REPORTING_CURRENCY="GBP")
 def test_snapshot_valuations_is_idempotent(manual: Account) -> None:
-    ManualValuation.objects.create(account=manual, as_of=DAY, amount=1234567, currency="GBP")
-    ManualValuation.objects.create(
+    ManualValuationFactory.create(account=manual, as_of=DAY, amount=1234567, currency="GBP")
+    ManualValuationFactory.create(
         account=manual, as_of=dt.date(2026, 9, 30), amount=1000000, currency="GBP"
     )
     assert snapshot_valuations() == {"snapshots": 2, "removed": 0}
@@ -191,14 +194,14 @@ def test_snapshot_valuations_is_idempotent(manual: Account) -> None:
 
 
 def test_stale_manual_snapshot_is_removed(manual: Account) -> None:
-    BalanceSnapshot.objects.create(account=manual, as_of=DAY, amount=1, currency="GBP")
+    BalanceSnapshotFactory.create(account=manual, as_of=DAY, amount=1, currency="GBP")
     assert snapshot_valuations() == {"snapshots": 0, "removed": 1}
     assert not BalanceSnapshot.objects.exists()
 
 
 def test_account_ids_scope_limits_work(manual: Account) -> None:
     other = _account(ConnectorType.MANUAL, "Other Pension")
-    BalanceSnapshot.objects.create(account=other, as_of=DAY, amount=1, currency="GBP")
+    BalanceSnapshotFactory.create(account=other, as_of=DAY, amount=1, currency="GBP")
     assert snapshot_valuations([manual.pk]) == {"snapshots": 0, "removed": 0}
     assert BalanceSnapshot.objects.count() == 1
 
@@ -231,8 +234,8 @@ def test_reminder_is_idempotent(manual: Account) -> None:
 
 def test_reminder_skips_accounts_valued_this_month_but_not_last_month(manual: Account) -> None:
     other = _account(ConnectorType.MANUAL, "Synthetic Two")
-    ManualValuation.objects.create(account=manual, as_of=NOV_1, amount=100, currency="GBP")
-    ManualValuation.objects.create(
+    ManualValuationFactory.create(account=manual, as_of=NOV_1, amount=100, currency="GBP")
+    ManualValuationFactory.create(
         account=other, as_of=dt.date(2026, 10, 31), amount=100, currency="GBP"
     )
     assert queue_valuation_reminders(today=NOV_1) == 1
@@ -290,7 +293,7 @@ def test_reminder_day_setting_accepts_1_to_28(raw: str, day: int) -> None:
 def test_valuations_stage_only_touches_the_named_connections(manual: Account) -> None:
     other = _account(ConnectorType.MANUAL, "Synthetic Two")
     for a in (manual, other):
-        ManualValuation.objects.create(account=a, as_of=DAY, amount=500, currency="GBP")
+        ManualValuationFactory.create(account=a, as_of=DAY, amount=500, currency="GBP")
     result = ValuationsStage().run(StageContext(connection_ids=(manual.connection_id,)))
     assert (result.name, result.ok, dict(result.counts)) == (
         "valuations",
@@ -324,7 +327,7 @@ def test_admin_bulk_delete_is_atomic_with_the_snapshot_refresh(
 
     from insights import admin as insights_admin
 
-    ManualValuation.objects.create(account=manual, as_of=DAY, amount=100, currency="GBP")
+    ManualValuationFactory.create(account=manual, as_of=DAY, amount=100, currency="GBP")
     snapshot_valuations()
     valuations_before = list(ManualValuation.objects.values_list("pk", "as_of", "amount"))
     snapshots_before = _rows()

@@ -10,13 +10,14 @@ import pytest
 from django.core.exceptions import ImproperlyConfigured
 from django.utils import timezone
 
-from connections.models import Account, Connection, Institution
+from connections.models import Account
 from insights.models import Budget
 from insights.services.alerts import queue_alerts, queue_digests
 from insights.stages import DigestsTask
 from ledger.models import Category, FlowKind, Transaction
 from ledger.pipeline import StageContext
 from notify.models import Notification
+from tests.factories import AccountFactory, BudgetFactory, CategoryFactory, TransactionFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -35,14 +36,7 @@ def _now() -> Any:
 
 
 def _account() -> Account:
-    n = next(_seq)
-    inst = Institution.objects.create(
-        name=f"Synthetic Bank {n}", country="GB", connector_type="banksync"
-    )
-    conn = Connection.objects.create(institution=inst, status="active")
-    return Account.objects.create(
-        connection=conn, external_id=f"acc_{n}", name="Synthetic", type="current", currency="GBP"
-    )
+    return AccountFactory.create(connection__institution__connector_type="banksync")
 
 
 def _fields(account: Account, amount: int, booked_on: Any, **kw: Any) -> dict[str, Any]:
@@ -63,13 +57,13 @@ def _fields(account: Account, amount: int, booked_on: Any, **kw: Any) -> dict[st
 
 
 def _txn(account: Account, amount: int, booked_on: Any, **kw: Any) -> Transaction:
-    return Transaction.objects.create(**_fields(account, amount, booked_on, **kw))
+    return TransactionFactory.create(**_fields(account, amount, booked_on, **kw))
 
 
 def _setup_budget(limit: int = 10000) -> tuple[Category, Account, Any]:
     today = timezone.localdate(_now())
-    cat = Category.objects.create(name=f"Synthetic Cat {next(_seq)}")
-    Budget.objects.create(category=cat, month=today.replace(day=1), limit=limit, currency="GBP")
+    cat = CategoryFactory.create()
+    BudgetFactory.create(category=cat, month=today.replace(day=1), limit=limit, currency="GBP")
     return cat, _account(), today
 
 
@@ -82,12 +76,12 @@ def _of(kind: str) -> Any:
 
 
 def test_removed_budget_does_not_alert() -> None:
-    cat = Category.objects.create(name="Synthetic Removed")
+    cat = CategoryFactory.create()
     acc = _account()
     today = timezone.localdate(_now())
     earlier = (today.replace(day=1) - dt.timedelta(days=1)).replace(day=1)
-    Budget.objects.create(category=cat, month=earlier, limit=100, currency="GBP")
-    Budget.objects.create(category=cat, month=today.replace(day=1), limit=None, currency="GBP")
+    BudgetFactory.create(category=cat, month=earlier, limit=100, currency="GBP")
+    BudgetFactory.create(category=cat, month=today.replace(day=1), limit=None, currency="GBP")
     _txn(acc, 5000, today, category=cat)
     assert _run() == {"budget_80": 0, "budget_100": 0, "large": 0}
 

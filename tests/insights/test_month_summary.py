@@ -5,10 +5,11 @@ import pytest
 from django.test import override_settings
 from django.utils import timezone
 
-from connections.models import Account, Connection, Institution
+from connections.models import Account
 from insights.models import Budget
 from insights.selectors import budget_limits, month_summary
 from ledger.models import Category, Transaction
+from tests.factories import AccountFactory, BudgetFactory, CategoryFactory, TransactionFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -17,10 +18,8 @@ _n = 0
 
 @pytest.fixture
 def account() -> Account:
-    inst = Institution.objects.create(name="Bank", country="GB", connector_type="file")
-    conn = Connection.objects.create(institution=inst, status="active")
-    return Account.objects.create(
-        connection=conn, external_id="a", name="Main", type="current", currency="GBP"
+    return AccountFactory.create(
+        connection__institution__connector_type="file", external_id="a", name="Main"
     )
 
 
@@ -36,7 +35,7 @@ def _txn(
 ) -> Transaction:
     global _n
     _n += 1
-    return Transaction.objects.create(
+    return TransactionFactory.create(
         account=account,
         dedupe_hash=f"h{_n}",
         booked_on=on,
@@ -51,13 +50,13 @@ def _txn(
 
 
 def _budget(category: Category, month: dt.date, limit: int, currency: str = "GBP") -> None:
-    Budget.objects.create(category=category, month=month, limit=limit, currency=currency)
+    BudgetFactory.create(category=category, month=month, limit=limit, currency=currency)
 
 
 def test_budgets_roll_forward() -> None:
-    a = Category.objects.create(name="A")
-    b = Category.objects.create(name="B")
-    c = Category.objects.create(name="C")
+    a = CategoryFactory.create(name="A")
+    b = CategoryFactory.create(name="B")
+    c = CategoryFactory.create(name="C")
     _budget(a, dt.date(2026, 1, 1), 100)
     _budget(c, dt.date(2026, 1, 1), 70)
     _budget(a, dt.date(2026, 3, 1), 300)
@@ -116,9 +115,9 @@ def test_month_summary_uses_local_month(account: Account) -> None:
 
 
 def test_categories_top_and_budget_lines(account: Account) -> None:
-    parent = Category.objects.create(name="Food")
-    child = Category.objects.create(name="Cafes", parent=parent)
-    other = Category.objects.create(name="Fun")
+    parent = CategoryFactory.create(name="Food")
+    child = CategoryFactory.create(name="Cafes", parent=parent)
+    other = CategoryFactory.create(name="Fun")
     _txn(account, dt.date(2026, 3, 2), -600, category=child)
     _txn(account, dt.date(2026, 3, 3), -100, category=parent)
     _txn(account, dt.date(2026, 3, 4), -700, category=other)
@@ -141,8 +140,8 @@ def test_categories_top_and_budget_lines(account: Account) -> None:
 
 
 def test_parent_and_child_budgets_tracked_separately(account: Account) -> None:
-    parent = Category.objects.create(name="Food")
-    child = Category.objects.create(name="Cafes", parent=parent)
+    parent = CategoryFactory.create(name="Food")
+    child = CategoryFactory.create(name="Cafes", parent=parent)
     _txn(account, dt.date(2026, 3, 2), -600, category=child)
     _txn(account, dt.date(2026, 3, 3), -100, category=parent)
     _budget(parent, dt.date(2026, 3, 1), 1400)
@@ -155,7 +154,7 @@ def test_parent_and_child_budgets_tracked_separately(account: Account) -> None:
 
 def test_top_categories_capped_at_five(account: Account) -> None:
     for i in range(7):
-        c = Category.objects.create(name=f"C{i}")
+        c = CategoryFactory.create(name=f"C{i}")
         _txn(account, dt.date(2026, 3, 2), -(100 + i), category=c)
     s = month_summary(dt.date(2026, 3, 1), today=dt.date(2026, 3, 31))
     assert len(s.top_categories) == 5
@@ -163,7 +162,7 @@ def test_top_categories_capped_at_five(account: Account) -> None:
 
 
 def test_top_categories_tie_puts_uncategorised_last(account: Account) -> None:
-    cat = Category.objects.create(name="Tied")
+    cat = CategoryFactory.create(name="Tied")
     _txn(account, dt.date(2026, 3, 2), -500)
     _txn(account, dt.date(2026, 3, 2), -500, category=cat)
     s = month_summary(dt.date(2026, 3, 1), today=dt.date(2026, 3, 31))
@@ -187,7 +186,7 @@ def test_a_category_deleted_mid_request_gets_a_fallback_name(account: Account, r
     # The month's sums are taken, then the category goes before its name is looked up.
     import insights.selectors as selectors
 
-    food = Category.objects.create(name="Food")
+    food = CategoryFactory.create(name="Food")
     today = dt.date(2026, 3, 31)
     _txn(account, dt.date(2026, 3, 2), -600, category=food)
     _budget(food, dt.date(2026, 3, 1), 1000)

@@ -7,13 +7,14 @@ from typing import Any
 import pytest
 from django.forms.models import model_to_dict
 
-from connections.models import Account, Connection, Institution
+from connections.models import Account
 from insights.models import Subscription
 from insights.services.subscriptions import refresh_subscriptions
 from insights.stages import SubscriptionsStage
 from ledger.models import FlowKind, Transaction
 from ledger.pipeline import StageContext
 from ops import stages
+from tests.factories import AccountFactory, TransactionFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -22,14 +23,7 @@ _seq = count()
 
 
 def _account() -> Account:
-    n = next(_seq)
-    inst = Institution.objects.create(
-        name=f"Synthetic Bank {n}", country="GB", connector_type="banksync"
-    )
-    conn = Connection.objects.create(institution=inst, status="active")
-    return Account.objects.create(
-        connection=conn, external_id=f"acc_{n}", name="Synthetic", type="current", currency="GBP"
-    )
+    return AccountFactory.create(connection__institution__connector_type="banksync")
 
 
 def _charge(
@@ -46,7 +40,7 @@ def _charge(
         "flow_kind": FlowKind.SPEND,
     }
     fields.update(kw)
-    return Transaction.objects.create(**fields)
+    return TransactionFactory.create(**fields)
 
 
 def _monthly(
