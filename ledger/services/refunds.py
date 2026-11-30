@@ -190,6 +190,61 @@ def auto_refunds_of(purchase_ids: Collection[int]) -> list[int]:
     )
 
 
+def refunded_by(refund_ids: Collection[int]) -> list[int]:
+    """The ids of the purchases these rows are linked to as refunds, read without a lock.
+
+    For a caller about to lock the rows: it locks these purchases with them in one
+    statement, debits first (`ledger.locking`), before `unlink_refunds`.
+    """
+    return list(
+        RefundLink.objects.filter(refund_txn_id__in=refund_ids).values_list(
+            "original_txn_id", flat=True
+        )
+    )
+
+
+def unlink_refunds(refund_ids: Collection[int]) -> list[int]:
+    """Drop the auto links that make these rows refunds, and the categories they gave.
+
+    For a caller that has just made the rows something that is no refund, such as a
+    transfer leg, with the rows and their purchases locked. Like `unlink_from`, it doesn't
+    wait for a refunds run, whose window may never cover the rows again: until then the
+    stale link would use up its purchase's room. Returns the purchases' ids, so the caller
+    can give them the kinds they have now.
+    """
+    links = RefundLink.objects.filter(refund_txn_id__in=refund_ids, method=_AUTO)
+    pairs = list(links.values_list("refund_txn_id", "original_txn_id"))
+    if not pairs:
+        return []
+    links.delete()
+    # Only the copied category goes, so the categoriser decides the row again.
+    Transaction.objects.filter(
+        id__in=[refund_id for refund_id, _ in pairs], category_source=_REFUND_SOURCE
+    ).update(
+        category=None, category_source=Transaction.CategorySource.NONE, updated_at=timezone.now()
+    )
+    return [original_id for _, original_id in pairs]
+
+
+def hold_for_link(refund_id: int, original_id: int) -> set[int]:
+    """Lock both rows of a refund link about to be saved, and say which are transfer legs.
+
+    A link on a transfer leg is never right, and a pairing may be committing as the link is
+    saved. Under these locks, taken debits first as a pairing takes them, neither can
+    happen unseen: whichever comes second waits and then sees the first. Call it inside the
+    transaction that saves the link. Returns the ids of the rows that are in a pair.
+    """
+    ids = [refund_id, original_id]
+    list(
+        Transaction.objects.filter(id__in=ids)
+        .select_for_update()
+        .order_by(*DEBITS_FIRST)
+        .values_list("id", flat=True)
+    )
+    paired = TransferPair.objects.filter(Q(out_txn_id__in=ids) | Q(in_txn_id__in=ids))
+    return {i for pair in paired.values_list("out_txn_id", "in_txn_id") for i in pair} & set(ids)
+
+
 def unlink_from(purchase_ids: Collection[int]) -> list[int]:
     """Drop the auto links of refunds to these purchases, and the categories they gave.
 

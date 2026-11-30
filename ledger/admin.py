@@ -29,6 +29,7 @@ from ledger.models import (
 from ledger.selectors import reconcile
 from ledger.services import review
 from ledger.services.categories import set_branch_is_spend
+from ledger.services.refunds import hold_for_link
 from ledger.services.trips import TripEditRefused, TripGone, edit_trip
 
 
@@ -383,8 +384,31 @@ class TransferPairAdmin(admin.ModelAdmin[TransferPair]):
     raw_id_fields = ("out_txn", "in_txn")
 
 
+class RefundLinkAdminForm(forms.ModelForm[RefundLink]):
+    def clean(self) -> dict[str, Any]:
+        cleaned: dict[str, Any] = super().clean() or {}
+        refund, original = cleaned.get("refund_txn"), cleaned.get("original_txn")
+        if refund is None or original is None:
+            return cleaned
+        # The rows stay locked until the admin's transaction commits the link, so a
+        # pairing can't commit in between: it waits, and then refuses the hand link.
+        paired = hold_for_link(refund.id, original.id)
+        for field, row in (("refund_txn", refund), ("original_txn", original)):
+            if row.id in paired:
+                self.add_error(
+                    field,
+                    ValidationError(
+                        "This transaction is paired as a transfer, so it can't be part of a "
+                        "refund. Unpair it first.",
+                        code="invalid",
+                    ),
+                )
+        return cleaned
+
+
 @admin.register(RefundLink)
 class RefundLinkAdmin(admin.ModelAdmin[RefundLink]):
+    form = RefundLinkAdminForm
     list_display = ("id", "refund_txn", "original_txn", "method", "created_at")
     raw_id_fields = ("refund_txn", "original_txn")
 
