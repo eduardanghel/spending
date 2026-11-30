@@ -476,11 +476,6 @@ def review_count() -> int:
     )
 
 
-def review_unconverted(*, today: date | None = None) -> int:
-    """How many waiting items have no amount in the reporting currency, inbox-wide."""
-    return _unconverted_items(_all_review_items(today or timezone.localdate()))
-
-
 def _unconverted_items(items: list[ReviewItem]) -> int:
     return sum(1 for i in items if i.amount_reporting is None)
 
