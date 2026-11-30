@@ -119,21 +119,17 @@ def main(path: str) -> None:
         args += ["--milestone", milestone]
         if it.get("human"):
             args += ["--add-label", "human-task", "--add-label", "needs-human"]
-            args += ["--remove-label", "ready"]
+            dropped = "ready"
         else:
             args += ["--add-label", "kind:chunk", "--add-label", "ready"]
-            args += ["--remove-label", "draft"]
+            dropped = "draft"
         try:
-            # Once only: this fails for good when the label isn't on the issue.
-            gh(*args, retry=False)
-        except _gh_retry.GhFailed:
-            # --remove-label fails if the label isn't on the issue; retry without removals.
-            kept = [
-                a
-                for i, a in enumerate(args)
-                if a != "--remove-label" and (i == 0 or args[i - 1] != "--remove-label")
-            ]
-            gh(*kept)
+            # gh refuses to remove a label the repo doesn't have, and says so. Any other
+            # failure is retried with the removal kept, and fails the run if it lasts.
+            gh(*args, "--remove-label", dropped, expected=f"'{re.escape(dropped)}' not found")
+        except _gh_retry.GhExpected:
+            print(f"#{n}: no {dropped!r} label to remove, so the edit goes without removing it")
+            gh(*args)
         print(f"#{n} {key}: {it['title']}")
 
     for n in created_human:

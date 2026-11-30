@@ -62,7 +62,7 @@ PLAN = {
 
 
 def _main(
-    tmp_path: Path, flaky: tuple[str, int] | None = None
+    tmp_path: Path, flaky: tuple[str, int] | tuple[str, int, str] | None = None
 ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -123,12 +123,39 @@ def test_main_does_not_repeat_a_create_that_failed(tmp_path: Path) -> None:
     assert "issue edit" not in _verbs(calls)
 
 
-def test_main_drops_label_removals_when_the_edit_fails(tmp_path: Path) -> None:
-    # --remove-label fails when the label isn't on the issue. That's tried once, then the
-    # edit goes again without removals, and that second edit is retried as usual.
-    proc, calls = _main(tmp_path, flaky=("issue edit", 2))
+# What gh says when asked to remove a label the repo doesn't have.
+NO_DRAFT = "'draft' not found"
+
+
+def _edits(calls: list[list[str]]) -> list[list[str]]:
+    return [c for c in calls if c[:2] == ["issue", "edit"]]
+
+
+def test_main_drops_label_removals_when_the_label_is_missing(tmp_path: Path) -> None:
+    # The fake logs only calls that get past the failures, so the one edit it logged is
+    # the one sent without removals, straight after gh said the label wasn't there.
+    proc, calls = _main(tmp_path, flaky=("issue edit", 1, NO_DRAFT))
     assert proc.returncode == 0, proc.stderr
-    edits = [c for c in calls if c[:2] == ["issue", "edit"]]
-    assert len(edits) == 1  # the fake logs only calls that got past the two failures
+    assert (tmp_path / "bin" / "gh-failures-left").read_text() == "0"
+    edits = _edits(calls)
+    assert len(edits) == 1
     assert "--remove-label" not in edits[0]
     assert "ready" in edits[0]
+    assert "failed" not in proc.stderr  # expected, so not reported as an error
+
+
+def test_main_keeps_label_removals_when_the_edit_fails_for_a_moment(tmp_path: Path) -> None:
+    proc, calls = _main(tmp_path, flaky=("issue edit", 2))
+    assert proc.returncode == 0, proc.stderr
+    assert ERROR in proc.stderr  # the failures that were retried are still reported
+    edits = _edits(calls)
+    assert len(edits) == 1
+    assert edits[0][edits[0].index("--remove-label") + 1] == "draft"
+
+
+def test_main_fails_when_the_edit_keeps_failing(tmp_path: Path) -> None:
+    proc, calls = _main(tmp_path, flaky=("issue edit", 99))
+    assert proc.returncode != 0
+    assert f"apply-plan: gh issue edit failed: {ERROR}" in proc.stderr
+    assert _edits(calls) == []  # never sent without the removals
+    assert (tmp_path / "bin" / "gh-failures-left").read_text() == "95"  # four tries, no more
