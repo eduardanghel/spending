@@ -344,3 +344,38 @@ def test_an_edit_that_clashes_with_a_sync_is_reported(
     saved = Transaction.objects.get(id=row.id)
     assert (saved.original_amount, saved.original_currency, saved.description) == (None, "", "")
     assert response.redirect_chain[-1][0] == _url(row)
+
+
+def test_clearing_the_kind_of_a_row_locked_since_the_form_opened_is_refused(
+    staff: Client, row: Transaction
+) -> None:
+    # Item 430: the form showed the row unlocked, then the API locked it with Eddie's kind.
+    form = _open(staff, row)
+    assert "flow_kind_locked" not in form
+    review.set_kind(row.id, FlowKind.INCOME, require_pending=False)
+
+    response = staff.post(_url(row), {**form, "flow_kind": ""}, follow=True)
+
+    assert response.status_code == 200
+    messages = page_messages(response.content.decode())
+    assert any("locked" in m and "Nothing was saved" in m for m in messages), messages
+    assert response.redirect_chain[-1][0] == _url(row)
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.flow_kind, saved.flow_kind_locked) == (FlowKind.INCOME, True)
+
+
+def test_a_stale_form_that_unticks_the_lock_by_hand_still_hands_the_row_back(
+    staff: Client, row: Transaction
+) -> None:
+    # Unticking is Eddie's own word on the lock, so it stands whatever the row has now.
+    Transaction.objects.filter(id=row.id).update(flow_kind_locked=True)
+    row.refresh_from_db()
+    form = _open(staff, row)
+    review.set_kind(row.id, FlowKind.INCOME, require_pending=False)
+    unticked = {k: v for k, v in form.items() if k != "flow_kind_locked"}
+
+    response = staff.post(_url(row), {**unticked, "flow_kind": ""})
+
+    assert response.status_code == 302, response.content
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.flow_kind, saved.flow_kind_locked) == ("", False)

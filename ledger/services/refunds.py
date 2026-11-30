@@ -171,6 +171,54 @@ def follow_purchases(purchase_ids: Collection[int]) -> int:
     return len(changed)
 
 
+def auto_refunds_of(purchase_ids: Collection[int]) -> list[int]:
+    """The ids of the refunds auto-linked to these purchases, read without a lock.
+
+    For a caller about to lock credits of its own with the purchases: it locks these with
+    them in one statement, debits first (`ledger.locking`), before `unlink_from`.
+    """
+    return list(
+        RefundLink.objects.filter(original_txn_id__in=purchase_ids, method=_AUTO).values_list(
+            "refund_txn_id", flat=True
+        )
+    )
+
+
+def unlink_from(purchase_ids: Collection[int]) -> list[int]:
+    """Drop the auto links of refunds to these purchases, and the categories they gave.
+
+    For a caller that has just made the purchases something a refund can't reverse, such
+    as a transfer leg, inside its transaction after the purchases are locked. This stage
+    would drop the links itself, but only for refunds inside its window, so an older one
+    would stay linked for good. The refunds are locked in id order, so a caller holding
+    other credits locks them first with `auto_refunds_of`; one linked since that read is
+    still caught here. Returns their ids, so the caller can give them the kinds they have
+    now that they are no refund.
+    """
+    if not purchase_ids:
+        return []
+    refunds = list(
+        Transaction.objects.filter(
+            refund_of__original_txn_id__in=purchase_ids, refund_of__method=_AUTO
+        )
+        .select_for_update(of=("self",))
+        .order_by("id")
+    )
+    if not refunds:
+        return []
+    ids = [r.id for r in refunds]
+    RefundLink.objects.filter(
+        refund_txn_id__in=ids, original_txn_id__in=purchase_ids, method=_AUTO
+    ).delete()
+    changed = [r for r in refunds if _clear_category(r)]
+    now = timezone.now()
+    for row in changed:
+        row.updated_at = now
+    if changed:
+        Transaction.objects.bulk_update(changed, _FIELDS)
+    return ids
+
+
 def link_window(ctx: StageContext) -> StageResult:
     """Link the window's refunds, refresh the links it already has and drop stale ones."""
     counts: Counter[str] = Counter(linked=0, kept=0, removed=0, cleared=0)
