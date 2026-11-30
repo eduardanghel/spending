@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 NAME = "categorise"
 CATEGORISED_KINDS = ("spend", "fee", "refund", "income", "interest")
 MOVED_KINDS = ("transfer", "debt_repayment", "saving_investing")
-_RULE_SOURCES = (
+RULE_SOURCES = (
     Transaction.CategorySource.NONE,
     Transaction.CategorySource.RULE,
     Transaction.CategorySource.MODEL,
@@ -129,7 +129,7 @@ def _rules_step(ctx: StageContext, counts: Counter[str]) -> None:
         changed: list[Transaction] = []
 
         candidates = _window(ctx).filter(
-            flow_kind__in=CATEGORISED_KINDS, category_source__in=_RULE_SOURCES
+            flow_kind__in=CATEGORISED_KINDS, category_source__in=RULE_SOURCES
         )
         for row in candidates.select_for_update(of=("self",)):
             target = RuleTarget(

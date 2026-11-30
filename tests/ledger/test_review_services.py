@@ -5,8 +5,11 @@ from itertools import count
 from typing import Any
 
 import pytest
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.test import Client
+from django.urls import reverse
 
 from connections.models import Account, Connection, Institution
 from ledger.models import Category, Rule, Transaction, TransferPair
@@ -505,3 +508,124 @@ def test_one_learned_rule_per_merchant() -> None:
         Rule.objects.create(
             source="learned", match_merchant_exact="corner grocer", set_category=groceries
         )
+
+
+# --- apply to similar defers to manual rules ------------------------------------------------
+
+
+def test_apply_to_similar_leaves_rows_a_manual_rule_categorises(acc: Account) -> None:
+    # A manual rule beats the learned rule in the stage. Pointing its rows at the learned
+    # rule would only have the next categorise run move them back, rewriting each row.
+    groceries, coffee = _cat("Groceries"), _cat("Coffee")
+    manual = Rule.objects.create(match_merchant_regex=r"^corner", set_category=coffee)
+    by_manual = _txn(acc, category=coffee, category_source="rule", category_rule=manual)
+    # Not categorised yet, but the manual rule would claim it on the next run.
+    by_model = _txn(acc, category=groceries, category_source="model")
+    row = _waiting(acc)
+
+    assert set_category(row.id, groceries.id, apply_to_similar=True) == 1
+
+    got = _fresh(by_manual)
+    assert (got.category_id, got.category_source, got.category_rule_id) == (
+        coffee.id,
+        "rule",
+        manual.id,
+    )
+    assert _fresh(by_model).category_source == "model"
+
+    categorise_window(StageContext(), categoriser=None)
+    stamp = _fresh(by_manual).updated_at
+    categorise_window(StageContext(), categoriser=None)
+    got = _fresh(by_manual)
+    assert (got.category_rule_id, got.updated_at) == (manual.id, stamp)
+    assert _fresh(by_model).category_rule_id == manual.id
+
+
+def test_apply_to_similar_then_a_sync_changes_nothing(acc: Account) -> None:
+    # A manual rule that doesn't match these rows (wrong account) must not hold them back.
+    groceries, coffee = _cat("Groceries"), _cat("Coffee")
+    Rule.objects.create(
+        match_merchant_regex=r"^corner", match_account=_account(), set_category=coffee
+    )
+    similar = _txn(acc, category=coffee, category_source="model")
+    row = _waiting(acc)
+
+    assert set_category(row.id, groceries.id, apply_to_similar=True) == 2
+    stamp = _fresh(similar).updated_at
+
+    categorise_window(StageContext(), categoriser=None)
+    got = _fresh(similar)
+    [rule] = _learned()
+    assert (got.category_id, got.category_rule_id, got.updated_at) == (
+        groceries.id,
+        rule.id,
+        stamp,
+    )
+
+
+# --- learned rules are stored folded --------------------------------------------------------
+
+
+def test_learned_rule_saved_unfolded_is_stored_folded_and_reused(acc: Account) -> None:
+    # The admin saves a rule through full_clean() then save(), as here.
+    groceries = _cat("Groceries")
+    rule = Rule(source="learned", match_merchant_exact="  Corner   GROCER ", set_category=groceries)
+    rule.full_clean()
+    rule.save()
+    rule.refresh_from_db()
+    assert rule.match_merchant_exact == "corner grocer"
+
+    row = _txn(acc)
+    categorise_window(StageContext(), categoriser=None)
+    assert _fresh(row).category_rule_id == rule.id
+
+    set_category(_waiting(acc).id, groceries.id)
+    assert [r.id for r in _learned()] == [rule.id]
+
+
+def test_learned_rule_fold_reports_a_clash_as_a_form_error() -> None:
+    groceries = _cat("Groceries")
+    Rule.objects.create(
+        source="learned", match_merchant_exact="corner grocer", set_category=groceries
+    )
+    clash = Rule(source="learned", match_merchant_exact="Corner Grocer", set_category=groceries)
+    with pytest.raises(ValidationError):
+        clash.full_clean()
+
+
+def test_manual_rule_merchant_is_kept_as_typed() -> None:
+    groceries = _cat("Groceries")
+    rule = Rule.objects.create(match_merchant_exact="Corner  Grocer", set_category=groceries)
+    rule.refresh_from_db()
+    assert rule.match_merchant_exact == "Corner  Grocer"
+
+
+def test_admin_add_form_stores_a_learned_rule_folded(client: Client) -> None:
+    groceries = _cat("Groceries")
+    Rule.objects.create(
+        source="learned", match_merchant_exact="corner grocer", set_category=groceries
+    )
+    user = get_user_model().objects.create_superuser("staff", "staff@example.com", "pw")
+    client.force_login(user)
+    form = {
+        "match_merchant_regex": "",
+        "match_amount_min": "",
+        "match_amount_max": "",
+        "set_category": str(groceries.id),
+        "set_flow_kind": "",
+        "priority": "0",
+        "source": "learned",
+        "is_active": "on",
+    }
+
+    added = client.post(
+        reverse("admin:ledger_rule_add"), {**form, "match_merchant_exact": " Market  HALL "}
+    )
+    assert added.status_code == 302
+    assert Rule.objects.filter(source="learned", match_merchant_exact="market hall").exists()
+
+    clash = client.post(
+        reverse("admin:ledger_rule_add"), {**form, "match_merchant_exact": "Corner  Grocer"}
+    )
+    assert clash.status_code == 200  # the form comes back with the error
+    assert Rule.objects.filter(source="learned").count() == 2

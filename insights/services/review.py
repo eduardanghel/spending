@@ -12,9 +12,8 @@ from collections.abc import Callable, Mapping
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
-from insights.domain.subscriptions import new_charge_size
+from insights import selectors
 from insights.models import Subscription
-from ledger.models import FlowKind, Transaction
 from ledger.services import review as ledger_review
 from ledger.services.review import ReviewStale
 
@@ -96,31 +95,13 @@ def _locked_pending(pk: int) -> Subscription:
     return sub
 
 
-def _accepted_size(sub: Subscription) -> int:
-    """The new charge's size for a pending price rise, else the typical amount unchanged."""
-    if sub.price_rise_on is None:
-        return sub.typical_amount
-    charges = [
-        (merchant, -amount)
-        for merchant, amount in Transaction.objects.filter(
-            status=Transaction.Status.BOOKED,
-            flow_kind=FlowKind.SPEND,
-            amount__lt=0,
-            booked_on=sub.price_rise_on,
-            currency=sub.currency,
-        ).values_list("merchant", "amount")
-    ]
-    size = new_charge_size(sub.merchant, charges)
-    return sub.typical_amount if size is None else size
-
-
 def _confirm(pk: int, params: Mapping[str, object]) -> None:
     """Mark the series active, accepting the new price if a rise was waiting."""
     _only(params)
     with transaction.atomic():
         sub = _locked_pending(pk)
         if sub.price_rise_pending:
-            sub.typical_amount = _accepted_size(sub)
+            sub.typical_amount = selectors.new_charge_size(sub)
         sub.status = Subscription.Status.ACTIVE
         sub.price_rise_pending = False
         sub.save(update_fields=["status", "price_rise_pending", "typical_amount"])

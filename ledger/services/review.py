@@ -16,9 +16,9 @@ from django.utils import timezone
 
 from ledger.domain.learning import LearnedState, learn
 from ledger.domain.links import Leg, transfer_pair_errors
-from ledger.domain.rules import fold
+from ledger.domain.rules import RuleSpec, RuleTarget, first_category, fold
 from ledger.models import Category, FlowKind, Rule, Transaction, TransferPair, Trip
-from ledger.services.categorise import _RULE_SOURCES, CATEGORISED_KINDS
+from ledger.services.categorise import CATEGORISED_KINDS, RULE_SOURCES, load_rules
 from spending.errors import SafeError
 
 logger = logging.getLogger(__name__)
@@ -44,8 +44,8 @@ def set_category(
     """Give a row Eddie's category and learn from it. Returns how many rows changed.
 
     With `apply_to_similar`, every other row the categorise stage would handle that has the
-    same folded merchant gets the category too, through the learned rule. Manual and refund
-    categories are never touched.
+    same folded merchant gets the category too, through the learned rule, unless a manual
+    rule claims it first. Manual and refund categories are never touched.
     """
     with transaction.atomic():
         row = _locked(txn_id)
@@ -124,20 +124,29 @@ def _learn(merchant: str, category_id: int, *, force: bool) -> Rule:
 
 
 def _apply_to_similar(row: Transaction, merchant: str, rule: Rule) -> int:
-    """Point the stage-owned rows with this folded merchant at the learned rule."""
+    """Point the stage-owned rows with this folded merchant at the learned rule.
+
+    A row goes only where the categorise stage would put it. One that a manual rule
+    claims first is left alone, because the next run would move it straight back.
+    """
     candidates = (
         Transaction.objects.select_for_update()
         .filter(
             status=Transaction.Status.BOOKED,
             flow_kind__in=CATEGORISED_KINDS,
-            category_source__in=_RULE_SOURCES,
+            category_source__in=RULE_SOURCES,
         )
         .exclude(id=row.id)
         .exclude(merchant="")
-        .only("id", "merchant")
+        .only("id", "merchant", "account_id", "amount")
     )
+    specs = load_rules()
     # Folding happens in Python: Postgres has no casefold that matches str.casefold.
-    ids = [r.id for r in candidates if fold(r.merchant) == merchant]
+    ids = [
+        r.id
+        for r in candidates
+        if fold(r.merchant) == merchant and _stage_rule(specs, r) == rule.id
+    ]
     if not ids:
         return 0
     return Transaction.objects.filter(id__in=ids).update(
@@ -149,6 +158,15 @@ def _apply_to_similar(row: Transaction, merchant: str, rule: Rule) -> int:
         category_review=False,
         updated_at=timezone.now(),
     )
+
+
+def _stage_rule(specs: list[RuleSpec], row: Transaction) -> int | None:
+    """The id of the rule the categorise stage would give this row, as `_rules_step` does."""
+    target = RuleTarget(
+        merchant=row.merchant or row.description, account_id=row.account_id, amount=row.amount
+    )
+    hit = first_category(specs, target)
+    return None if hit is None else hit.id
 
 
 def pair_with(txn_id: int, other_id: int, *, require_pending: bool = True) -> None:
