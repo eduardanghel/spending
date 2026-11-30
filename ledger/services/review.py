@@ -7,13 +7,13 @@ errors carry ids only, never transaction contents.
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from decimal import Decimal
 from typing import cast
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from ledger.domain.learning import LearnedState, learn
@@ -69,7 +69,7 @@ class TripMissing(ValidationError):
 
 
 def _locked(txn_id: int) -> Transaction:
-    row = Transaction.objects.select_for_update().filter(id=txn_id).first()
+    row = Transaction.objects.select_for_update().filter(id=txn_id).order_by(*DEBITS_FIRST).first()
     if row is None:
         raise ReviewStale(f"transaction {txn_id} not found")
     return row
@@ -84,9 +84,33 @@ def set_category(
     same folded merchant gets the category too, through the learned rule, unless a manual
     rule claims it first. Manual and refund categories are never touched, but the refunds
     linked to a row that changed take its new category, as the refunds stage would give it.
+
+    Every row it may change is locked in one statement, debits first (`ledger.locking`),
+    before anything is written. A row that only became similar, or a refund only linked,
+    after that read isn't locked, so it is left to the next sync.
     """
     with transaction.atomic():
-        row = _locked(txn_id)
+        first = Transaction.objects.filter(id=txn_id).values_list("merchant", flat=True).first()
+        if first is None:
+            raise ReviewStale(f"transaction {txn_id} not found")
+        merchant = fold(first)
+        ids = {txn_id}
+        if apply_to_similar and merchant:
+            ids.update(_similar(txn_id, merchant).values_list("id", flat=True))
+        ids.update(
+            Transaction.objects.filter(refund_of__original_txn_id__in=ids).values_list(
+                "id", flat=True
+            )
+        )
+        locked = {
+            r.id: r
+            for r in Transaction.objects.select_for_update()
+            .filter(id__in=ids)
+            .order_by(*DEBITS_FIRST)
+        }
+        row = locked.get(txn_id)
+        if row is None:
+            raise ReviewStale(f"transaction {txn_id} not found")
         if require_pending and not row.category_review:
             raise ReviewStale(f"transaction {txn_id} is not waiting for a category")
         if not Category.objects.filter(id=category_id).exists():
@@ -109,7 +133,7 @@ def set_category(
                 "updated_at",
             ]
         )
-        follow_purchases([row.id])
+        follow_purchases([row.id], among=locked.keys())
 
         merchant = fold(row.merchant)
         if not merchant:
@@ -117,7 +141,7 @@ def set_category(
         rule = _learn(merchant, category_id, force=apply_to_similar)
         changed = 1
         if apply_to_similar:
-            changed += _apply_to_similar(row, merchant, rule)
+            changed += _apply_to_similar(row, merchant, rule, locked.keys())
         logger.info("review: set_category txn=%s rule=%s changed=%s", txn_id, rule.id, changed)
         return changed
 
@@ -184,23 +208,31 @@ def _may_fold_to(merchant: str) -> Q:
     return Q(merchant__iregex=pattern) | only_folds_into_ascii
 
 
-def _apply_to_similar(row: Transaction, merchant: str, rule: Rule) -> int:
-    """Point the stage-owned rows with this folded merchant at the learned rule.
-
-    A row goes only where the categorise stage would put it. One that a manual rule
-    claims first is left alone, because the next run would move it straight back. Only
-    rows that may share the merchant are locked; the exact check is `fold`, in Python.
-    """
-    candidates = (
-        Transaction.objects.select_for_update()
-        .filter(
+def _similar(txn_id: int, merchant: str) -> QuerySet[Transaction]:
+    """Stage-owned rows other than `txn_id` that may share the folded merchant."""
+    return (
+        Transaction.objects.filter(
             _may_fold_to(merchant),
             status=Transaction.Status.BOOKED,
             flow_kind__in=CATEGORISED_KINDS,
             category_source__in=RULE_SOURCES,
         )
-        .exclude(id=row.id)
+        .exclude(id=txn_id)
         .exclude(merchant="")
+    )
+
+
+def _apply_to_similar(row: Transaction, merchant: str, rule: Rule, locked: Collection[int]) -> int:
+    """Point the stage-owned rows with this folded merchant at the learned rule.
+
+    A row goes only where the categorise stage would put it. One that a manual rule
+    claims first is left alone, because the next run would move it straight back. Only
+    rows among `locked`, which `set_category` holds, are changed, and they are read again
+    now that they are. The exact check is `fold`, in Python.
+    """
+    candidates = (
+        _similar(row.id, merchant)
+        .filter(id__in=list(locked))
         .only("id", "merchant", "account_id", "amount")
         .order_by(*DEBITS_FIRST)
     )
@@ -222,7 +254,7 @@ def _apply_to_similar(row: Transaction, merchant: str, rule: Rule) -> int:
         category_review=False,
         updated_at=timezone.now(),
     )
-    follow_purchases(ids)
+    follow_purchases(ids, among=locked)
     return changed
 
 

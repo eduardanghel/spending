@@ -226,12 +226,26 @@ transfers, flow_kind, categorise, refunds, subscriptions, trips, alerts.
   through `refunds.follow_purchases`, so they move at once instead of after the next sync.
   That is the one write of `refund` outside the stage, and it uses the stage's own code.
 - **Row locks.** Anything that locks transaction rows takes debits before credits, each in
-  id order (`ledger/locking.py`). An edit to a purchase locks it and then its refunds, so
-  the refunds stage locks the purchases it may copy from before its candidates. A stage
-  that reads without locks, as the flow-kind stage does, locks the rows it is about to
-  write and decides them again, so a pairing or link committed after its read stands.
-  One known exception: `set_category` with "apply to similar" locks the edited row and its
-  refunds before the similar rows. Postgres breaks a deadlock there by rolling one side back.
+  id order (`DEBITS_FIRST` in `ledger/locking.py`), and takes every row it will write in
+  one statement, before it writes. Two statements can't keep that order between them,
+  because the second may need a debit after the first took credits. So a writer reads
+  first without locks, works out every row it may change, locks them together, and then
+  decides again from what it holds. A row that only qualifies after the lock is left for
+  the next run rather than locked late. The refunds stage locks its purchases and its
+  candidates, linked refunds and copied categories in one statement; `set_category` locks
+  the edited row, the similar rows and their refunds in one; the categorise stage's rules
+  step locks the rows it applies rules to and the moved rows it clears in one. A stage
+  that reads without locks, as the flow-kind stage does, locks only the rows it is about
+  to write and decides them again, so a pairing or link committed after its read stands.
+  A second statement may lock again rows already held, which never waits. Locking a
+  single row by id needs no order, and an edit to a purchase may lock it alone and then its
+  refunds (`edit_transaction`), because a debit followed by credits keeps the order. One
+  known exception: `remove_copies`
+  (`ledger/services/copies.py`) locks the copies it deletes, then runs the transfers,
+  flow-kind and refunds stages again in the same transaction, which lock more rows. It
+  runs under the sync lock, by hand and rarely, and the rows it holds are deleted ones, so
+  only an edit that locks a copy along with other rows could deadlock with it. Postgres
+  would then roll one side back, and it can be run again.
 - **External model calls** (the categoriser) are the one cross-account stage that doesn't stop
   the run on failure: a provider outage isn't a bug. The rows wait for the next run.
 

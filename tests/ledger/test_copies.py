@@ -7,6 +7,7 @@ normaliser added for the same stored file, so the extras are known exactly.
 import base64
 import io
 import logging
+import re
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -34,6 +35,7 @@ from tests.factories import (
     TransferPairFactory,
 )
 from tests.ledger.test_imports import held_sync_lock  # noqa: F401 (a fixture)
+from tests.rowlocks import DEBITS_FIRST_LOCK
 
 pytestmark = pytest.mark.django_db
 
@@ -445,6 +447,7 @@ def test_remove_locks_the_copies_before_checking_them_for_manual_edits(
     deleted = next(i for i, text in enumerate(sql) if text.startswith("DELETE"))
     assert locked < deleted
     assert all(str(txn_id) in sql[locked] for txn_id in planted)
+    assert re.search(DEBITS_FIRST_LOCK, sql[locked]), sql[locked]
 
 
 def test_a_copy_with_only_automatic_state_is_still_removed() -> None:

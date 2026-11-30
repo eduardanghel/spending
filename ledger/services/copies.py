@@ -37,6 +37,7 @@ from connections.domain.banksync import NormalisedTransaction
 from connections.domain.raw import file_bytes
 from connections.domain.statements import StatementError
 from connections.models import Account, ConnectorType, RawRecord
+from ledger.locking import DEBITS_FIRST
 from ledger.models import RefundLink, Transaction, TransferPair
 from ledger.pipeline import StageContext
 from ledger.services.flow import classify_window
@@ -200,10 +201,10 @@ def remove_copies(report: CopiesReport) -> RemovedCopies:
     counts = {"transactions": 0, "transfer_pairs": 0, "refund_links": 0}
     with transaction.atomic():
         # Held rows are never in `ids`; the check again covers an edit made since the report.
-        # The rows are locked first, so a pair or link the admin adds to one waits for the
-        # delete, or committed before it and is seen here.
+        # The rows are locked first, debits first (`ledger.locking`), so a pair or link the
+        # admin adds to one waits for the delete, or committed before it and is seen here.
         locked = Transaction.objects.select_for_update().filter(id__in=report.ids)
-        candidates = list(locked.order_by("id").values_list("id", flat=True))
+        candidates = list(locked.order_by(*DEBITS_FIRST).values_list("id", flat=True))
         manual = Transaction.objects.filter(_MANUAL, id__in=candidates)
         held = set(manual.values_list("id", flat=True))
         rows = Transaction.objects.filter(id__in=[i for i in candidates if i not in held])

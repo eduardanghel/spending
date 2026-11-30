@@ -39,6 +39,7 @@ from tests.factories import (
     TransferPairFactory,
     UserFactory,
 )
+from tests.rowlocks import DEBITS_FIRST_LOCK
 
 pytestmark = pytest.mark.django_db
 
@@ -896,7 +897,7 @@ def test_admin_edit_of_other_fields_leaves_the_refunds_alone(acc: Account) -> No
     assert _fresh(refund).updated_at == refund.updated_at
 
 
-def test_refunds_are_locked_in_id_order(acc: Account) -> None:
+def test_refunds_are_locked_debits_first(acc: Account) -> None:
     groceries, dining = _cat("Groceries"), _cat("Dining")
     purchase = _txn(acc, category=groceries, category_source="rule")
     _refund_of(purchase, "auto")
@@ -909,14 +910,17 @@ def test_refunds_are_locked_in_id_order(acc: Account) -> None:
         if "FOR UPDATE" in q["sql"] and "ledger_refundlink" in q["sql"]
     ]
     assert len(refund_locks) == 1, refund_locks
-    assert re.search(r'ORDER BY "ledger_transaction"\."id" ASC FOR UPDATE', refund_locks[0])
+    assert re.search(DEBITS_FIRST_LOCK, refund_locks[0]), refund_locks[0]
 
 
 # --- apply to similar locks only the same merchant (#245) -----------------------------------
 
 
 def _similar_lock(queries: list[dict[str, str]]) -> str:
-    [sql] = [q["sql"] for q in queries if "FOR UPDATE" in q["sql"] and "::text ~" in q["sql"]]
+    """The one statement that locks the edited row with every row it may change."""
+    locks = [q["sql"] for q in queries if "FOR UPDATE" in q["sql"]]
+    sql = next(q for q in locks if 'FROM "ledger_transaction"' in q)
+    assert re.search(DEBITS_FIRST_LOCK, sql), sql
     return sql
 
 
@@ -942,7 +946,7 @@ def test_apply_to_similar_locks_only_rows_with_the_same_merchant(acc: Account) -
     with CaptureQueriesContext(connection) as ctx:
         assert set_category(row.id, _cat("Groceries").id, apply_to_similar=True) == 1 + len(same)
 
-    assert _rows_locked_by(_similar_lock(ctx.captured_queries)) == {r.id for r in same}
+    assert _rows_locked_by(_similar_lock(ctx.captured_queries)) == {row.id} | {r.id for r in same}
     for kept in near:
         assert _fresh(kept).category_id == other.id
 
