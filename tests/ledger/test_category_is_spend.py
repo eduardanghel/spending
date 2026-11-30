@@ -7,6 +7,7 @@ changes parent and children together, must still work.
 
 import psycopg
 import pytest
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, OperationalError, connection, transaction
 
 from ledger.models import Category
@@ -109,6 +110,24 @@ def test_two_branches_flip_together(tree: tuple[Category, Category]) -> None:
     assert set_branch_is_spend([child.pk, other.pk], is_spend=False) == 2
     flipped = Category.objects.filter(pk__in=[top.pk, child.pk, other.pk, other_child.pk])
     assert set(flipped.values_list("is_spend", flat=True)) == {False}
+
+
+def test_a_third_level_selection_is_refused_and_nothing_flips() -> None:
+    # The triggers stop new third-level rows, but older ones can still be there. Its
+    # parent isn't a branch top, so flipping "its branch" would flip the wrong rows.
+    # The trigger goes off first: ALTER TABLE refuses while deferred checks are pending.
+    with connection.cursor() as cur:
+        cur.execute("ALTER TABLE ledger_category DISABLE TRIGGER category_two_levels")
+    top = Category.objects.create(name="Spend Top", is_spend=True)
+    child = Category.objects.create(name="Spend Child", parent=top, is_spend=True)
+    grandchild = Category.objects.create(name="Spend Grandchild", parent=child, is_spend=True)
+    other = Category.objects.create(name="Spend Other", is_spend=True)
+
+    with pytest.raises(ValidationError, match=r"Spend Grandchild.*category_check"):
+        set_branch_is_spend([other.pk, grandchild.pk], is_spend=False)
+
+    rows = Category.objects.filter(pk__in=[top.pk, child.pk, grandchild.pk, other.pk])
+    assert set(rows.values_list("is_spend", flat=True)) == {True}
 
 
 def test_a_deferred_check_lets_a_branch_flip_in_steps(tree: tuple[Category, Category]) -> None:
