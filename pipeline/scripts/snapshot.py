@@ -2,18 +2,19 @@
 
 The workflow token shares about 1,000 requests an hour across every run in the repo, so
 orchestrate.sh reads everything it needs here instead of making a call per PR or issue.
-That is eleven calls: the rate limit, one GraphQL query for PRs, one for issues (a page
-per 100 open issues), run listings for ci.yml and deploy-staging.yml, and six for agent.yml
-(one per status a run has before it completes, and one of recently completed runs). Each
-agent run still in flight costs one more call, to see whether its publish job is done.
+That is twelve calls: the rate limit, one GraphQL query for PRs, one for issues (a page
+per 100 open issues), a search for merged PRs labelled followups-pending, run listings for
+ci.yml and deploy-staging.yml, and six for agent.yml (one per status a run has before it
+completes, and one of recently completed runs). Each agent run still in flight costs one
+more call, to see whether its publish job is done.
 
 CI comes from the ci.yml run listing, joined on the head SHA, rather than from GraphQL
 check suites: the listing has the run's event, ID and start time, which the orchestrator
 uses to ignore pull_request runs, rerun cancelled ones and spot stuck ones. A head whose
 run is too old for the listing has "ci": null, and the orchestrator looks it up itself.
 
-Output: {rate_remaining, rate_reset, prs, merged_prs, issues, milestones, runs,
-runs_complete, recent_runs, deploys}.
+Output: {rate_remaining, rate_reset, prs, merged_prs, followups_pending, issues, milestones,
+runs, runs_complete, recent_runs, deploys}.
 Labels keep gh's [{"name": ...}] shape, so the orchestrator's jq helpers work on them.
 
 Usage: snapshot.py [--stop-below N]   (below N requests left, read nothing else)
@@ -214,6 +215,8 @@ def snapshot(repo: str, stop_below: int) -> dict[str, Any]:
         "rate_reset": reset,
         "prs": [],
         "merged_prs": [],
+        # Merged PRs whose follow-ups still need collecting, oldest first.
+        "followups_pending": [],
         "issues": [],
         "milestones": [],
         "runs": [],
@@ -232,8 +235,7 @@ def snapshot(repo: str, stop_below: int) -> dict[str, Any]:
     )
     pr_pages = graphql(PRS_QUERY, owner, name)
     snap["prs"] = [shape_pr(n, ci_runs) for p in pr_pages for n in p["open"]["nodes"]]
-    # The merge commit says whether a deploy has taken the PR yet (verification waits for it),
-    # and the label followups-pending that its merge didn't collect its follow-ups.
+    # The merge commit says whether a deploy has taken the PR yet (verification waits for it).
     snap["merged_prs"] = [
         {
             "number": n["number"],
@@ -243,6 +245,14 @@ def snapshot(repo: str, stop_below: int) -> dict[str, Any]:
         }
         for n in pr_pages[0]["merged"]["nodes"]
     ]
+    # merged_prs is only the newest 100, and a PR still waiting for its follow-ups can be
+    # older than that, so they have a search of their own, whatever their age. Past 100 of
+    # them, the rest come up as the catch-up takes labels off.
+    pending = gh(
+        *("pr", "list", "-R", repo, "--state", "merged", "--label", "followups-pending"),
+        *("--limit", "100", "--json", "number"),
+    )
+    snap["followups_pending"] = sorted(int(p["number"]) for p in pending)
     issue_pages = graphql(ISSUES_QUERY, owner, name)
     snap["issues"] = [shape_issue(n) for p in issue_pages for n in p["issues"]["nodes"]]
     snap["milestones"] = issue_pages[0]["milestones"]["nodes"]

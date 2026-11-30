@@ -425,7 +425,8 @@ if [ -n "$open_steps" ]; then log "open pipeline bugs for: $(tr '\n' ' ' <<<"$op
 # (merge_pr marked them). Once the step works again they're collected here. A failure files
 # the bug again, so the rest wait for its fix.
 if side_step_ok collect-followups; then
-  for pr in $(snap '.merged_prs[] | select(any(.labels[]?; .name == "followups-pending")) | .number'); do
+  # Their own search in the snapshot, not merged_prs: that's only the newest 100 merges.
+  for pr in $(snap '.followups_pending[]'); do
     log "collecting follow-ups from #$pr, which its merge didn't"
     collect_followups "$pr" || break
     # Collecting twice adds nothing, so a label left on is retried harmlessly next pass.

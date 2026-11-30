@@ -124,6 +124,7 @@ elif pos[:2] == ["api", "graphql"]:
                    "mergeCommit": {"oid": p["mergeCommit"]} if p.get("mergeCommit") else None,
                    "labels": conn(p["labels"])}
                   for p in prs if p.get("state") == "MERGED"]
+        merged = sorted(merged, key=lambda p: -p["number"])[:100]  # the newest 100, as GitHub
         repo = {"open": {"pageInfo": page, "nodes": [pr_node(p) for p in prs if is_open(p)]},
                 "merged": {"nodes": merged}}
     else:
@@ -343,8 +344,8 @@ def test_quiet_pass_reads_state_in_a_few_calls(tmp_path: Path) -> None:
     result, calls = _run(tmp_path, _state([_issue(1, "kind:chunk")]))
     assert result.returncode == 0, result.stderr
     assert "nothing to do" in result.stdout
-    # snapshot.py's eleven: agent runs are listed once per status, so none is missed.
-    assert len(calls) <= 11, calls
+    # snapshot.py's twelve: agent runs are listed once per status, so none is missed.
+    assert len(calls) <= 12, calls
 
 
 def test_pass_stops_when_rate_low(tmp_path: Path) -> None:
@@ -1314,6 +1315,19 @@ def test_skipped_follow_ups_are_collected_once_the_step_is_clear(tmp_path: Path)
         # The mark comes off only after the collection worked.
         assert acts.index(f"{COLLECT} {pr}") < acts.index(UNPEND.format(pr=pr))
     assert f"{COLLECT} 52" not in acts
+
+
+def test_follow_ups_of_an_old_merge_are_still_collected(tmp_path: Path) -> None:
+    # #50 merged before the newest 100 merged PRs, so the snapshot's merged_prs no longer
+    # has it. The catch-up has to find it anyway, or its follow-ups are lost for good.
+    state = _pending()
+    state["prs"] = [p for p in state["prs"] if p["number"] != 51]
+    state["prs"] += [_pr(n, 1000 + n, "agent-pr", state="MERGED") for n in range(100, 200)]
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    acts = _acts(result)
+    assert f"{COLLECT} 50" in acts, result.stdout
+    assert UNPEND.format(pr=50) in acts
 
 
 def test_skipped_follow_ups_wait_while_the_step_is_broken(tmp_path: Path) -> None:
