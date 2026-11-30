@@ -26,6 +26,7 @@ from ledger.domain.categorise import (
     group_queries,
 )
 from ledger.domain.rules import RuleSpec, RuleTarget
+from ledger.locking import DEBITS_FIRST
 from ledger.models import Category, Rule, Transaction
 from ledger.pipeline import StageContext, StageResult
 
@@ -128,10 +129,28 @@ def _rules_step(ctx: StageContext, counts: Counter[str]) -> None:
         now = timezone.now()
         changed: list[Transaction] = []
 
-        candidates = _window(ctx).filter(
-            flow_kind__in=CATEGORISED_KINDS, category_source__in=RULE_SOURCES
+        something_to_clear = (
+            Q(category__isnull=False)
+            | ~Q(category_source=Transaction.CategorySource.NONE)
+            | Q(category_suggestion__isnull=False)
+            | Q(category_confidence__isnull=False)
+            | Q(category_review=True)
         )
-        for row in candidates.select_for_update(of=("self",)):
+        candidates = Q(flow_kind__in=CATEGORISED_KINDS, category_source__in=RULE_SOURCES)
+        moved = (
+            Q(flow_kind__in=MOVED_KINDS)
+            & ~Q(category_source=Transaction.CategorySource.MANUAL)
+            & something_to_clear
+        )
+        # Both sorts are locked in one statement, debits first (`ledger.locking`).
+        rows = _window(ctx).filter(candidates | moved).select_for_update(of=("self",))
+        for row in rows.order_by(*DEBITS_FIRST):
+            if row.flow_kind in MOVED_KINDS:
+                _clear(row)
+                row.updated_at = now
+                changed.append(row)
+                counts["moved_cleared"] += 1
+                continue
             target = RuleTarget(
                 merchant=row.merchant or row.description,
                 account_id=row.account_id,
@@ -164,25 +183,6 @@ def _rules_step(ctx: StageContext, counts: Counter[str]) -> None:
                 continue
             row.updated_at = now
             changed.append(row)
-
-        something_to_clear = (
-            Q(category__isnull=False)
-            | ~Q(category_source=Transaction.CategorySource.NONE)
-            | Q(category_suggestion__isnull=False)
-            | Q(category_confidence__isnull=False)
-            | Q(category_review=True)
-        )
-        moved = (
-            _window(ctx)
-            .filter(flow_kind__in=MOVED_KINDS)
-            .exclude(category_source=Transaction.CategorySource.MANUAL)
-            .filter(something_to_clear)
-        )
-        for row in moved.select_for_update(of=("self",)):
-            _clear(row)
-            row.updated_at = now
-            changed.append(row)
-            counts["moved_cleared"] += 1
 
         if changed:
             Transaction.objects.bulk_update(changed, _FIELDS)
@@ -261,9 +261,12 @@ def _options(*, spend_only: bool) -> list[CategoryOption]:
 
 
 def _still_waiting(ids: Sequence[int]) -> QuerySet[Transaction]:
-    """The rows among `ids` that nothing else has categorised or queued meanwhile, locked."""
-    return Transaction.objects.select_for_update(of=("self",)).filter(
-        id__in=ids, category_source=Transaction.CategorySource.NONE, category_review=False
+    """The rows among `ids` that nothing else has categorised or queued meanwhile, locked
+    debits first (`ledger.locking`)."""
+    return (
+        Transaction.objects.select_for_update(of=("self",))
+        .filter(id__in=ids, category_source=Transaction.CategorySource.NONE, category_review=False)
+        .order_by(*DEBITS_FIRST)
     )
 
 
