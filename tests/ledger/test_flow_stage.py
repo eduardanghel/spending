@@ -372,3 +372,47 @@ def test_rule_kind_then_categorise_clears_the_category() -> None:
         None,
         "",
     )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_pairing_committed_mid_run_keeps_its_transfer_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    import ledger.services.flow as stage
+    from ledger.services import review
+
+    # Blank kinds, so the stage's read says spend and income and it means to write both.
+    out = _txn(_account(), -500, flow_kind="")
+    into = _txn(_account(), 500, flow_kind="")
+    paired = threading.Event()
+    failures: list[BaseException] = []
+
+    def pair() -> None:
+        try:
+            review.pair_with(out.id, into.id, require_pending=False)
+            paired.set()
+        except BaseException as exc:  # reported by the main thread
+            failures.append(exc)
+        finally:
+            db_connection.close()
+
+    from ledger.domain.flow import classify as real
+
+    pairer = threading.Thread(target=pair)
+
+    def classify_after_pairing(*args: Any, **kwargs: Any) -> Any:
+        if not pairer.is_alive() and not paired.is_set() and not failures:
+            # The stage has read the rows and their (missing) pairs. Eddie pairs them now,
+            # from his own connection, and waits for nothing the stage holds.
+            pairer.start()
+            paired.wait(2)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(stage, "classify", classify_after_pairing)
+    _run()
+    pairer.join(5)
+    assert not failures
+    assert paired.is_set()
+    assert (_fresh(out).flow_kind, _fresh(into).flow_kind) == ("transfer", "transfer")

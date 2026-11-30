@@ -19,6 +19,7 @@ from django.utils import timezone
 from ledger.domain.learning import LearnedState, learn
 from ledger.domain.links import Leg, transfer_pair_errors
 from ledger.domain.rules import RuleSpec, RuleTarget, first_category, fold
+from ledger.locking import DEBITS_FIRST
 from ledger.models import Category, FlowKind, Rule, Transaction, TransferPair, Trip
 from ledger.services.categorise import CATEGORISED_KINDS, RULE_SOURCES, load_rules
 from ledger.services.flow import reclassify
@@ -189,7 +190,7 @@ def _apply_to_similar(row: Transaction, merchant: str, rule: Rule) -> int:
         .exclude(id=row.id)
         .exclude(merchant="")
         .only("id", "merchant", "account_id", "amount")
-        .order_by("id")
+        .order_by(*DEBITS_FIRST)
     )
     specs = load_rules()
     # Folding happens in Python: Postgres has no casefold that matches str.casefold.
@@ -229,14 +230,14 @@ def pair_with(txn_id: int, other_id: int, *, require_pending: bool = True) -> No
     totals leave the legs out at once rather than after the next sync, and the stage then
     changes nothing. Both legs must be booked. Pairing is Eddie's newest decision, so it
     clears an earlier "not a transfer" lock on either leg; otherwise one leg would stay
-    counted as spend.
+    counted as spend. The legs are locked debit first, as the flow-kind stage locks them.
     """
     with transaction.atomic():
         rows = {
             r.id: r
             for r in Transaction.objects.select_for_update()
             .filter(id__in=[txn_id, other_id])
-            .order_by("id")
+            .order_by(*DEBITS_FIRST)
         }
         for wanted in (txn_id, other_id):
             if wanted not in rows:

@@ -7,6 +7,7 @@ contents.
 
 from collections import Counter
 from collections.abc import Collection
+from dataclasses import dataclass
 from datetime import timedelta
 
 from django.db import transaction
@@ -15,8 +16,9 @@ from django.utils import timezone
 
 from connections.models import Account, Institution
 from ledger.domain.flow import TRANSFER_UNMATCHED, FlowInput, classify
-from ledger.domain.rules import RuleTarget, first_flow_kind
+from ledger.domain.rules import RuleSpec, RuleTarget, first_flow_kind
 from ledger.domain.transfers import MAX_DAY_GAP
+from ledger.locking import DEBITS_FIRST
 from ledger.models import RefundLink, Transaction, TransferPair
 from ledger.pipeline import StageContext, StageResult
 from ledger.services.categorise import load_rules
@@ -81,10 +83,58 @@ def reclassify(ids: Collection[int]) -> None:
 
 
 def _classify(rows_qs: QuerySet[Transaction]) -> Counter[str]:
-    """Classify the rows and write the ones whose kind or stage-owned reason changes."""
-    counts: Counter[str] = Counter(classified=0, changed=0, unmatched=0)
-    rows = list(rows_qs.select_related("account__connection__institution"))
+    """Classify the rows and write the ones whose kind or stage-owned reason changes.
 
+    The first pass reads without locks. A pairing or refund link can commit after it, and
+    the caller then sets the kinds itself, so the rows about to be written are locked
+    (debits first, see `ledger.locking`) and decided again from what is there now.
+    """
+    names = _investing_names()
+    rules = load_rules()
+    related = rows_qs.select_related("account__connection__institution")
+    decided = _decide(list(related), names, rules)
+    changing = [i for i, d in decided.items() if d.write]
+    if changing:
+        locked = related.filter(id__in=changing).select_for_update(of=("self",))
+        for i in changing:
+            del decided[i]  # gone, booked no more or locked by Eddie: not the stage's now
+        decided.update(_decide(list(locked.order_by(*DEBITS_FIRST)), names, rules))
+
+    counts: Counter[str] = Counter(classified=0, changed=0, unmatched=0)
+    writes: dict[tuple[str, str], list[int]] = {}
+    for row_id, d in decided.items():
+        counts[d.kind] += 1
+        counts["classified"] += 1
+        counts["unmatched"] += d.reason == TRANSFER_UNMATCHED
+        if d.write:
+            writes.setdefault((d.kind, d.action), []).append(row_id)
+            counts["changed"] += 1
+
+    now = timezone.now()
+    for (kind, action), group in writes.items():
+        extra: dict[str, object] = {}
+        if action == "flag":
+            extra = {"review_reason": TRANSFER_UNMATCHED, "needs_review": True}
+        elif action == "clear":
+            extra = {"review_reason": "", "needs_review": False}
+        Transaction.objects.filter(id__in=group, flow_kind_locked=False).update(
+            flow_kind=kind, updated_at=now, **extra
+        )
+    return counts
+
+
+@dataclass(frozen=True)
+class _Decision:
+    kind: str
+    reason: str
+    action: str  # "keep" leaves review_reason and needs_review alone; "flag" or "clear"
+    write: bool
+
+
+def _decide(
+    rows: list[Transaction], names: dict[int, str], rules: list[RuleSpec]
+) -> dict[int, _Decision]:
+    """Each row's kind and stage-owned reason, from its pairs and refund links as read now."""
     pair_type: dict[int, str] = {}
     ids = [r.id for r in rows]
     pairs = TransferPair.objects.filter(Q(out_txn_id__in=ids) | Q(in_txn_id__in=ids))
@@ -96,9 +146,7 @@ def _classify(rows_qs: QuerySet[Transaction]) -> Counter[str]:
         RefundLink.objects.filter(refund_txn_id__in=ids).values_list("refund_txn_id", flat=True)
     )
 
-    names = _investing_names()
-    rules = load_rules()
-    writes: dict[tuple[str, str], list[int]] = {}
+    decided: dict[int, _Decision] = {}
     for row in rows:
         own = row.account.connection.institution_id
         investing = frozenset(n for i, n in names.items() if i != own and n)
@@ -123,28 +171,12 @@ def _classify(rows_qs: QuerySet[Transaction]) -> Counter[str]:
             ),
             investing,
         )
-        counts[kind] += 1
-        counts["classified"] += 1
-        counts["unmatched"] += reason == TRANSFER_UNMATCHED
-        # "keep" leaves review_reason and needs_review alone.
         action = "keep"
         if reason == TRANSFER_UNMATCHED:
             if row.review_reason != TRANSFER_UNMATCHED or not row.needs_review:
                 action = "flag"
         elif row.review_reason == TRANSFER_UNMATCHED:
             action = "clear"
-        if kind != row.flow_kind or action != "keep":
-            writes.setdefault((kind, action), []).append(row.id)
-            counts["changed"] += 1
-
-    now = timezone.now()
-    for (kind, action), group in writes.items():
-        extra: dict[str, object] = {}
-        if action == "flag":
-            extra = {"review_reason": TRANSFER_UNMATCHED, "needs_review": True}
-        elif action == "clear":
-            extra = {"review_reason": "", "needs_review": False}
-        Transaction.objects.filter(id__in=group, flow_kind_locked=False).update(
-            flow_kind=kind, updated_at=now, **extra
-        )
-    return counts
+        write = kind != row.flow_kind or action != "keep"
+        decided[row.id] = _Decision(kind, reason, action, write)
+    return decided
