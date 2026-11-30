@@ -131,7 +131,56 @@ def _record_ids(ctx: StageContext) -> list[int]:
         qs = qs.filter(payload__to__gte=ctx.since.isoformat())
     if ctx.connection_ids:
         qs = qs.filter(connection_id__in=ctx.connection_ids)
-    return list(qs.order_by("fetched_at", "id").values_list("id", flat=True))
+    ids = list(qs.order_by("fetched_at", "id").values_list("id", flat=True))
+    if ctx.since is None:
+        return ids
+    return _with_shared_references(ids)
+
+
+# A bank reference on one account: (connection id, account external id, reference).
+type _Reference = tuple[int, str, str]
+
+
+def _with_shared_references(ids: list[int]) -> list[int]:
+    """`ids` and every other statement file that shares a bank reference with them, in
+    fetch order, following shared references from file to file.
+
+    Which key a row with a reference gets depends on every file holding that reference
+    (`keyed_by_reference`). A re-normalise from a date that applies a later file without
+    the earlier one could miss a stored row whose content a parser fix changed, and book
+    it a second time. Applying them all ends where a full re-normalise does.
+    """
+    files = RawRecord.objects.filter(kind=RawRecord.Kind.FILE)
+    connections = files.filter(id__in=ids).values_list("connection_id", flat=True)
+    others = files.filter(connection_id__in=connections).exclude(id__in=ids)
+    pending = {record.id: _references(record) for record in others}
+    if not pending:
+        return ids
+    selected = set(ids)
+    reached: set[_Reference] = set()
+    for record in files.filter(id__in=ids):
+        reached |= _references(record)
+    while linked := [rid for rid, refs in pending.items() if refs & reached]:
+        for rid in linked:
+            reached |= pending.pop(rid)
+            selected.add(rid)
+    ordered = RawRecord.objects.filter(id__in=selected).order_by("fetched_at", "id")
+    return list(ordered.values_list("id", flat=True))
+
+
+def _references(record: RawRecord) -> set[_Reference]:
+    """The bank references a statement file's rows carry. None if it no longer parses:
+    applying it raises then, so whether it is reached doesn't matter."""
+    try:
+        statement = _statement(record)
+    except NormaliseError:
+        return set()
+    return {
+        (record.connection_id, account.external_id, row.reference)
+        for account in statement.accounts
+        for row in account.rows
+        if row.reference
+    }
 
 
 def _normalise_record(record: RawRecord, counts: Counter[str]) -> list[str]:
@@ -188,6 +237,10 @@ def _window(record: RawRecord) -> ParsedWindow:
 
 
 def _file_units(record: RawRecord, counts: Counter[str]) -> list[_Unit]:
+    return _statement_units(_statement(record), record.fetched_at, counts)
+
+
+def _statement(record: RawRecord) -> Statement:
     """A stored statement file, parsed again by the importer that accepted it.
 
     It parsed when it was imported, so a failure now is a bug, not a bad upload.
@@ -195,12 +248,11 @@ def _file_units(record: RawRecord, counts: Counter[str]) -> list[_Unit]:
     format = record.payload.get("format")
     try:
         importer = importer_named(str(format))
-        statement = importer.parse(file_bytes(record.payload))
+        return importer.parse(file_bytes(record.payload))
     except KeyError:
         raise NormaliseError(f"raw record {record.id} has an unknown file format") from None
     except (ValueError, StatementError):
         raise NormaliseError(f"raw record {record.id} has a file that no longer parses") from None
-    return _statement_units(statement, record.fetched_at, counts)
 
 
 def statement_rows(
