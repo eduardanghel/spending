@@ -792,8 +792,8 @@ summary and a description, and delete their planned entries.
 - Consumes: `set_category`, `pair_with`, `set_kind`, `resolve`.
 - Produces: `PATCH /api/v1/transactions/{id}` takes `{category?, apply_to_similar?, trip? (int|null), kind?, pair_with?}`. `trip` sets `trip_locked=True` (null untags and locks). The answer is 200 with the row, 400 on a validation error, or 409 on `ReviewStale`. `POST /api/v1/review/{id}/resolve` takes `{action, ...params}`, and returns 204 or 409.
 
-- [ ] **Step 1: Write failing tests**: `test_patch_category_learns_rule`, `test_patch_trip_locks`, `test_patch_kind_transfer_requires_pair_with`, `test_resolve_stale_409`. Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Commit** "Let the app recategorise, tag trips and resolve the inbox".
+- [x] **Step 1: Write failing tests**: `test_patch_category_learns_rule`, `test_patch_trip_locks`, `test_patch_kind_transfer_requires_pair_with`, `test_resolve_stale_409`. Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Commit** "Let the app recategorise, tag trips and resolve the inbox".
 
 ### Task 13.2: Budgets, trips, subscriptions, valuations and devices
 
@@ -805,8 +805,8 @@ summary and a description, and delete their planned entries.
 **Interfaces:**
 - Produces: `PUT /api/v1/budgets?month` takes `{limits: {category_id: minor|null}}`. `PATCH /api/v1/trips/{id}` takes `{name}`. `PATCH /api/v1/subscriptions/{id}` takes `{status: "dismissed"|"active"}`. `POST /api/v1/valuations` takes `{account, as_of, amount}` (through `ManualValuation.full_clean()`, then `snapshot_valuations([account])`). `POST /api/v1/devices` takes `{apns_token}` (64–200 hex chars).
 
-- [ ] **Step 1: Write failing tests**: `test_put_budgets_upsert_and_delete`, `test_rename_trip_survives_trips_stage`, `test_valuation_rejects_non_manual_account`, `test_device_upsert_idempotent`. Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Commit** "Let the app set budgets, rename trips and enter valuations".
+- [x] **Step 1: Write failing tests**: `test_put_budgets_upsert_and_delete`, `test_rename_trip_survives_trips_stage`, `test_valuation_rejects_non_manual_account`, `test_device_upsert_idempotent`. Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Commit** "Let the app set budgets, rename trips and enter valuations".
 
 ### Task 13.3: `POST /sync`
 
@@ -818,11 +818,11 @@ summary and a description, and delete their planned entries.
 **Interfaces:**
 - Produces: `SyncOutcome(started: bool, execution: str | None, retry_after: int | None)`. The check runs in one `transaction.atomic()` that first takes `pg_advisory_xact_lock` on a fixed key, so concurrent calls queue. Refuse if a non-failed `SyncRequest` was made, or a `JobRun(name="sync")` started, within the last 60 minutes; or if 4 non-failed `SyncRequest`s were made, or 8 `sync` `JobRun`s started, today in local time (S§4.12). Otherwise write a `pending` `SyncRequest` and commit, and only then call `runner()`. Success sets `started` and the execution name; a Run API error sets `failed`, which doesn't count. The answer is 202 `{execution}`, or 429 with a `Retry-After` header. A Run API error gives 502 with a code and no body echo.
 
-- [ ] **Step 1: Write failing tests**: `test_starts_when_quiet`, `test_429_within_hour` (a `JobRun` and, separately, a `SyncRequest`), `test_429_before_job_row_exists` (call twice with a runner that writes no `JobRun`: the second gets 429 and the runner ran once), `test_request_committed_before_runner` (the runner sees the `pending` row from a second connection), `test_429_after_4_on_demand_today`, `test_429_after_8_runs_today`, `test_failed_request_does_not_count`, `test_run_api_error_502`, `test_api_runtime_can_invoke_only_sync` (Terraform text test). Run them (FAIL), implement, run again (PASS). `terraform fmt -recursive infra` and the staging plan show one IAM member on the `sync` job only.
-- [ ] **Step 2: Commit** "Start a sync when the app opens, at most hourly".
+- [x] **Step 1: Write failing tests**: `test_starts_when_quiet`, `test_429_within_hour` (a `JobRun` and, separately, a `SyncRequest`), `test_429_before_job_row_exists` (call twice with a runner that writes no `JobRun`: the second gets 429 and the runner ran once), `test_request_committed_before_runner` (the runner sees the `pending` row from a second connection), `test_429_after_4_on_demand_today`, `test_429_after_8_runs_today`, `test_failed_request_does_not_count`, `test_run_api_error_502`, `test_api_runtime_can_invoke_only_sync` (Terraform text test). Run them (FAIL), implement, run again (PASS). `terraform fmt -recursive infra` and the staging plan show one IAM member on the `sync` job only.
+- [x] **Step 2: Commit** "Start a sync when the app opens, at most hourly".
 
 ### Task 13.4: Acceptance
 
-- [ ] **Step 1: Write** `tests/acceptance/test_api_edits.py`. `test_patch_category_on_staging` uses a synthetic row with `category_review`: PATCH its category with `apply_to_similar`, assert the learned rule exists, and clean up. `test_budget_put_on_staging` PUTs a synthetic category's limit, GETs `/budgets` and sees it, then cleans up. `test_sync_endpoint_on_staging` POSTs `/sync`, expecting 202 or 429 (a deploy's own sync may be running), and an immediate second POST gets 429. That holds even if the first started an execution, because its `SyncRequest` is already committed. `test_device_register_on_staging` POSTs a synthetic 64-hex token and deletes it.
-- [ ] **Step 2: Run** `make check`. Expected: PASS.
-- [ ] **Step 3: Commit** "Check the API edits and sync trigger on staging".
+- [x] **Step 1: Write** `tests/acceptance/test_api_edits.py`. `test_patch_category_on_staging` uses a synthetic row with `category_review`: PATCH its category with `apply_to_similar`, assert the learned rule exists, and clean up. `test_budget_put_on_staging` PUTs a synthetic category's limit, GETs `/budgets` and sees it, then cleans up. `test_sync_endpoint_on_staging` POSTs `/sync`, expecting 202 or 429 (a deploy's own sync may be running), and an immediate second POST gets 429. That holds even if the first started an execution, because its `SyncRequest` is already committed. `test_device_register_on_staging` POSTs a synthetic 64-hex token and deletes it.
+- [x] **Step 2: Run** `make check`. Expected: PASS.
+- [x] **Step 3: Commit** "Check the API edits and sync trigger on staging".

@@ -17,7 +17,11 @@ class Budget(models.Model):
     )
     month = models.DateField(help_text="First day of the month")
     # The column keeps its first name until a later contract migration renames it.
-    limit = models.BigIntegerField(db_column="limit_gbp", help_text="Minor units of `currency`")
+    limit = models.BigIntegerField(
+        db_column="limit_gbp",
+        null=True,
+        help_text="Minor units. Empty: removed.",
+    )
     currency = models.CharField(max_length=3)
 
     class Meta:

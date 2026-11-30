@@ -112,3 +112,35 @@ def test_jobs_get_categoriser_env() -> None:
     resources = _resources()
     for name in ("migrate", "sync", "daily", "acceptance"):
         assert "for_each = local.job_env" in resources[f"google_cloud_run_v2_job.{name}"]
+
+
+def test_api_runtime_can_invoke_only_sync() -> None:
+    # POST /sync starts the sync job, so api-runtime may run that one job and nothing else.
+    # A project-level Run role would let a stolen API token start migrate or daily too.
+    grants = []
+    for path in sorted(APP_DIR.glob("*.tf")):
+        text = path.read_text()
+        for match in re.finditer(r'(?m)^resource\s+"(google_\w+_iam_\w+)"\s+"(\w+)"', text):
+            body = _blocks(text[match.start() :], r"resource[^\n{]*")[0]
+            if "google_service_account.api." in body:
+                grants.append((path.name, match.group(1), match.group(2), body))
+    run_grants = [g for g in grants if "roles/run." in g[3] or "cloud_run" in g[1]]
+    assert len(run_grants) == 1, [g[:3] for g in run_grants]
+    ((file, kind, _, body),) = run_grants
+    assert (file, kind) == ("iam.tf", "google_cloud_run_v2_job_iam_member")
+    assert "for_each" not in body
+    assert re.search(r"(?m)^\s*name\s*=\s*google_cloud_run_v2_job\.sync\.name\s*$", body)
+    assert re.search(r'(?m)^\s*role\s*=\s*"roles/run\.invoker"\s*$', body)
+    assert re.search(r"(?m)^\s*member\s*=\s*google_service_account\.api\.member\s*$", body)
+    # The api member reaches project-level roles only through the shared runtime_members map,
+    # which carries the SQL roles. Guard that it never picks up a Run role there.
+    iam = (APP_DIR / "iam.tf").read_text()
+    (sql_locals,) = _blocks(iam, r"locals")
+    assert "roles/run." not in sql_locals
+
+
+def test_api_knows_its_region() -> None:
+    # The Run API URL needs the region, and only the API calls it.
+    main = (APP_DIR / "main.tf").read_text()
+    (api_env,) = _blocks(main, r"api_env\s*=\s*merge\([^\n]*")
+    assert re.search(r"(?m)^\s*GOOGLE_CLOUD_REGION\s*=\s*var\.region\b", api_env)

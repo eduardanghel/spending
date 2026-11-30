@@ -68,3 +68,28 @@ class TripSerializer(serializers.Serializer[Any]):
     countries = serializers.ListField(child=serializers.CharField())
     spend = MoneyField("spend", "currency")
     unconverted = serializers.IntegerField()
+
+
+class TransactionEdit(serializers.Serializer[Any]):
+    """The body of PATCH. Only the fields sent are applied."""
+
+    category = serializers.IntegerField(min_value=1, max_value=2**63 - 1, required=False)
+    apply_to_similar = serializers.BooleanField(required=False)
+    trip = serializers.IntegerField(
+        min_value=1, max_value=2**63 - 1, required=False, allow_null=True
+    )
+    kind = serializers.CharField(max_length=30, required=False)
+    pair_with = serializers.IntegerField(min_value=1, max_value=2**63 - 1, required=False)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if "pair_with" in attrs and attrs.get("kind") != "transfer":
+            raise serializers.ValidationError({"pair_with": "Only with kind transfer."})
+        if attrs.get("kind") == "transfer" and "pair_with" not in attrs:
+            raise serializers.ValidationError({"pair_with": "A transfer needs pair_with."})
+        if "apply_to_similar" in attrs and "category" not in attrs:
+            raise serializers.ValidationError({"apply_to_similar": "Needs a category."})
+        return attrs
+
+
+class TripEdit(serializers.Serializer[Any]):
+    name = serializers.CharField(max_length=100)

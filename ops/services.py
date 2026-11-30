@@ -1,13 +1,19 @@
-"""Runs a job's stages and records the outcome as a JobRun."""
+"""Runs a job's stages and records the outcome as a JobRun, and starts a sync on request."""
 
+import datetime as dt
 import logging
-from collections.abc import Sequence
+import math
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from zoneinfo import ZoneInfo
 
-from django.db import transaction
+from django.conf import settings
+from django.db import connection, transaction
 from django.utils import timezone
 
 from ledger.pipeline import Stage, StageContext, StageFailed, StageResult, run_stages
-from ops.models import JobRun
+from ops.models import JobRun, SyncRequest
+from ops.runjobs import RunApiError
 from spending.locks import job_lock
 
 logger = logging.getLogger(__name__)
@@ -62,3 +68,79 @@ def _run_locked(name: str, stages: Sequence[Stage], ctx: StageContext, trigger: 
         run.finished_at = timezone.now()
         run.save(update_fields=["stages", "status", "finished_at"])
     return run
+
+
+# POST /sync limits (spec 4.12): at most one sync an hour, 4 on-demand runs a day on top of
+# the 4 scheduled ones, and 8 runs a day in all.
+SYNC_GAP = dt.timedelta(minutes=60)
+ON_DEMAND_PER_DAY = 4
+RUNS_PER_DAY = 8
+# Fixed key for pg_advisory_xact_lock. job_lock's keys come from hashtext(), which is a
+# 32-bit int, so a key above 2**31 can never collide with them.
+SYNC_REQUEST_LOCK = 0x73796E635F726571  # "sync_req"
+
+
+@dataclass(frozen=True)
+class SyncOutcome:
+    started: bool
+    execution: str | None
+    retry_after: int | None
+
+
+def _seconds_until(now: dt.datetime, then: dt.datetime) -> int:
+    """Whole seconds from now until then, rounded up, at least 1."""
+    return max(1, math.ceil((then - now).total_seconds()))
+
+
+def _wait(now: dt.datetime) -> int | None:
+    """Seconds until a sync may start, or None if one may start now."""
+    zone = ZoneInfo(settings.TIME_ZONE)
+    today = now.astimezone(zone).date()
+    midnight = dt.datetime.combine(today, dt.time.min, tzinfo=zone)
+    next_midnight = dt.datetime.combine(today + dt.timedelta(days=1), dt.time.min, tzinfo=zone)
+    requests = SyncRequest.objects.exclude(status=SyncRequest.Status.FAILED)
+    runs = JobRun.objects.filter(name=JobRun.Name.SYNC)
+
+    waits = []
+    recent = [
+        *requests.filter(requested_at__gt=now - SYNC_GAP).values_list("requested_at", flat=True),
+        *runs.filter(started_at__gt=now - SYNC_GAP).values_list("started_at", flat=True),
+    ]
+    if recent:
+        waits.append(_seconds_until(now, max(recent) + SYNC_GAP))
+    if (
+        requests.filter(requested_at__gte=midnight).count() >= ON_DEMAND_PER_DAY
+        or runs.filter(started_at__gte=midnight).count() >= RUNS_PER_DAY
+    ):
+        waits.append(_seconds_until(now, next_midnight))
+    return max(waits) if waits else None
+
+
+def request_sync(*, now: dt.datetime, runner: Callable[[], str]) -> SyncOutcome:
+    """Start the sync job unless the limits say no.
+
+    The check and the `pending` row share one transaction under an advisory lock, so two
+    concurrent calls queue and the second sees the first's row. The row is committed
+    before `runner` is called, so a call made while the job is starting sees it too.
+    A `RunApiError` marks the row failed, which frees the slot, and is re-raised.
+    """
+    with transaction.atomic():
+        with connection.cursor() as cur:
+            cur.execute("select pg_advisory_xact_lock(%s)", [SYNC_REQUEST_LOCK])
+        wait = _wait(now)
+        if wait is not None:
+            return SyncOutcome(started=False, execution=None, retry_after=wait)
+        row = SyncRequest.objects.create(requested_at=now, status=SyncRequest.Status.PENDING)
+    try:
+        execution = runner()
+    except RunApiError as exc:
+        logger.warning("sync request %s failed: %s, status %s", row.pk, exc.code, exc.status)
+        with transaction.atomic():
+            row.status = SyncRequest.Status.FAILED
+            row.save(update_fields=["status"])
+        raise
+    with transaction.atomic():
+        row.status = SyncRequest.Status.STARTED
+        row.execution = execution[:200]
+        row.save(update_fields=["status", "execution"])
+    return SyncOutcome(started=True, execution=execution, retry_after=None)

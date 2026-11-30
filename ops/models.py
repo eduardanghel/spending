@@ -35,3 +35,24 @@ class JobRun(models.Model):
 
     def __str__(self) -> str:
         return f"{self.name} {self.started_at:%Y-%m-%d %H:%M} {self.status}"
+
+
+class SyncRequest(models.Model):
+    """One accepted POST /sync. Written before the job is started, so a second call made
+    before the job's own JobRun appears still sees it (spec 4.12)."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        STARTED = "started", "Started"
+        FAILED = "failed", "Failed"
+
+    requested_at = models.DateTimeField(default=timezone.now)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    execution = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ["-requested_at"]
+        indexes = [models.Index(fields=["requested_at"], name="syncrequest_requested_idx")]
+
+    def __str__(self) -> str:
+        return f"sync request {self.requested_at:%Y-%m-%d %H:%M} {self.status}"

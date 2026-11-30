@@ -8,7 +8,11 @@ from django.utils import timezone
 
 from connections.models import Account, BalanceSnapshot, Connection, ConnectorType, Institution
 from insights.models import ManualValuation
-from insights.services.valuations import queue_valuation_reminders, snapshot_valuations
+from insights.services.valuations import (
+    add_valuation,
+    queue_valuation_reminders,
+    snapshot_valuations,
+)
 from insights.stages import ValuationRemindersTask, ValuationsStage
 from ledger.pipeline import StageContext
 from notify.models import Notification
@@ -352,3 +356,19 @@ def test_valuation_amount_help_text_says_cards_and_loans_are_stored_as_owed() ->
     help_text = str(ManualValuation._meta.get_field("amount").help_text)
     assert "negative" in help_text
     assert "card" in help_text.lower() and "loan" in help_text.lower()
+
+
+def test_add_valuation_saves_and_snapshots() -> None:
+    account = _account(ConnectorType.MANUAL, "Synthetic Pension", currency="GBP")
+    valuation = add_valuation(account_id=account.id, as_of=DAY, amount=1234500)
+    assert (valuation.pk, valuation.currency) == (ManualValuation.objects.get().pk, "GBP")
+    assert BalanceSnapshot.objects.get(account=account).amount == 1234500
+
+
+def test_add_valuation_rejects_unknown_and_non_manual_and_writes_nothing() -> None:
+    bank = _account(ConnectorType.FILE, "Synthetic Bank")
+    for account_id in (bank.id, 999999):
+        with pytest.raises(ValidationError):
+            add_valuation(account_id=account_id, as_of=DAY, amount=100)
+    assert not ManualValuation.objects.exists()
+    assert not BalanceSnapshot.objects.exists()

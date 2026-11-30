@@ -81,6 +81,17 @@ def _of(kind: str) -> Any:
     return Notification.objects.filter(type=kind)
 
 
+def test_removed_budget_does_not_alert() -> None:
+    cat = Category.objects.create(name="Synthetic Removed")
+    acc = _account()
+    today = timezone.localdate(_now())
+    earlier = (today.replace(day=1) - dt.timedelta(days=1)).replace(day=1)
+    Budget.objects.create(category=cat, month=earlier, limit=100, currency="GBP")
+    Budget.objects.create(category=cat, month=today.replace(day=1), limit=None, currency="GBP")
+    _txn(acc, 5000, today, category=cat)
+    assert _run() == {"budget_80": 0, "budget_100": 0, "large": 0}
+
+
 def test_80_and_100_once_each_per_month() -> None:
     cat, acc, today = _setup_budget()
     first = _txn(acc, 8000, today, category=cat)

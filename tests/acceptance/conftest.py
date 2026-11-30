@@ -69,6 +69,8 @@ def api_url() -> str:
 def fetch(api_url: str) -> Fetch:
     """GET a URL or path on the deployed API, or POST when json_body is given.
 
+    `method` overrides that (PATCH, PUT, or a bodiless POST).
+
     4xx and 5xx are returned, not raised.
     """
 
@@ -78,6 +80,7 @@ def fetch(api_url: str) -> Fetch:
         headers: dict[str, str] | None = None,
         follow_redirects: bool = True,
         json_body: Any = None,
+        method: str | None = None,
     ) -> Response:
         url = url_or_path if "://" in url_or_path else api_url + url_or_path
         send = {"Accept": "application/json", **(headers or {})}
@@ -85,7 +88,7 @@ def fetch(api_url: str) -> Fetch:
         if json_body is not None:
             data = json.dumps(json_body).encode()
             send["Content-Type"] = "application/json"
-        req = urllib.request.Request(url, data=data, headers=send)  # noqa: S310
+        req = urllib.request.Request(url, data=data, headers=send, method=method)  # noqa: S310
         opener = urllib.request.build_opener(*([] if follow_redirects else [_NoRedirect]))
         try:
             resp = opener.open(req, timeout=30)

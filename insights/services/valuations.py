@@ -5,6 +5,7 @@ from collections.abc import Collection
 from datetime import date
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from connections.models import Account, BalanceSnapshot, Connection, ConnectorType
@@ -36,6 +37,24 @@ def snapshot_valuations(account_ids: Collection[int] | None = None) -> dict[str,
             removed += stale.delete()[0]
     log.info("valuation snapshots written=%d removed=%d", written, removed)
     return {"snapshots": written, "removed": removed}
+
+
+def add_valuation(*, account_id: int, as_of: date, amount: int) -> ManualValuation:
+    """Record a valuation in the account's own currency and snapshot it.
+
+    Raises `ValidationError` for an unknown or non-manual account, or a second valuation
+    for the same day. Nothing is written then."""
+    account = Account.objects.filter(pk=account_id).first()
+    if account is None:
+        raise ValidationError({"account": "Unknown account."})
+    valuation = ManualValuation(
+        account=account, as_of=as_of, amount=amount, currency=account.currency
+    )
+    with transaction.atomic():
+        valuation.full_clean()
+        valuation.save()
+        snapshot_valuations([account.id])
+    return valuation
 
 
 def queue_valuation_reminders(*, today: date, account_ids: Collection[int] | None = None) -> int:

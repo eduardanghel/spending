@@ -189,7 +189,10 @@ class MonthSummary:
 
 
 def budget_limits(month: date) -> dict[int, tuple[int, str]]:
-    """`month` must be the 1st. Its own budgets, else the newest earlier month's (not copied)."""
+    """`month` must be the 1st. Its own budgets, else the newest earlier month's (not copied).
+
+    A row with no limit marks a removed budget. It counts as the month having its own rows,
+    so a roll-forward stops there, but it gives no limit."""
     own = Budget.objects.filter(month=month)
     if not own.exists():
         latest = Budget.objects.filter(month__lt=month).aggregate(m=Max("month"))["m"]
@@ -197,7 +200,9 @@ def budget_limits(month: date) -> dict[int, tuple[int, str]]:
             return {}
         own = Budget.objects.filter(month=latest)
     return {
-        cid: (limit, cur) for cid, limit, cur in own.values_list("category_id", "limit", "currency")
+        cid: (limit, cur)
+        for cid, limit, cur in own.values_list("category_id", "limit", "currency")
+        if limit is not None
     }
 
 

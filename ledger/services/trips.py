@@ -10,6 +10,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Count, Q
 from django.utils import timezone
@@ -19,6 +20,7 @@ from ledger.models import FlowKind, Residence, Transaction, Trip
 from ledger.pipeline import StageContext, StageResult
 
 NAME = "trips"
+NAME_MAX = 100  # Trip.name's max_length
 _COUNTS = (
     "trips_created",
     "trips_updated",
@@ -234,3 +236,18 @@ def tag_trips(ctx: StageContext, *, today: date) -> StageResult:
             Trip.objects.filter(id__in=to_delete).delete()
             counts["trips_removed"] += len(to_delete)
     return StageResult(NAME, ok=True, counts=dict(counts))
+
+
+def rename_trip(trip_id: int, name: str) -> Trip:
+    """Give a trip Eddie's own name. The stage keeps it from then on."""
+    name = name.strip()
+    if not name:
+        raise ValidationError({"name": "A trip needs a name."})
+    if len(name) > NAME_MAX:
+        raise ValidationError({"name": "That name is too long."})
+    with transaction.atomic():
+        trip = Trip.objects.select_for_update(no_key=True).get(id=trip_id)
+        trip.name = name
+        trip.name_edited = True
+        trip.save(update_fields=["name", "name_edited"])
+    return trip
