@@ -10,7 +10,13 @@ from spending.constraints import currency_check
 
 
 class Budget(models.Model):
-    """A calendar-month limit for one category. `month` is always the 1st."""
+    """A calendar-month limit for one category. `month` is always the 1st.
+
+    A row with no `limit` is not a budget. It only marks its month as edited: a month with
+    no rows of its own inherits the previous month's limits, so when an edit removes every
+    limit, these rows keep the removal from being undone (see `set_budgets`). Anything that
+    reads limits must skip them; `selectors.budget_limits` does.
+    """
 
     category = models.ForeignKey(
         "ledger.Category", on_delete=models.CASCADE, related_name="budgets"

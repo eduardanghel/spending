@@ -130,8 +130,12 @@ def request_sync(*, now: dt.datetime, runner: Callable[[], str]) -> SyncOutcome:
     A `RunApiError` marks the row failed, which frees the slot, and is re-raised. A row
     left `pending` past `PENDING_CUTOFF` (the API died mid-call) is marked failed here
     first, even when the call is then refused, so it never holds the hour or the day.
+
+    That commit is why the first block is durable: inside an outer transaction the row
+    would stay invisible until the caller commits, so the call raises `RuntimeError`
+    before anything starts. The execution name comes back as stored, cut to its column.
     """
-    with transaction.atomic():
+    with transaction.atomic(durable=True):
         with connection.cursor() as cur:
             cur.execute("select pg_advisory_xact_lock(%s)", [SYNC_REQUEST_LOCK])
         stale = SyncRequest.objects.filter(
@@ -155,4 +159,4 @@ def request_sync(*, now: dt.datetime, runner: Callable[[], str]) -> SyncOutcome:
         row.status = SyncRequest.Status.STARTED
         row.execution = execution[:200]
         row.save(update_fields=["status", "execution"])
-    return SyncOutcome(started=True, execution=execution, retry_after=None)
+    return SyncOutcome(started=True, execution=row.execution, retry_after=None)

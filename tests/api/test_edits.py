@@ -12,8 +12,9 @@ from connections.models import (
     Institution,
 )
 from insights.models import Budget, ManualValuation, Subscription
-from ledger.models import Category, Rule, Transaction, Trip
+from ledger.models import Category, Rule, Transaction, TransferPair, Trip
 from ledger.pipeline import StageContext
+from ledger.services.flow import classify_window
 from ledger.services.trips import tag_trips
 from notify.models import Device
 from tests.api.conftest import CheckedClient
@@ -75,8 +76,8 @@ def test_patch_kind_transfer_requires_pair_with(
     second = Account.objects.create(
         connection=account.connection,
         external_id="acc-2",
-        name="Synthetic savings",
-        type="savings",
+        name="Synthetic second current",
+        type="current",
         currency="GBP",
     )
     row = make_txn(amount=-5000)
@@ -87,6 +88,17 @@ def test_patch_kind_transfer_requires_pair_with(
 
     response = _patch(api_client, row.id, {"kind": "transfer", "pair_with": other.id})
     assert response.status_code == 200
+    # The pair decides whether either row counts as spend, so check it, not just the 200.
+    pair = TransferPair.objects.get()
+    assert (pair.out_txn_id, pair.in_txn_id) == (row.id, other.id)
+    assert pair.method == TransferPair.Method.MANUAL
+    # The PATCH records the pair. The flow-kind stage, run by the next sync, turns it into
+    # kinds, and the pair is what makes both legs transfers rather than spend and income.
+    classify_window(StageContext())
+    assert set(Transaction.objects.values_list("id", "flow_kind")) == {
+        (row.id, "transfer"),
+        (other.id, "transfer"),
+    }
 
 
 def test_patch_kind_sets_and_locks(make_txn: MakeTxn, api_client: CheckedClient) -> None:
