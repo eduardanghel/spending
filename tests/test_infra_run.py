@@ -86,7 +86,7 @@ def test_container_dependencies_have_startup_probes() -> None:
 def test_admin_is_iap_only_with_its_own_role() -> None:
     admin = _resources()["google_cloud_run_v2_service.admin"]
     assert re.search(r"(?m)^\s*iap_enabled\s*=\s*true\b", admin)
-    assert "max_instance_count = 1" in admin
+    assert re.search(r"(?m)^\s*max_instance_count\s*=\s*1\b", admin)
     # SERVICE_ROLE comes from the env map, so check the map the service uses.
     assert re.search(r'SERVICE_ROLE\s*=\s*"admin"', _read(IAP_TF))
 

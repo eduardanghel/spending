@@ -81,6 +81,12 @@ BREAKS = {
         "max_instance_count = 3",
         "test_admin_is_iap_only_with_its_own_role",
     ),
+    "admin scales to ten": (
+        "iap.tf",
+        r"max_instance_count\s*=\s*1\b",
+        "max_instance_count = 10",
+        "test_admin_is_iap_only_with_its_own_role",
+    ),
     "api hosts unpinned": (
         "main.tf",
         r"(?m)^\s*ALLOWED_HOSTS\s*=\s*join\(\",\", concat\(\[local\.api_host\].*$",
