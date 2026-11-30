@@ -242,8 +242,9 @@ _INT64 = 2**63
 
 class ReviewResolveSerializer(serializers.Serializer[Any]):
     """The body of a resolve. Which other keys it takes depends on the action, and the
-    service refuses a key the action doesn't take. These fields are here so the schema
-    lists them."""
+    service refuses a key the action doesn't take. The view validates the body with this
+    first, so each field's bounds and the `kind` choices are enforced here, while the
+    service checks the rest."""
 
     action = serializers.CharField(
         max_length=30,
