@@ -170,7 +170,7 @@ The REST API (DRF, `/api/v1`) is shaped for screens: the server computes every t
 | POST /valuations | Monthly balance for a manually entered account (Smart Pension today) |
 | POST /imports | Multipart upload of a statement file from the share extension; returns parse result (built in M5 with auth; M3 imports through the admin) |
 | POST /sync | Trigger sync on app open (rate-limited per connection to the 4/day background allowance); a refusal says when the next one is allowed |
-| GET /connections | Health, last pull and last push, data as of, consent expiry, re-link URL, whether each account is in BankSync's push feeds, when the next manual refresh is allowed |
+| GET /connections | Health, last pull and last push, data as of, consent expiry, connector type, a re-link URL for any connector that has one (BankSync links are renewed in BankSync's app, so they have none), whether each account is in BankSync's push feeds, when the next manual refresh is allowed |
 | POST /devices | Register APNs token |
 | GET /widget | Tiny payload: month-to-date spend, budget %, top 3 categories |
 
@@ -180,7 +180,7 @@ Every endpoint is documented in that schema with a summary and a description. A 
 
 ## iOS app
 
-The app is SwiftUI with Swift Charts, targets iOS 17+, and has five tabs, a widget and a share extension. It's distributed through TestFlight, which needs the $99/year Apple Developer Program.
+The app is SwiftUI with Swift Charts, targets iOS 17+, and has five tabs, a widget and a share extension. It's distributed through TestFlight, which needs the $99/year Apple Developer Program. There are two builds, one per environment, each with its own bundle id, so the staging app can only reach staging. Its logic lives in a Swift package that builds and tests on Linux, and the Swift client is generated from the OpenAPI schema and committed (`docs/specs/m5-ios-app.md` §3).
 
 | Screen | What it shows | Edits allowed |
 | --- | --- | --- |
@@ -190,9 +190,9 @@ The app is SwiftUI with Swift Charts, targets iOS 17+, and has five tabs, a widg
 | Wealth | Net-worth line, breakdown by type and country, debts with promo end dates, pension entry | Enter pension balance |
 | Budgets & more | Budgets, subscriptions, trips, connection health with re-link | Set budgets, rename trips, dismiss subscriptions |
 
-- **Widget (WidgetKit):** small and medium sizes showing month-to-date spend, budget % and the top 3 categories. It refreshes from `/widget` through a timeline every 30 minutes, plus a silent push after each sync.
+- **Widget (WidgetKit):** small and medium sizes showing month-to-date spend, budget % and the top 3 categories. It refreshes from `/widget` through a timeline every 30 minutes, plus a silent push after each sync that changed data. The widget fetches `/widget` itself and keeps nothing in a shared container.
 - **Share extension:** shows up for CSV, MT940 and PDF files, then uploads to `/imports` and shows rows parsed and duplicates skipped.
-- **Push (APNs, token-based .p8 key):** five types, each with a deep link: budget threshold, large transaction, sync/consent issue, weekly digest (Sunday 18:00), month-end recap (1st, 09:00).
+- **Push (APNs, token-based .p8 key):** five types, each with a deep link: budget threshold, large transaction, sync/consent issue, weekly digest (Sunday 18:00), month-end recap (1st, 09:00). The reminders M4 added (pension, subscriptions, promo end) go the same way. Each alert is sent at most once; anything queued before sending existed, or more than 48 hours old, is skipped rather than sent late.
 - **Security:** Face ID on launch and after 5 minutes in the background. Tokens live in the Keychain (this-device-only). No transaction data is cached outside the app's protected container.
 
 ## Security, ops and CI/CD
@@ -213,7 +213,7 @@ The system is read-only at every provider, nothing is reachable without Eddie's 
 - Cloud SQL automated backups, 7-day point-in-time recovery, plus a weekly `pg_dump` to a locked GCS bucket kept for 90 days (built in milestone 6, with the restore drill).
 - Structured JSON logs to Cloud Logging and exceptions to Error Reporting. A failed sync for any connection pushes an alert to the phone.
 - A daily health check: each active connection synced in the last 24 hours, else alert. Once pushes are on, also alert when BankSync has sent nothing for 26 hours, or an account has been missing from its push feeds for 2 days.
-- Two Cloud Run Jobs on Cloud Scheduler: `sync` (every 6 hours) and `daily` (FX rates, balance snapshots, subscriptions, digests, consent reminders). A third, `sync-push`, is started by the API when BankSync pushes new rows, one run at a time.
+- Two Cloud Run Jobs on Cloud Scheduler: `sync` (every 6 hours) and `daily` at 09:00 local (FX rates, balance snapshots, subscriptions, digests, consent reminders). Every `sync` and `daily` run ends by sending any pushes that are due. A third, `sync-push`, is started by the API when BankSync pushes new rows, one run at a time.
 
 **CI/CD (GitHub Actions)**
 
@@ -308,3 +308,4 @@ category need Eddie's sign-off first.
 | 2026-11-29 | Adds `GET /spending?month&by=merchant\|country` to the API, and top merchants and countries to the Home screen. | The goals promise spending by category, merchant, country and trip. Categories come with `/summary` and trips with `/trips`, but nothing served merchants or countries. The groups use the same rule as every spend total, so they add up to the month's spend. | Issue #194 |
 | 2026-11-30 | API docs: every endpoint gets a summary and description in the schema, and a Swagger UI page on the IAP-protected admin service shows the live endpoints plus the planned ones from `openapi.planned.yaml`. The subscriptions and trips row now names its PATCH routes, so a test can read the table. | Eddie asked on #205 for docs of every API, implemented or planned, to make the frontend easier to build. The admin service is already behind IAP, so the page exposes nothing new; the public API keeps its schema behind the access token. | Issue #205; `docs/decisions.md` (#205) |
 | 2026-11-30 | Review items, subscriptions and debts carry reporting-currency amounts beside each original, as `<name>_reporting` (`{amount, currency}`, or null when there is no rate yet), the same shape transactions use. Amounts with no booking day (a subscription's typical charge and monthly equivalent, a debt's balance, payment, minimum payment and projection, a subscription's inbox item) convert once, half-even, at the newest cached ECB rate dated within 7 days before today. A transaction's inbox item shows the amount the FX stage stored. A list line counts its own amounts with no rate in `unconverted`; the review page counts unconverted items across the whole inbox. | The spec promises every amount in the reporting currency with the original on tap, but these endpoints only sent the original. A list endpoint is a bare array, so a top-level count would have broken its shape. A debt projection is run in the card's own currency and its results converted, so the pounds shown are the same projection, not one re-run on rounded numbers. | Issue #224; tracker #109 item 230; `docs/specs/m4-insights.md` §4.12 |
+| 2026-11-30 | iOS app: two builds (staging and prod) with their own bundle ids; logic in a Linux-tested Swift package with a committed generated client. The widget fetches `/widget` itself and stores nothing shared, and the silent refresh push follows only syncs that changed data. Pushes are at most once, and a backlog from before sending existed (or over 48 hours old) is skipped. `daily` runs at 09:00 and every run ends by sending due pushes. `GET /connections` adds connector type and names the re-link URL only for connectors that have one. | Agents build on Linux and can't compile SwiftUI, so the testable logic has to live where they can test it. The staging app must never reach prod. M4 queued alerts for weeks with nothing sending them. The month-end recap's 09:00 needs a run at 09:00. BankSync consent is renewed in BankSync's app, so there's no URL to give. No scope is dropped. | `docs/specs/m5-ios-app.md` §2–5; `docs/research/m5-ios-app.md` §1, §3, §5 |
