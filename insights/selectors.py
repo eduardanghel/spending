@@ -188,11 +188,18 @@ class MonthSummary:
     uncategorised: int
 
 
+def _require_month_start(month: date) -> None:
+    # A mid-month date would quietly total from that day on, or miss its month's budgets.
+    if month.day != 1:
+        raise ValueError(f"month must be the 1st of a month, got {month.isoformat()}")
+
+
 def budget_limits(month: date) -> dict[int, tuple[int, str]]:
     """`month` must be the 1st. Its own budgets, else the newest earlier month's (not copied).
 
     A row with no limit marks a removed budget. It counts as the month having its own rows,
     so a roll-forward stops there, but it gives no limit."""
+    _require_month_start(month)
     own = Budget.objects.filter(month=month)
     if not own.exists():
         latest = Budget.objects.filter(month__lt=month).aggregate(m=Max("month"))["m"]
@@ -226,6 +233,7 @@ def totals_between(start: date, end: date) -> Totals:
 
 def month_summary(month: date, *, today: date) -> MonthSummary:
     """Spend, income and budgets from the 1st of `month` up to today (or its last day)."""
+    _require_month_start(month)
     currency = settings.REPORTING_CURRENCY
     end = min(today, month.replace(day=monthrange(month.year, month.month)[1]))
     rows = _category_rows(month, end)

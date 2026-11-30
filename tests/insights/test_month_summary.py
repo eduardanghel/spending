@@ -168,3 +168,15 @@ def test_top_categories_tie_puts_uncategorised_last(account: Account) -> None:
     _txn(account, dt.date(2026, 3, 2), -500, category=cat)
     s = month_summary(dt.date(2026, 3, 1), today=dt.date(2026, 3, 31))
     assert s.top_categories == [(cat.id, 500), (None, 500)]
+
+
+@pytest.mark.parametrize("day", [2, 15, 31])
+def test_budget_limits_rejects_a_month_not_on_the_1st(day: int) -> None:
+    with pytest.raises(ValueError, match="1st"):
+        budget_limits(dt.date(2026, 1, day))
+
+
+@pytest.mark.parametrize("day", [2, 15, 31])
+def test_month_summary_rejects_a_month_not_on_the_1st(day: int) -> None:
+    with pytest.raises(ValueError, match="1st"):
+        month_summary(dt.date(2026, 1, day), today=dt.date(2026, 2, 10))
