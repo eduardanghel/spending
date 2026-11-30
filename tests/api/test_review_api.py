@@ -91,3 +91,52 @@ def test_review_limit_is_capped(api_client: CheckedClient) -> None:
     body: dict[str, Any] = api_client.get("/api/v1/review", {"limit": 1000}).json()
     assert len(body["results"]) == 100
     assert body["next"] is not None and body["count"] == 105
+
+
+def test_review_items_carry_reporting_amounts(make_txn: MakeTxn, api_client: CheckedClient) -> None:
+    from decimal import Decimal
+
+    from django.utils import timezone
+
+    from ledger.models import FxRate
+
+    today = timezone.localdate()
+    FxRate.objects.create(date=today, currency="EUR", quote_currency="GBP", rate=Decimal("0.85"))
+    make_txn(
+        booked_on=dt.date(2026, 11, 8),
+        amount=-1000,
+        currency="EUR",
+        amount_reporting=-861,
+        reporting_currency="GBP",
+        fx_rate=Decimal("0.861"),
+        fx_source="ecb",
+        review_reason="transfer_unmatched",
+        needs_review=True,
+        flow_kind="spend",
+    )
+    Subscription.objects.create(
+        merchant="away",
+        interval_days=30,
+        typical_amount=1250,
+        currency="EUR",
+        last_seen=dt.date(2026, 11, 7),
+        status=Subscription.Status.NEW,
+    )
+    Subscription.objects.create(
+        merchant="francs",
+        interval_days=30,
+        typical_amount=900,
+        currency="CHF",
+        last_seen=dt.date(2026, 11, 6),
+        status=Subscription.Status.NEW,
+    )
+
+    body = api_client.get("/api/v1/review").json()
+
+    txn, sub, chf = body["results"]
+    assert txn["amount"] == {"amount": -1000, "currency": "EUR"}
+    assert txn["amount_reporting"] == {"amount": -861, "currency": "GBP"}
+    assert sub["amount"] == {"amount": -1250, "currency": "EUR"}
+    assert sub["amount_reporting"] == {"amount": -1062, "currency": "GBP"}
+    assert chf["amount_reporting"] is None
+    assert body["unconverted"] == 1

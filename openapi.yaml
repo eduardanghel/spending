@@ -273,8 +273,10 @@ paths:
       operationId: review
       description: 'Things to confirm or correct: transactions flagged for review
         (`kind` says why), new subscriptions and subscription price rises. `count`
-        is the whole inbox, for the badge. A malformed `cursor` or `limit` answers
-        400; start the list again without a cursor.'
+        is the whole inbox, for the badge. Each item''s `amount_reporting` is null
+        when it has no rate yet, and `unconverted` counts those across the whole inbox.
+        A malformed `cursor` or `limit` answers 400; start the list again without
+        a cursor.'
       summary: Review inbox
       parameters:
       - in: query
@@ -1160,6 +1162,13 @@ components:
           - $ref: '#/components/schemas/Money'
           nullable: true
           readOnly: true
+        amount_reporting:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+          description: The amount in the reporting currency; null when there is no
+            rate yet.
         suggestion_id:
           type: integer
           nullable: true
@@ -1170,6 +1179,7 @@ components:
           nullable: true
       required:
       - amount
+      - amount_reporting
       - confidence
       - created
       - id
@@ -1183,6 +1193,10 @@ components:
       properties:
         count:
           type: integer
+        unconverted:
+          type: integer
+          description: Items in the whole inbox with no reporting-currency amount
+            yet.
         next:
           type: string
           format: uri
@@ -1195,6 +1209,7 @@ components:
       - count
       - next
       - results
+      - unconverted
     ReviewResolve:
       type: object
       description: |-

@@ -81,6 +81,11 @@ class ReviewItemSerializer(serializers.Serializer[Any]):
     subscription_id = serializers.IntegerField(allow_null=True)
     merchant = serializers.CharField()
     amount = MoneyField("amount", "currency")
+    amount_reporting = MoneyField(
+        "amount_reporting",
+        "reporting_currency",
+        help_text="The amount in the reporting currency; null when there is no rate yet.",
+    )
     suggestion_id = serializers.IntegerField(allow_null=True)
     confidence = serializers.DecimalField(
         max_digits=4, decimal_places=3, allow_null=True, coerce_to_string=True
@@ -89,6 +94,9 @@ class ReviewItemSerializer(serializers.Serializer[Any]):
 
 class ReviewPageSerializer(serializers.Serializer[Any]):
     count = serializers.IntegerField()
+    unconverted = serializers.IntegerField(
+        help_text="Items in the whole inbox with no reporting-currency amount yet."
+    )
     next = serializers.URLField(allow_null=True)
     results = ReviewItemSerializer(many=True)
 

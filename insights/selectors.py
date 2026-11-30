@@ -8,6 +8,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db.models import Max, Min, Q
+from django.utils import timezone
 
 from connections.models import Account, BalanceSnapshot
 from insights.domain import debt, subscriptions
@@ -23,6 +24,7 @@ from insights.domain.networth import (
 )
 from insights.models import Budget, Subscription
 from ledger import selectors as ledger_selectors
+from ledger.domain.fx import to_reporting
 from ledger.domain.totals import (
     CategoryRow,
     Totals,
@@ -283,6 +285,8 @@ class ReviewItem:
     """One thing waiting on Eddie. `id` is opaque to callers: `txn:<id>` or `sub:<id>`.
 
     `amount` is signed minor units of `currency`; a subscription's is negative (money out).
+    `amount_reporting` is the same in `reporting_currency`, or None when there is no rate:
+    a transaction's as the FX stage stored it, a subscription's at the current rate.
     """
 
     id: str
@@ -295,6 +299,8 @@ class ReviewItem:
     currency: str
     suggestion_id: int | None
     confidence: Decimal | None
+    amount_reporting: int | None
+    reporting_currency: str
 
 
 SortKey = tuple[int, str, int]
@@ -337,7 +343,7 @@ def new_charge_size(sub: Subscription) -> int:
     return sub.typical_amount if size is None else size
 
 
-def _subscription_item(sub: Subscription) -> ReviewItem:
+def _subscription_item(sub: Subscription, rates: dict[str, Decimal]) -> ReviewItem:
     if sub.price_rise_pending:
         kind, created = "subscription_price", sub.price_rise_on or sub.last_seen
         size = new_charge_size(sub)
@@ -355,10 +361,12 @@ def _subscription_item(sub: Subscription) -> ReviewItem:
         currency=sub.currency,
         suggestion_id=None,
         confidence=None,
+        amount_reporting=to_reporting(-size, sub.currency, rates, settings.REPORTING_CURRENCY),
+        reporting_currency=settings.REPORTING_CURRENCY,
     )
 
 
-def _all_review_items() -> list[ReviewItem]:
+def _all_review_items(today: date) -> list[ReviewItem]:
     items = [
         ReviewItem(
             id=f"txn:{row.id}",
@@ -371,31 +379,40 @@ def _all_review_items() -> list[ReviewItem]:
             currency=row.currency,
             suggestion_id=row.suggestion_id,
             confidence=row.confidence,
+            amount_reporting=row.amount_reporting,
+            reporting_currency=settings.REPORTING_CURRENCY,
         )
         for row in ledger_selectors.review_rows()
     ]
-    items += [_subscription_item(s) for s in Subscription.objects.filter(WAITING_SUBSCRIPTIONS)]
+    subs = list(Subscription.objects.filter(WAITING_SUBSCRIPTIONS))
+    rates = ledger_selectors.current_rates({s.currency for s in subs}, today)
+    items += [_subscription_item(s, rates) for s in subs]
     items.sort(key=lambda i: _key(i.created, i.id))
     return items
 
 
-def review_items(*, limit: int = 50, before: str | None = None) -> list[ReviewItem]:
+def review_items(
+    *, limit: int = 50, before: str | None = None, today: date | None = None
+) -> list[ReviewItem]:
     """Up to `limit` waiting items, newest first, starting after the `before` cursor.
 
     `before` comes from `cursor()` on the last item of the previous page, and still works
     if that item has been resolved since. A malformed cursor raises `ValueError`. Every
     waiting item is loaded and sorted in Python, which is fine at one person's scale.
+    `today` (default: the local date) picks the rate subscription amounts convert at.
     """
-    items = _all_review_items()
+    items = _all_review_items(today or timezone.localdate())
     if before is not None:
         after = _parse_cursor(before)
         items = [i for i in items if _key(i.created, i.id) > after]
     return items[:limit]
 
 
-def review_page(*, limit: int, before: str | None) -> tuple[list[ReviewItem], str | None]:
+def review_page(
+    *, limit: int, before: str | None, today: date | None = None
+) -> tuple[list[ReviewItem], str | None]:
     """One page of `review_items`, and the cursor for the next page (None on the last)."""
-    items = review_items(limit=limit + 1, before=before)
+    items = review_items(limit=limit + 1, before=before, today=today)
     page = items[:limit]
     return page, cursor(page[-1]) if len(items) > limit else None
 
@@ -406,6 +423,12 @@ def review_count() -> int:
         ledger_selectors.review_row_count()
         + Subscription.objects.filter(WAITING_SUBSCRIPTIONS).count()
     )
+
+
+def review_unconverted(*, today: date | None = None) -> int:
+    """How many waiting items have no amount in the reporting currency, inbox-wide."""
+    items = _all_review_items(today or timezone.localdate())
+    return sum(1 for i in items if i.amount_reporting is None)
 
 
 UNCATEGORISED = "Uncategorised"

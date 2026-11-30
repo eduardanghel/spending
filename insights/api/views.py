@@ -147,8 +147,9 @@ class ReviewView(APIView):
         description=(
             "Things to confirm or correct: transactions flagged for review "
             "(`kind` says why), new subscriptions and subscription price rises. `count` is "
-            "the whole inbox, for the badge. A malformed `cursor` or `limit` answers 400; "
-            "start the list again without a cursor."
+            "the whole inbox, for the badge. Each item's `amount_reporting` is null when it "
+            "has no rate yet, and `unconverted` counts those across the whole inbox. A "
+            "malformed `cursor` or `limit` answers 400; start the list again without a cursor."
         ),
     )
     def get(self, request: Request) -> Response:
@@ -159,13 +160,15 @@ class ReviewView(APIView):
                 selectors.validate_cursor(before)
             except ValueError:
                 raise ValidationError({"cursor": "Invalid cursor."}) from None
-        page, next_cursor = selectors.review_page(limit=limit, before=before)
+        today = timezone.localdate()
+        page, next_cursor = selectors.review_page(limit=limit, before=before, today=today)
         next_url = None
         if next_cursor is not None:
             next_url = replace_query_param(request.build_absolute_uri(), "cursor", next_cursor)
         return Response(
             {
                 "count": selectors.review_count(),
+                "unconverted": selectors.review_unconverted(today=today),
                 "next": next_url,
                 "results": ReviewItemSerializer(page, many=True).data,
             }
