@@ -396,9 +396,10 @@ resource "google_cloud_run_v2_job" "acceptance" {
         image   = var.image
         command = ["python", "-m", "spending.jobrun"]
         args    = ["pytest", "-c", "tests/acceptance/pytest.ini", "tests/acceptance"]
+        # The api's canonical URL, the one its `next` links start with.
         env {
           name  = "API_URL"
-          value = google_cloud_run_v2_service.api.uri
+          value = local.api_base_url
         }
         env {
           name  = "ADMIN_URL"

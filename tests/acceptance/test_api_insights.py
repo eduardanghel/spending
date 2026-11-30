@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from tests.acceptance.api_helpers import read, retry
-from tests.acceptance.conftest import Fetch
+from tests.acceptance.conftest import Fetch, assert_canonical_next
 from tests.acceptance.insights_data import (
     add_debt_terms,
     add_transaction,
@@ -42,7 +42,7 @@ def money(amount: int) -> dict[str, Any]:
     return {"amount": amount, "currency": settings.REPORTING_CURRENCY}
 
 
-def test_review_on_staging(fetch: Fetch, api_token: str) -> None:
+def test_review_on_staging(fetch: Fetch, api_token: str, api_url: str) -> None:
     from decimal import Decimal
 
     from django.utils import timezone
@@ -85,8 +85,13 @@ def test_review_on_staging(fetch: Fetch, api_token: str) -> None:
             found = {r["id"]: r for r in body["results"]}
             page = body
             while wanted - found.keys() and page["next"]:
-                page = read(fetch, api_token, page["next"])
+                link = assert_canonical_next(page["next"], api_url, "/api/v1/review")
+                page = read(fetch, api_token, link)
                 found.update((r["id"], r) for r in page["results"])
+            # Our two items make at least two pages of one, so page 1 always has a link.
+            one = read(fetch, api_token, "/api/v1/review?limit=1")
+            link = assert_canonical_next(one["next"], api_url, "/api/v1/review")
+            assert read(fetch, api_token, link)["results"], "page 2 of the inbox was empty"
             assert wanted <= found.keys(), f"missing from the inbox: {wanted - found.keys()}"
             txn = found[f"txn:{row.id}"]
             assert (txn["kind"], txn["transaction_id"], txn["subscription_id"]) == (

@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import dj_database_url
@@ -69,6 +70,34 @@ def resolve_allowed_hosts(env: Mapping[str, str]) -> list[str]:
 
 
 ALLOWED_HOSTS = resolve_allowed_hosts(os.environ)
+
+
+def resolve_api_base_url(env: Mapping[str, str]) -> str:
+    """The api's canonical https origin, which every absolute link it hands out starts with,
+    whatever Host, port or scheme the request came in on. A deployed api must have one.
+    Empty means local dev, where links follow the request."""
+    raw = env.get("API_BASE_URL", "").strip()
+    deployed = env.get("ENVIRONMENT", "local") in ("staging", "prod")
+    if not raw:
+        if deployed and resolve_service_role(env) == "api":
+            raise RuntimeError("API_BASE_URL must be set for the api in staging/prod")
+        return ""
+    url = raw.removesuffix("/")
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.netloc != parts.hostname
+        or parts.path
+        or parts.query
+        or parts.fragment
+        or url.endswith(("?", "#"))
+    ):
+        raise RuntimeError(f"API_BASE_URL must be a bare https origin, got {raw!r}")
+    return url
+
+
+API_BASE_URL = resolve_api_base_url(os.environ)
 CSRF_TRUSTED_ORIGINS = [o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o]
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 

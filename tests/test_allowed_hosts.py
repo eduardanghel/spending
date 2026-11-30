@@ -7,7 +7,7 @@ import pytest
 from django.test import Client, override_settings
 
 from spending.logging import JsonFormatter
-from spending.settings import resolve_allowed_hosts
+from spending.settings import resolve_allowed_hosts, resolve_api_base_url
 
 API = "api-123.europe-west2.run.app"
 
@@ -75,3 +75,46 @@ def test_other_security_loggers_keep_their_level(caplog: pytest.LogCaptureFixtur
         logging.getLogger("django.security.SuspiciousSession").error("tampered session")
     (record,) = [r for r in caplog.records if r.name == "django.security.SuspiciousSession"]
     assert record.levelno == logging.ERROR
+
+
+@pytest.mark.parametrize("environment", ["staging", "prod"])
+@pytest.mark.parametrize("raw", [None, "", "  "])
+def test_a_deployed_api_without_a_base_url_refuses_to_start(
+    environment: str, raw: str | None
+) -> None:
+    env = {"ENVIRONMENT": environment, "SERVICE_ROLE": "api"}
+    if raw is not None:
+        env["API_BASE_URL"] = raw
+    with pytest.raises(RuntimeError, match="API_BASE_URL"):
+        resolve_api_base_url(env)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"http://{API}",
+        API,
+        f"https://{API}/api",
+        f"https://{API}?x=1",
+        f"https://{API}#x",
+        f"https://{API}:8080",
+        "https://user@" + API,
+        "https://",
+    ],
+)
+def test_a_base_url_must_be_a_bare_https_origin(raw: str) -> None:
+    with pytest.raises(RuntimeError, match="API_BASE_URL"):
+        resolve_api_base_url({"API_BASE_URL": raw})
+
+
+def test_a_base_url_loses_its_trailing_slash() -> None:
+    env = {"ENVIRONMENT": "prod", "SERVICE_ROLE": "api", "API_BASE_URL": f" https://{API}/ "}
+    assert resolve_api_base_url(env) == f"https://{API}"
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{}, {"ENVIRONMENT": "staging", "SERVICE_ROLE": "job"}, {"ENVIRONMENT": "ci"}],
+)
+def test_no_base_url_is_fine_off_the_deployed_api(env: dict[str, str]) -> None:
+    assert resolve_api_base_url(env) == ""
