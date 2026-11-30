@@ -288,7 +288,8 @@ def pair_with(txn_id: int, other_id: int, *, require_pending: bool = True) -> No
     purchases are locked with the legs, debits first, as `ledger.locking` orders any
     statement that locks both sorts, so the refunds stage can't relink them meanwhile. A
     link Eddie made by hand on either leg is his decision, so the pairing is refused rather
-    than undoing it.
+    than undoing it. The admin locks a link's rows the same way before saving it
+    (`hold_for_link`), so a hand link can't slip in while a pairing commits.
     """
     with transaction.atomic():
         # The refunds are credits and the purchases debits, so they are locked with the

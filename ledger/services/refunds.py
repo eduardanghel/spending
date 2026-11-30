@@ -226,6 +226,25 @@ def unlink_refunds(refund_ids: Collection[int]) -> list[int]:
     return [original_id for _, original_id in pairs]
 
 
+def hold_for_link(refund_id: int, original_id: int) -> set[int]:
+    """Lock both rows of a refund link about to be saved, and say which are transfer legs.
+
+    A link on a transfer leg is never right, and a pairing may be committing as the link is
+    saved. Under these locks, taken debits first as a pairing takes them, neither can
+    happen unseen: whichever comes second waits and then sees the first. Call it inside the
+    transaction that saves the link. Returns the ids of the rows that are in a pair.
+    """
+    ids = [refund_id, original_id]
+    list(
+        Transaction.objects.filter(id__in=ids)
+        .select_for_update()
+        .order_by(*DEBITS_FIRST)
+        .values_list("id", flat=True)
+    )
+    paired = TransferPair.objects.filter(Q(out_txn_id__in=ids) | Q(in_txn_id__in=ids))
+    return {i for pair in paired.values_list("out_txn_id", "in_txn_id") for i in pair} & set(ids)
+
+
 def unlink_from(purchase_ids: Collection[int]) -> list[int]:
     """Drop the auto links of refunds to these purchases, and the categories they gave.
 
