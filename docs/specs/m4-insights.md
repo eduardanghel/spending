@@ -524,8 +524,13 @@ A new `identity` app, reached by nothing but `spending/urls.py`, `spending/setti
 
 DRF under `/api/v1/`. Each app keeps its views in `<app>/api/`, and `spending/api_urls.py`
 includes them. Views call selectors and services and do no arithmetic. Every money value is
-`{amount, currency}` in minor units, with `amount_reporting` and `reporting_currency` alongside
-where they differ. A `Money` serializer field in `spending/api.py` (glue, no domain) does it.
+`{amount, currency}` in minor units. Beside each original goes the same in the reporting
+currency, as `<name>_reporting` (`amount_reporting` on a transaction or review item), or null
+when no rate exists yet. A `Money` serializer field in `spending/api.py` (glue, no domain) does
+it. A transaction keeps what the FX stage stored. An amount with no booking day (subscription
+amounts, debt balances, payments and projections) converts once, half-even, at the newest
+cached rate dated within 7 days before today (`ledger.selectors.current_rates`). A list line
+counts its own amounts with no rate in `unconverted` (amended for #224).
 
 | Chunk | Endpoints |
 | --- | --- |
