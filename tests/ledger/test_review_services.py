@@ -19,7 +19,7 @@ from connections.models import Account
 from insights.selectors import totals_between
 from ledger.models import Category, RefundLink, Rule, Transaction, TransferPair
 from ledger.pipeline import StageContext
-from ledger.services import review
+from ledger.services import legs, review
 from ledger.services.categorise import categorise_window
 from ledger.services.flow import classify_window, reclassify
 from ledger.services.refunds import auto_refunds_of, link_window
@@ -1163,7 +1163,7 @@ def test_pairing_refuses_when_a_refund_was_linked_after_its_read(acc: Account) -
     real = auto_refunds_of
     reads = iter([lambda ids: [], real])
     with (
-        patch.object(review, "auto_refunds_of", side_effect=lambda ids: next(reads)(ids)),
+        patch.object(legs, "auto_refunds_of", side_effect=lambda ids: next(reads)(ids)),
         pytest.raises(ReviewStale, match="refund"),
     ):
         pair_with(purchase.id, into.id, require_pending=False)

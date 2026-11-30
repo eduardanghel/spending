@@ -23,21 +23,15 @@ from ledger.locking import DEBITS_FIRST
 from ledger.models import (
     Category,
     FlowKind,
-    RefundLink,
     Rule,
     Transaction,
     TransferPair,
     Trip,
 )
+from ledger.services import legs
 from ledger.services.categorise import CATEGORISED_KINDS, RULE_SOURCES, load_rules
 from ledger.services.flow import reclassify
-from ledger.services.refunds import (
-    auto_refunds_of,
-    follow_purchases,
-    refunded_by,
-    unlink_from,
-    unlink_refunds,
-)
+from ledger.services.refunds import follow_purchases
 from spending.errors import SafeError
 
 logger = logging.getLogger(__name__)
@@ -293,16 +287,7 @@ def pair_with(txn_id: int, other_id: int, *, require_pending: bool = True) -> No
     saving it (`hold_for_link`), so a hand link can't slip in while a pairing commits.
     """
     with transaction.atomic():
-        # The refunds are credits and the purchases debits, so they are locked with the
-        # legs in one statement. Locked after the legs, they would be out of order.
-        refunds = auto_refunds_of([txn_id, other_id])
-        refunded = refunded_by([txn_id, other_id])
-        held = {
-            r.id: r
-            for r in Transaction.objects.select_for_update()
-            .filter(id__in=[txn_id, other_id, *refunds, *refunded])
-            .order_by(*DEBITS_FIRST)
-        }
+        held = legs.hold_legs([txn_id, other_id])
         rows = {i: held[i] for i in (txn_id, other_id) if i in held}
         for wanted in (txn_id, other_id):
             if wanted not in rows:
@@ -324,17 +309,9 @@ def pair_with(txn_id: int, other_id: int, *, require_pending: bool = True) -> No
         paired = TransferPair.objects.filter(Q(out_txn_id__in=rows) | Q(in_txn_id__in=rows))
         if paired.exists():
             raise ValidationError("A transaction is already in a transfer pair.", code="invalid")
-        _refuse_hand_links(list(rows))
-        # Read again under the legs' locks: the refunds stage may have linked a leg since
-        # the first read. Its purchase isn't held, and locking it now would break the order.
-        if set(refunded_by(list(rows))) - held.keys():
+        legs.refuse_hand_links(list(rows))
+        if legs.links_moved(list(rows), held):
             raise ReviewStale(f"a refund link on {txn_id} or {other_id} changed while pairing")
-
-        if not set(auto_refunds_of(list(rows))) <= held.keys():
-            # The stage linked a refund after the read. Locking it now would take a credit
-            # after the incoming leg, out of order, and leaving it linked could last for
-            # good, so the pairing waits for Eddie to try again.
-            raise ReviewStale(f"a refund was linked to transaction {txn_id} or {other_id}")
 
         TransferPair.objects.create(
             out_txn=out, in_txn=into, method=TransferPair.Method.MANUAL, confidence=Decimal("1")
@@ -342,8 +319,7 @@ def pair_with(txn_id: int, other_id: int, *, require_pending: bool = True) -> No
         Transaction.objects.filter(id__in=rows).update(
             review_reason="", needs_review=False, flow_kind_locked=False, updated_at=timezone.now()
         )
-        unlinked = unlink_from(list(rows), among=held)
-        freed = unlink_refunds(list(rows))
+        unlinked, freed = legs.clear_legs(list(rows), held)
         reclassify([*rows, *unlinked, *freed])
         logger.info(
             "review: pair_with out=%s in=%s unlinked=%s freed=%s",
@@ -351,28 +327,6 @@ def pair_with(txn_id: int, other_id: int, *, require_pending: bool = True) -> No
             into.id,
             len(unlinked),
             len(freed),
-        )
-
-
-def _refuse_hand_links(leg_ids: list[int]) -> None:
-    """Refuse a pairing if either leg has a refund link Eddie made by hand.
-
-    A transfer reverses no purchase and is no refund, so the link would have to go, and it's
-    his decision. The message names the link, so he can find it in the admin.
-    """
-    manual = TransferPair.Method.MANUAL
-    links = RefundLink.objects.filter(
-        Q(original_txn_id__in=leg_ids) | Q(refund_txn_id__in=leg_ids), method=manual
-    ).order_by("id")
-    for link in links[:1]:
-        if link.original_txn_id in leg_ids:
-            what = f"Transaction {link.original_txn_id} has a refund linked by hand"
-        else:
-            what = f"Transaction {link.refund_txn_id} is linked by hand as a refund"
-        raise ValidationError(
-            f"{what} (refund link {link.id}). Remove that link in the admin before pairing "
-            "it as a transfer.",
-            code="invalid",
         )
 
 

@@ -175,7 +175,7 @@ def test_a_link_made_after_the_read_makes_the_pairing_stale(
         reads.append(ids)
         return [] if len(reads) == 1 else real_refunded_by(ids)
 
-    monkeypatch.setattr("ledger.services.review.refunded_by", refunded_by)
+    monkeypatch.setattr("ledger.services.legs.refunded_by", refunded_by)
 
     with pytest.raises(ReviewStale):
         pair_with(out.id, credit.id, require_pending=False)

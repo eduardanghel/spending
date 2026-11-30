@@ -228,13 +228,15 @@ def unlink_refunds(refund_ids: Collection[int]) -> list[int]:
     return [original_id for _, original_id in pairs]
 
 
-def hold_for_link(refund_id: int, original_id: int) -> set[int]:
+def hold_for_link(refund_id: int, original_id: int, *, link_id: int | None = None) -> set[int]:
     """Lock both rows of a refund link about to be saved, and say which are transfer legs.
 
     A link on a transfer leg is never right, and a pairing may be committing as the link is
     saved. Under these locks, taken debits first as a pairing takes them, neither can
     happen unseen: whichever comes second waits and then sees the first. Call it inside the
-    transaction that saves the link. Returns the ids of the rows that are in a pair.
+    transaction that saves the link. An edit of an existing link passes `link_id`, and the
+    link is locked after its rows, the order `link_window` takes them in, so the two never
+    deadlock. Returns the ids of the rows that are in a pair.
     """
     ids = [refund_id, original_id]
     list(
@@ -243,6 +245,8 @@ def hold_for_link(refund_id: int, original_id: int) -> set[int]:
         .order_by(*DEBITS_FIRST)
         .values_list("id", flat=True)
     )
+    if link_id is not None:
+        list(RefundLink.objects.filter(id=link_id).select_for_update().values_list("id"))
     paired = TransferPair.objects.filter(Q(out_txn_id__in=ids) | Q(in_txn_id__in=ids))
     return {i for pair in paired.values_list("out_txn_id", "in_txn_id") for i in pair} & set(ids)
 

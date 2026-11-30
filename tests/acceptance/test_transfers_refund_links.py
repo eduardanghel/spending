@@ -1,0 +1,151 @@
+"""The transfers stage keeps refund links off the legs it pairs, on the deployed stack (#297).
+
+Both accounts sit on one synthetic connection and the stages run scoped to it, so the
+transfers stage can't pair a synthetic row with a real one. The rows are booked in a month
+long before any real data, and the test holds the sync lock, so no real sync touches them
+meanwhile. Messages carry ids only.
+"""
+
+import datetime as dt
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from tests.acceptance.insights_data import (
+    add_transaction,
+    manual_refund_link,
+    new_tag,
+    run_stages,
+    synthetic_account,
+)
+
+if TYPE_CHECKING:
+    from connections.models import Account
+    from ledger.pipeline import Stage
+
+# Its own month: test_api_pairing uses 2001-05 to 2001-07.
+MONTH = dt.date(2001, 8, 1)
+
+pytestmark = pytest.mark.usefixtures("sync_lock")
+
+
+@contextmanager
+def _two_accounts(label: str) -> Iterator[tuple["Account", "Account"]]:
+    """Two current accounts on one synthetic connection, deleted with their rows after."""
+    from connections.models import Account
+
+    with synthetic_account(label) as home:
+        other = Account.objects.create(
+            connection_id=home.connection_id,
+            external_id=f"acceptance-{new_tag()}",
+            name=f"{home.name} Other",
+            type="current",
+            currency=home.currency,
+        )
+        yield home, other  # synthetic_account deletes every account on its institution
+
+
+def _pipeline() -> list["Stage"]:
+    """The stages that decide pairs, kinds and refund links, in the sync's order."""
+    from ledger.stages import FlowKindStage, RefundsStage, TransfersStage
+
+    return [TransfersStage(), FlowKindStage(), RefundsStage()]
+
+
+def _run_from(since: dt.date, connection_id: int) -> dict[str, Any]:
+    """Run the pipeline's stages on one connection from `since`, as a sync's window does."""
+    from ledger.pipeline import StageContext
+
+    ctx = StageContext(since=since, connection_ids=(connection_id,))
+    counts = {}
+    for stage in _pipeline():
+        result = stage.run(ctx)
+        assert result.ok, f"the {result.name} stage failed"
+        counts[result.name] = result.counts
+    return counts
+
+
+def _refund_and_transfer(home: "Account", other: "Account", merchant: str) -> tuple[Any, ...]:
+    """A purchase, a partial refund of it, and a debit from the other account three days
+    after the refund for the same amount, so the refund looks like the transfer's other leg.
+
+    Returns (purchase, credit, debit).
+    """
+    purchase = add_transaction(
+        home, amount=-6000, day=MONTH + dt.timedelta(days=2), merchant=merchant
+    )
+    credit = add_transaction(home, amount=4321, day=MONTH + dt.timedelta(days=5), merchant=merchant)
+    debit = add_transaction(
+        other, amount=-4321, day=MONTH + dt.timedelta(days=8), merchant=f"{merchant} Transfer"
+    )
+    return purchase, credit, debit
+
+
+def test_auto_pairing_a_credit_drops_its_auto_refund_link_on_staging() -> None:
+    from ledger.models import RefundLink, Transaction, TransferPair
+    from ledger.pipeline import StageContext
+    from ledger.stages import RefundsStage
+
+    merchant = f"Acceptance Paired Refund {new_tag()}"
+    with _two_accounts("Paired Refund") as (home, other):
+        purchase, credit, debit = _refund_and_transfer(home, other, merchant)
+        # The refunds stage alone links the credit first, as an earlier sync would have.
+        counts = run_stages(home.connection_id, RefundsStage())
+        assert counts["refunds"]["linked"] == 1, "the credit was not linked to its purchase"
+        assert RefundLink.objects.filter(refund_txn=credit, method="auto").exists()
+
+        # The sync's window starts after the credit, so the refunds stage never decides
+        # its link again. Only the transfers stage, pairing it from the debit, can drop it.
+        counts = _run_from(MONTH + dt.timedelta(days=7), home.connection_id)
+
+        assert counts["transfers"]["pairs_created"] == 1, "the transfers stage made no pair"
+        assert TransferPair.objects.filter(out_txn=debit, in_txn=credit).exists(), (
+            "the credit was not paired with the debit"
+        )
+        assert not RefundLink.objects.filter(refund_txn=credit).exists(), (
+            "the credit paired as a transfer is still linked as a refund"
+        )
+        assert Transaction.objects.get(id=credit.id).flow_kind == "transfer"
+
+        # A later refund, in a run whose window misses the paired credit, finds the
+        # purchase's room free. A stale link would have used most of it.
+        later = add_transaction(
+            home, amount=6000, day=MONTH + dt.timedelta(days=20), merchant=merchant
+        )
+        ctx = StageContext(
+            since=MONTH + dt.timedelta(days=15), connection_ids=(home.connection_id,)
+        )
+        result = RefundsStage().run(ctx)
+        assert result.ok, "the refunds stage failed"
+        assert RefundLink.objects.filter(refund_txn=later, original_txn=purchase).exists(), (
+            "the purchase could not take a new refund after its credit was paired"
+        )
+
+
+def test_auto_pairing_never_pairs_a_leg_linked_by_hand_on_staging() -> None:
+    from ledger.models import RefundLink, Transaction, TransferPair
+
+    merchant = f"Acceptance Hand Linked Leg {new_tag()}"
+    with _two_accounts("Hand Linked Leg") as (home, other):
+        purchase, credit, debit = _refund_and_transfer(home, other, merchant)
+        manual_refund_link(credit.id, purchase.id)
+        link = RefundLink.objects.get(refund_txn=credit)
+
+        counts = run_stages(home.connection_id, *_pipeline())
+
+        assert counts["transfers"]["pairs_created"] == 0, "the transfers stage made a pair"
+        paired = TransferPair.objects.filter(in_txn=credit) | TransferPair.objects.filter(
+            out_txn=debit
+        )
+        assert not paired.exists(), "a leg linked by hand was paired as a transfer"
+        assert RefundLink.objects.filter(id=link.id, method="manual").exists(), (
+            "the hand link did not survive the pipeline"
+        )
+        for row in (credit, debit):
+            got = Transaction.objects.get(id=row.id)
+            assert got.review_reason != "transfer_ambiguous", (
+                f"row {row.id} was flagged as an ambiguous transfer"
+            )
+        assert Transaction.objects.get(id=credit.id).flow_kind == "refund"

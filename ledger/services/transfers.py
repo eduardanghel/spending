@@ -1,11 +1,13 @@
 """Pair transfer legs and flag the ones a human must settle (spec S4.6).
 
 The stage owns the `transfer_ambiguous` review reason and nothing else: it sets it on
-ambiguous legs and clears it once a leg is paired or no longer ambiguous. Logs carry no
-transaction contents.
+ambiguous legs and clears it once a leg is paired or no longer ambiguous. A leg is no
+refund and no purchase, so the auto refund links on the legs it pairs go, as in
+`pair_with`. A leg Eddie linked by hand is his call, so it is never paired or flagged.
+Logs carry no transaction contents.
 """
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import date, timedelta
 from typing import Any
 
@@ -14,9 +16,11 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from ledger.domain.transfers import MAX_DAY_GAP, Leg, is_edge, match_transfers
-from ledger.models import Transaction, TransferPair
+from ledger.domain.transfers import MAX_DAY_GAP, Leg, Match, is_edge, match_transfers
+from ledger.models import RefundLink, Transaction, TransferPair
 from ledger.pipeline import StageContext, StageResult
+from ledger.services import legs
+from ledger.services.flow import reclassify
 
 NAME = "transfers"
 _AMBIGUOUS = Transaction.ReviewReason.TRANSFER_AMBIGUOUS.value
@@ -60,6 +64,46 @@ def _inside(ctx: StageContext, day: date) -> bool:
     return (ctx.since is None or day >= ctx.since) and (ctx.until is None or day <= ctx.until)
 
 
+def _touched(links: Iterable[RefundLink]) -> set[int]:
+    """Every row these refund links join, on either side."""
+    return {i for link in links for i in (link.refund_txn_id, link.original_txn_id)}
+
+
+def _hold(made: list[Match], *, also: list[int]) -> tuple[list[Match], dict[int, Transaction]]:
+    """Lock every row the stage will write, and keep the pairs that are still good.
+
+    That is the legs about to be paired, with their links' rows, and `also`, the rows it
+    will flag or unflag, all in one statement (`ledger.locking`). The rows were read without
+    locks. Under them, a pair is dropped if a leg has since been linked by hand, paired,
+    locked or unbooked, or had a refund link made to a row the lock didn't take. Such a
+    leg is left as it is now for the next run to judge. Returns the pairs and the rows held.
+    """
+    ids = {i for m in made for i in (m.out_id, m.in_id)}
+    if not ids and not also:
+        return made, {}
+    held = legs.hold_legs(ids, also=also)
+    bad = _touched(legs.hand_links(ids)) | legs.links_moved(ids, held)
+    bad |= {
+        i
+        for i in ids
+        if i not in held or held[i].flow_kind_locked or held[i].status != Transaction.Status.BOOKED
+    }
+    paired = TransferPair.objects.filter(Q(out_txn_id__in=ids) | Q(in_txn_id__in=ids))
+    bad |= {i for pair in paired.values_list("out_txn_id", "in_txn_id") for i in pair}
+    return [m for m in made if m.out_id not in bad and m.in_id not in bad], held
+
+
+def _clear(made: list[Match], held: Collection[int]) -> None:
+    """Drop the auto links on the new pairs' legs, and give the rows they joined new kinds."""
+    ids = {i for m in made for i in (m.out_id, m.in_id)}
+    links = RefundLink.objects.filter(Q(refund_txn_id__in=ids) | Q(original_txn_id__in=ids))
+    linked = _touched(links) & ids
+    if not linked:
+        return
+    unlinked, freed = legs.clear_legs(linked, held)
+    reclassify([*linked, *unlinked, *freed])
+
+
 def _set_reason(ids: Iterable[int], **fields: Any) -> None:
     Transaction.objects.filter(id__in=list(ids)).update(updated_at=timezone.now(), **fields)
 
@@ -78,6 +122,17 @@ def match_window(ctx: StageContext) -> StageResult:
         if ctx.connection_ids:
             scoped = scoped.filter(account__connection_id__in=ctx.connection_ids)
         rows = {row.id: row for row in scoped}
+        pairs = list(
+            TransferPair.objects.filter(Q(out_txn_id__in=rows) | Q(in_txn_id__in=rows))
+            .select_related("out_txn__account", "in_txn__account")
+            .order_by("id")
+        )
+        # A leg Eddie linked by hand as a refund, or as a refund's purchase, is his call.
+        seen = rows.keys() | {i for p in pairs for i in (p.out_txn_id, p.in_txn_id)}
+        hand = _touched(legs.hand_links(seen))
+
+        def eligible(row: Transaction) -> bool:
+            return _eligible(row) and row.id not in hand
 
         # Every pair that touches a row in the window. Its legs never go back to the matcher.
         taken: set[int] = set()
@@ -89,11 +144,6 @@ def match_window(ctx: StageContext) -> StageResult:
             if (ctx.since is None or r.booked_on >= ctx.since - gap)
             and (ctx.until is None or r.booked_on <= ctx.until + gap)
         }
-        pairs = (
-            TransferPair.objects.filter(Q(out_txn_id__in=rows) | Q(in_txn_id__in=rows))
-            .select_related("out_txn__account", "in_txn__account")
-            .order_by("id")
-        )
         for pair in pairs:
             taken |= {pair.out_txn_id, pair.in_txn_id}
             if pair.out_txn_id not in near and pair.in_txn_id not in near:
@@ -106,7 +156,7 @@ def match_window(ctx: StageContext) -> StageResult:
                 and into.account.connection_id in ctx.connection_ids
             ):
                 continue  # a leg outside the run's connections: not ours to touch
-            if _eligible(out) and _eligible(into) and is_edge(_leg(out), _leg(into)):
+            if eligible(out) and eligible(into) and is_edge(_leg(out), _leg(into)):
                 counts["pairs_kept"] += 1
             else:
                 remove.append(pair.id)
@@ -115,11 +165,21 @@ def match_window(ctx: StageContext) -> StageResult:
             TransferPair.objects.filter(id__in=remove).delete()
             counts["pairs_removed"] = len(remove)
 
-        legs = [_leg(r) for r in rows.values() if r.id not in taken and _eligible(r)]
-        found = match_transfers(legs)
+        found = match_transfers(
+            [_leg(r) for r in rows.values() if r.id not in taken and eligible(r)]
+        )
         acts = {i for i, r in rows.items() if _inside(ctx, r.booked_on)}
-        made = [m for m in found.pairs if m.out_id in acts or m.in_id in acts]
         ambiguous = found.ambiguous & acts
+        flag = [i for i in ambiguous if rows[i].review_reason != _AMBIGUOUS]
+        unflag = [
+            r.id
+            for r in rows.values()
+            if r.id in acts and r.review_reason == _AMBIGUOUS and r.id not in ambiguous
+        ]
+        made, held = _hold(
+            [m for m in found.pairs if m.out_id in acts or m.in_id in acts],
+            also=[*flag, *unflag],
+        )
         TransferPair.objects.bulk_create(
             TransferPair(
                 out_txn_id=m.out_id,
@@ -129,15 +189,23 @@ def match_window(ctx: StageContext) -> StageResult:
             )
             for m in made
         )
+        _clear(made, held)
         counts["pairs_created"] = len(made)
         counts["ambiguous"] = len(ambiguous)
 
-        flag = [i for i in ambiguous if rows[i].review_reason != _AMBIGUOUS]
-        unflag = [
-            r.id
-            for r in rows.values()
-            if r.id in acts and r.review_reason == _AMBIGUOUS and r.id not in ambiguous
+        # Decided again under the locks: a row Eddie settled or paired since the read is
+        # his now.
+        now_paired = TransferPair.objects.filter(Q(out_txn_id__in=flag) | Q(in_txn_id__in=flag))
+        settled = {i for p in now_paired.values_list("out_txn_id", "in_txn_id") for i in p}
+        flag = [
+            i
+            for i in flag
+            if i in held
+            and i not in settled
+            and not held[i].flow_kind_locked
+            and held[i].review_reason != _AMBIGUOUS
         ]
+        unflag = [i for i in unflag if i in held and held[i].review_reason == _AMBIGUOUS]
         _set_reason(flag, needs_review=True, review_reason=_AMBIGUOUS)
         _set_reason(unflag, needs_review=False, review_reason="")
     return StageResult(NAME, ok=True, counts=counts)
