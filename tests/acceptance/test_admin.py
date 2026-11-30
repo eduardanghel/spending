@@ -243,20 +243,25 @@ def test_a_learned_rule_with_no_merchant_is_refused(staff: "Client") -> None:
     from ledger.models import Rule
 
     with synthetic_category("Acceptance Empty Rule") as category:
-        response = staff.post(
-            "/admin/ledger/rule/add/",
-            {
-                "match_merchant_regex": "",
-                "match_merchant_exact": "\u2003",
-                "match_amount_min": "-1",
-                "match_amount_max": "",
-                "set_category": str(category.id),
-                "set_flow_kind": "",
-                "priority": "0",
-                "source": "learned",
-                "is_active": "on",
-            },
-        )
-        assert response.status_code == 200, f"the save answered {response.status_code}"
-        assert b"A learned rule needs a merchant to match." in response.content
-        assert not Rule.objects.filter(set_category=category).exists(), "the rule was saved"
+        try:
+            response = staff.post(
+                "/admin/ledger/rule/add/",
+                {
+                    "match_merchant_regex": "",
+                    "match_merchant_exact": "\u2003",
+                    "match_amount_min": "-1",
+                    "match_amount_max": "",
+                    "set_category": str(category.id),
+                    "set_flow_kind": "",
+                    "priority": "0",
+                    "source": "learned",
+                    "is_active": "on",
+                },
+            )
+            assert response.status_code == 200, f"the save answered {response.status_code}"
+            assert b"A learned rule needs a merchant to match." in response.content
+            assert not Rule.objects.filter(set_category=category).exists(), "the rule was saved"
+        finally:
+            # A rule saved by mistake matches every merchant, so it must not outlive the
+            # test, whatever happens to the category it points at.
+            Rule.objects.filter(set_category=category).delete()

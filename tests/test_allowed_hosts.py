@@ -1,13 +1,16 @@
 """The deployed api and admin answer only on their own hosts, and /health answers on any."""
 
+import importlib.util
 import json
 import logging
 from collections.abc import Iterator
+from types import ModuleType
 from unittest.mock import patch
 
 import pytest
 from django.test import Client, override_settings
 
+import spending.settings
 from spending.logging import JsonFormatter
 from spending.settings import resolve_allowed_hosts, resolve_api_base_url
 from tests.test_iap import AUD, CERTS, EMAIL, hdr, make_token
@@ -45,6 +48,43 @@ def test_a_deployed_api_takes_its_hosts_from_the_environment() -> None:
 def test_everything_else_defaults_to_any_host(env: dict[str, str]) -> None:
     # Local runs, tests and jobs, which take no HTTP traffic.
     assert resolve_allowed_hosts(env) == ["*"]
+
+
+def load_settings(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> ModuleType:
+    """Run spending/settings.py afresh under env, as a deployed process would at startup.
+
+    It loads into a module of its own, so the settings every other test sees are untouched.
+    """
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    spec = importlib.util.spec_from_file_location("settings_probe", spending.settings.__file__)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+DEPLOYED_API = {
+    "ENVIRONMENT": "staging",
+    "SERVICE_ROLE": "api",
+    "DJANGO_SECRET_KEY": "test-only",
+    "API_BASE_URL": f"https://{API}",
+}
+
+
+def test_deployed_settings_pin_the_hosts_the_resolver_gives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The resolver tests above prove nothing if settings stops calling it.
+    env = {**DEPLOYED_API, "ALLOWED_HOSTS": f"{API},b.example"}
+    settings = load_settings(monkeypatch, env)
+    assert settings.ALLOWED_HOSTS == resolve_allowed_hosts(env) == [API, "b.example"]
+
+
+def test_deployed_settings_refuse_to_start_without_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
+    with pytest.raises(RuntimeError, match="ALLOWED_HOSTS"):
+        load_settings(monkeypatch, DEPLOYED_API)
 
 
 ADMIN_HOSTS = ["admin-123.europe-west2.run.app", "admin-abc123-nw.a.run.app"]
