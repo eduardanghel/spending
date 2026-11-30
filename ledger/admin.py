@@ -27,8 +27,9 @@ from ledger.models import (
     Trip,
 )
 from ledger.selectors import reconcile
-from ledger.services import review
+from ledger.services import legs, review
 from ledger.services.categories import set_branch_is_spend
+from ledger.services.flow import reclassify
 from ledger.services.refunds import hold_for_link
 from ledger.services.trips import TripEditRefused, TripGone, edit_trip
 
@@ -377,11 +378,72 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
         return TemplateResponse(request, "admin/ledger/reconciliation.html", context)
 
 
+class TransferPairAdminForm(forms.ModelForm[TransferPair]):
+    # The legs an edit takes out of the pair, which are no transfer once it saves.
+    released: list[int]
+    # The rows the form locked, which the save may lock again without waiting.
+    held: set[int]
+
+    def clean(self) -> dict[str, Any]:
+        cleaned: dict[str, Any] = super().clean() or {}
+        self.released = []
+        self.held = set()
+        out, into = cleaned.get("out_txn"), cleaned.get("in_txn")
+        if out is None or into is None:
+            return cleaned
+        # As `pair_with` does: the legs, their refunds and the purchases they refund stay
+        # locked until the pair commits, so the refunds stage and a hand link both wait.
+        # The legs an edit lets go are locked with them, since their kinds change too.
+        ids = [out.id, into.id]
+        if self.instance.pk is not None:
+            was = (self.instance.out_txn_id, self.instance.in_txn_id)
+            self.released = [i for i in was if i not in ids]
+        held = legs.hold_legs(ids, also=self.released)
+        self.held = set(held)
+        try:
+            legs.refuse_hand_links(ids)
+        except ValidationError as exc:
+            self.add_error(None, exc)
+            return cleaned
+        if legs.links_moved(ids, held):
+            self.add_error(
+                None,
+                ValidationError(
+                    "A refund link on one of these transactions changed while you were "
+                    "saving. Try again.",
+                    code="invalid",
+                ),
+            )
+        return cleaned
+
+
 @admin.register(TransferPair)
 class TransferPairAdmin(admin.ModelAdmin[TransferPair]):
+    form = TransferPairAdminForm
     list_display = ("id", "out_txn", "in_txn", "confidence", "method", "created_at")
     list_filter = ("method",)
     raw_id_fields = ("out_txn", "in_txn")
+
+    def save_model(
+        self,
+        request: HttpRequest,
+        obj: TransferPair,
+        form: ModelForm[TransferPair],
+        change: bool,
+    ) -> None:
+        super().save_model(request, obj, form, change)
+        # Under the form's locks, as `pair_with` does: pairing is Eddie's newest word, so
+        # it clears a "not a transfer" lock and the transfer item on the legs. A leg is no
+        # purchase and no refund now, so its auto links go, and every row whose kind this
+        # changes, a leg the edit let go included, takes its new kind at once.
+        ids = [obj.out_txn_id, obj.in_txn_id]
+        Transaction.objects.filter(id__in=ids).update(
+            review_reason="", needs_review=False, flow_kind_locked=False, updated_at=timezone.now()
+        )
+        pair_form = cast(TransferPairAdminForm, form)
+        unlinked, freed = legs.clear_legs(ids, pair_form.held)
+        released = pair_form.released
+        reclassify([*ids, *released, *unlinked, *freed])
 
 
 class RefundLinkAdminForm(forms.ModelForm[RefundLink]):

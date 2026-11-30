@@ -16,13 +16,14 @@ from ledger.models import RefundLink, Transaction, TransferPair
 from ledger.services.refunds import auto_refunds_of, refunded_by, unlink_from, unlink_refunds
 
 
-def hold_legs(leg_ids: Collection[int]) -> dict[int, Transaction]:
+def hold_legs(leg_ids: Collection[int], *, also: Collection[int] = ()) -> dict[int, Transaction]:
     """Lock the legs, the refunds auto-linked to them and the purchases they refund.
 
     The refunds are credits and the purchases debits, so all of them are locked with the
     legs in one statement, debits first (`ledger.locking`). Locked after the legs, they
-    would be out of order. Call it inside the transaction that makes the pair. Returns every
-    row held, by id; a leg that is gone is missing from it.
+    would be out of order. `also` adds any other rows the caller will write. Call it inside
+    the transaction that makes the pair. Returns every row held, by id; a row that is gone
+    is missing from it.
     """
     ids = list(leg_ids)
     refunds = auto_refunds_of(ids)
@@ -30,7 +31,7 @@ def hold_legs(leg_ids: Collection[int]) -> dict[int, Transaction]:
     return {
         r.id: r
         for r in Transaction.objects.select_for_update()
-        .filter(id__in=[*ids, *refunds, *refunded])
+        .filter(id__in=[*ids, *also, *refunds, *refunded])
         .order_by(*DEBITS_FIRST)
     }
 
