@@ -4,18 +4,22 @@ A reset or timeout on staging used to fail the whole acceptance run, and each on
 bug issue and a fix cycle (follow-ups 416 and 418).
 """
 
+import http.client
 import io
+import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from email.message import Message
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.acceptance import conftest
-from tests.acceptance.conftest import make_fetch
+from tests.acceptance import fetching
+from tests.acceptance.fetching import make_fetch
 
 API = "https://api.example"
 
@@ -84,6 +88,32 @@ def test_get_retries_a_dropped_connection_and_then_succeeds(
     assert len(seen) == 2
 
 
+class CutResponse(FakeResponse):
+    """Headers arrive, then the connection is cut partway through the body."""
+
+    def read(self, size: int | None = -1) -> bytes:
+        raise http.client.IncompleteRead(b'{"sta', 10)
+
+
+def test_get_retries_a_body_cut_off_mid_read(
+    opened: Callable[..., list[urllib.request.Request]],
+) -> None:
+    seen = opened(lambda: CutResponse(200, b""), ok)
+    resp = make_fetch(API)("/health")
+    assert (resp.status, resp.body) == (200, {"status": "ok"})
+    assert len(seen) == 2
+
+
+def test_a_write_cut_off_mid_read_is_not_sent_again(
+    opened: Callable[..., list[urllib.request.Request]],
+) -> None:
+    # The server answered, so the write was applied; sending it again would apply it twice.
+    seen = opened(lambda: CutResponse(201, b""), ok)
+    with pytest.raises(http.client.IncompleteRead):
+        make_fetch(API)("/api/v1/sync", method="POST")
+    assert len(seen) == 1
+
+
 def test_a_500_comes_back_at_once_without_a_retry(
     opened: Callable[..., list[urllib.request.Request]],
 ) -> None:
@@ -96,11 +126,11 @@ def test_a_500_comes_back_at_once_without_a_retry(
 def test_gives_up_after_the_last_attempt(
     opened: Callable[..., list[urllib.request.Request]],
 ) -> None:
-    attempts = [raise_(TimeoutError(f"timed out {n}")) for n in range(conftest.FETCH_ATTEMPTS)]
+    attempts = [raise_(TimeoutError(f"timed out {n}")) for n in range(fetching.FETCH_ATTEMPTS)]
     seen = opened(*attempts, ok)
-    with pytest.raises(TimeoutError, match=f"timed out {conftest.FETCH_ATTEMPTS - 1}"):
+    with pytest.raises(TimeoutError, match=f"timed out {fetching.FETCH_ATTEMPTS - 1}"):
         make_fetch(API)("/health")
-    assert len(seen) == conftest.FETCH_ATTEMPTS
+    assert len(seen) == fetching.FETCH_ATTEMPTS
 
 
 @pytest.mark.parametrize(
@@ -129,3 +159,20 @@ def test_a_write_the_test_marks_safe_is_retried(
     resp = make_fetch(API)("/api/v1/budgets", method="PUT", json_body={}, retry_safe=True)
     assert resp.status == 200
     assert [r.get_method() for r in seen] == ["PUT", "PUT"]
+
+
+def test_the_client_loads_without_the_acceptance_conftest() -> None:
+    # The conftest brings in Django and the acceptance fixtures; these tests need neither.
+    # A fresh interpreter, because other unit tests in this worker do import the conftest.
+    probe = (
+        "import sys, tests.test_acceptance_fetch; "
+        "print(sorted(m for m in ('tests.acceptance.conftest', 'django') if m in sys.modules))"
+    )
+    out = subprocess.run(  # noqa: S603  # our own interpreter and a fixed script
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=Path(__file__).resolve().parents[1],  # the repo root, where `tests` imports from
+    ).stdout
+    assert out.strip() == "[]"

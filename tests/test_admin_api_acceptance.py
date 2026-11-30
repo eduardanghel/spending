@@ -11,7 +11,7 @@ from django.urls import URLPattern, URLResolver, include, path
 
 import spending.urls
 from tests.acceptance.admin_api import assert_admin_refused_api, assert_role_has_no_api
-from tests.acceptance.conftest import Response
+from tests.acceptance.fetching import Response
 
 IAP_302 = Response(
     302,

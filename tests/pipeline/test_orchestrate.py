@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parents[2] / "pipeline" / "scripts"
 
 FAKE_GH = r"""#!/usr/bin/env python3
@@ -84,6 +86,12 @@ elif verb == "pr list":
     data = [it for it in state["prs"] if matches(it, "OPEN")]
 elif verb in ("issue view", "pr view"):
     data = find(pos[0], pos[2])
+elif verb in ("issue comment", "issue edit"):
+    # Writes, which only reach here when DRY_RUN is off. FAKE_GH_FAIL lists the verbs that
+    # fail, as gh does on a 502.
+    if verb in os.environ.get("FAKE_GH_FAIL", "").split(","):
+        sys.exit(f"HTTP 502: Bad Gateway ({verb} {pos[2]})")
+    sys.exit(0)
 elif pos[:2] == ["api", "rate_limit"]:
     left = state.get("rate_remaining", 5000)
     data = {"resources": {b: {"remaining": left, "reset": 1800000000} for b in ("core", "graphql")}}
@@ -2499,6 +2507,63 @@ def test_release_issue_without_pending_notes_has_no_section(tmp_path: Path) -> N
         assert "prod-notes" not in body
 
 
+FENCED_NOTES = """# Prod notes
+
+## Pending
+
+### Set the replica count (#300)
+
+Add this to `infra/envs/prod.tfvars`:
+
+```hcl
+## a comment in the snippet, not a section
+replicas = 2
+```
+
+~~~text
+## another one, in a tilde fence
+~~~
+
+````markdown
+```
+## inside a longer fence, which a shorter one doesn't close
+```
+````
+
+```make promote``` is inline code, not a fence.
+
+Then run `make promote` again.
+
+## Done
+
+### An older step (#100)
+
+```bash
+## Pending
+```
+
+Already done.
+"""
+
+
+def test_a_fenced_heading_doesnt_end_a_pending_entry(tmp_path: Path) -> None:
+    # A `## ` line inside a code block is part of the snippet, not the next section, so
+    # the entry reaches the release issue whole. The same goes the other way: a fenced
+    # `## Pending` under Done doesn't pull Done's entries in. As in CommonMark, a fence
+    # closes only with a run of its own character at least as long, and a backtick line
+    # with another backtick after the run is inline code, not a fence.
+    result, _ = _run(tmp_path, _finished_milestone(), **_notes(tmp_path, FENCED_NOTES))
+    assert result.returncode == 10, result.stderr
+    body = _release_body(result)
+    section = body[body.index("**Before you deploy**") : body.index("**Deploy:**")]
+    assert "## a comment in the snippet, not a section\nreplicas = 2\n```" in section
+    assert "## another one, in a tilde fence\n~~~" in section
+    assert "## inside a longer fence, which a shorter one doesn't close\n```\n````" in section
+    assert "Then run `make promote` again." in section
+    assert "An older step" not in body
+    assert "Already done." not in body
+
+
 def _release(n: int, body: str = "", ms: str = "M1 Basics") -> dict[str, Any]:
     return {**_issue(n, "release", title=f"Release {ms.split()[0]} to prod"), "body": body}
 
@@ -2554,6 +2619,49 @@ def test_no_notes_comment_without_pending_notes(tmp_path: Path) -> None:
     result, _ = _run(tmp_path, _state([_release(211)]), **_notes(tmp_path, NO_PENDING))
     assert result.returncode == 0, result.stderr
     assert _note_acts(result) == []
+
+
+@pytest.mark.parametrize("failing", ["issue comment", "issue edit"])
+def test_a_failed_notes_update_files_a_pipeline_bug(tmp_path: Path, failing: str) -> None:
+    # Not a dry run, so the comment and the edit really reach the fake gh, which fails one.
+    bug_args = tmp_path / "bug-args"
+    result, calls = _run(
+        tmp_path / "run",
+        _state([_release(211, "Old body")]),
+        DRY_RUN="false",
+        FAKE_GH_FAIL=failing,
+        FAKE_BUG_ARGS=str(bug_args),
+        **_notes(tmp_path, PROD_NOTES),
+    )
+    assert result.returncode == 0, result.stderr  # the rest of the pass carries on
+    filed = [json.loads(ln) for ln in bug_args.read_text().splitlines()]
+    (bug,) = [a for a in filed if "--step" in a]
+    assert bug[bug.index("--step") + 1] == "prod-notes"
+    error = Path(bug[bug.index("--error-file") + 1]).read_text()
+    assert error.startswith("prod-notes: posting the prod notes on the release issue failed")
+    assert f"HTTP 502: Bad Gateway ({failing} 211)" in error  # what gh said goes in the bug
+    assert "posting the prod notes on #211 failed" in result.stdout
+    if failing == "issue comment":
+        # The marker isn't saved after a failed comment, so the fixed step posts it again.
+        assert not [c for c in calls if c.startswith("issue edit 211")]
+
+
+def test_notes_wait_while_their_pipeline_bug_is_open(tmp_path: Path) -> None:
+    # The pass after a failure sees the open bug and leaves the release issue alone, rather
+    # than failing again and filing a repeat of the same bug.
+    bug_args = tmp_path / "bug-args"
+    issues = [_release(211, "Old body"), _bug(7, "prod-notes", "in-progress")]
+    result, _ = _run(
+        tmp_path / "run",
+        _state(issues),
+        FAKE_OPEN_STEPS="prod-notes\n",
+        FAKE_BUG_ARGS=str(bug_args),
+        **_notes(tmp_path, PROD_NOTES),
+    )
+    assert result.returncode == 0, result.stderr
+    assert _note_acts(result) == []
+    assert "not posting the prod notes on #211 while their pipeline bug is open" in result.stdout
+    assert "--step" not in bug_args.read_text()  # read the open bugs, filed none
 
 
 def test_the_repos_prod_notes_list_the_admin_host_step(tmp_path: Path) -> None:

@@ -15,7 +15,7 @@ from rest_framework.test import APIClient
 
 from identity.services import issue_tokens
 from tests.acceptance import api_helpers, test_insights_budgets
-from tests.acceptance.conftest import Response
+from tests.acceptance.fetching import Response
 
 pytestmark = [pytest.mark.django_db, pytest.mark.urls("tests.urlconfs.api")]
 

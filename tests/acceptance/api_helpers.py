@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from tests.acceptance.conftest import Fetch
+from tests.acceptance.fetching import Fetch
 
 if TYPE_CHECKING:
     from ops.models import SyncRequest
