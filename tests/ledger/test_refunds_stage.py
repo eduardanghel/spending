@@ -1,6 +1,7 @@
 """The refunds stage (spec S4.5): linking, re-runs, stale links, manual wins, netting."""
 
 from datetime import date, timedelta
+from decimal import Decimal
 from itertools import count
 from typing import Any
 
@@ -220,19 +221,22 @@ def test_uncategorised_purchase_leaves_refund_to_the_categoriser() -> None:
 
 
 def test_manual_link_never_touched() -> None:
+    """The stage never moves or deletes a manual link, nor changes its row's kind."""
     card = _account()
     purchase = _purchase(card)
     credit = _card_credit(card, merchant="Something Else", flow_kind="refund")
-    other = _category("Other")
-    Transaction.objects.filter(id=credit.id).update(category=other, category_source="model")
     link = RefundLink.objects.create(refund_txn=credit, original_txn=purchase)
     assert link.method == "manual"
-    before = _fresh(credit)
+    _purchase(card, merchant="Something Else")  # a better auto match the stage must ignore
     assert _run().counts == {"linked": 0, "kept": 0, "removed": 0, "cleared": 0}
-    assert RefundLink.objects.get().original_txn_id == purchase.id
+    kept = RefundLink.objects.get()
+    assert (kept.id, kept.original_txn_id, kept.method) == (link.id, purchase.id, "manual")
     after = _fresh(credit)
-    assert (after.category, after.category_source) == (other, "model")
-    assert after.updated_at == before.updated_at
+    assert (after.flow_kind, after.review_reason, after.needs_review) == (
+        "refund",
+        "transfer_unmatched",
+        True,
+    )
 
 
 def test_manual_link_uses_up_room() -> None:
@@ -357,3 +361,204 @@ def test_stage_wrapper_and_sync_order() -> None:
     assert RefundsStage().run(StageContext()).name == "refunds"
     names = [s.name for s in SYNC_STAGES]
     assert names.index("refunds") == names.index("categorise") + 1
+
+
+# --- currencies, locks and manual links (#215) ----------------------------------------------
+
+
+_EUR_RATE: dict[str, Any] = {"fx_rate": Decimal("0.8667"), "fx_source": "ecb"}
+
+
+def _refund_row(account: Account, amount: int, days_after: int = 5, **kw: Any) -> Transaction:
+    fields: dict[str, Any] = {"flow_kind": "refund"}
+    fields.update(kw)
+    return _txn(account, amount, DAY + timedelta(days=days_after), **fields)
+
+
+def test_cross_currency_manual_link_leaves_the_room_alone() -> None:
+    """A EUR refund hand-linked to a GBP purchase isn't counted in pence against it."""
+    card = _account()
+    purchase = _purchase(card, -5000)
+    euros = _refund_row(
+        card, 4500, days_after=1, currency="EUR", amount_reporting=3900, **_EUR_RATE
+    )
+    RefundLink.objects.create(refund_txn=euros, original_txn=purchase, method="manual")
+    first = _card_credit(card, 3000, days_after=2)
+    second = _card_credit(card, 2000, days_after=3)
+    too_many = _card_credit(card, 1, days_after=4)
+    assert _run().counts["linked"] == 2
+    linked = set(RefundLink.objects.filter(method="auto").values_list("refund_txn_id", flat=True))
+    assert linked == {first.id, second.id}
+    assert not RefundLink.objects.filter(refund_txn=too_many).exists()
+    assert RefundLink.objects.get(refund_txn=euros).method == "manual"
+
+
+def test_same_currency_manual_link_still_uses_room_next_to_partial_refunds() -> None:
+    card = _account()
+    purchase = _purchase(card, -5000)
+    manual = _refund_row(card, 2000, days_after=1)
+    RefundLink.objects.create(refund_txn=manual, original_txn=purchase, method="manual")
+    fits = _card_credit(card, 3000, days_after=2)
+    over = _card_credit(card, 1, days_after=3)
+    assert _run().counts["linked"] == 1
+    assert RefundLink.objects.get(refund_txn=fits).original_txn_id == purchase.id
+    assert not RefundLink.objects.filter(refund_txn=over).exists()
+
+
+def test_purchase_in_another_currency_is_never_linked() -> None:
+    card = _account()
+    _purchase(card, -5000, currency="EUR", amount_reporting=-4300, **_EUR_RATE)
+    credit = _card_credit(card, 2000)
+    assert _run().counts["linked"] == 0
+    assert not RefundLink.objects.filter(refund_txn=credit).exists()
+
+
+def test_lock_as_refund_keeps_the_link_and_category() -> None:
+    card = _account()
+    purchase = _purchase(card)
+    credit = _card_credit(card)
+    _run()
+    Transaction.objects.filter(id=credit.id).update(flow_kind="refund", flow_kind_locked=True)
+    before = _fresh(credit)
+    assert _run().counts == {"linked": 0, "kept": 1, "removed": 0, "cleared": 0}
+    assert RefundLink.objects.get(refund_txn=credit).original_txn_id == purchase.id
+    got = _fresh(credit)
+    assert (got.flow_kind, got.flow_kind_locked) == ("refund", True)
+    assert (got.category, got.category_source) == (purchase.category, "refund")
+    assert got.updated_at == before.updated_at
+
+
+def test_lock_as_refund_survives_the_flow_and_categorise_stages() -> None:
+    card = _account()
+    purchase = _purchase(card, category_source="manual")  # no rule to lose
+    credit = _card_credit(card)
+    _run()
+    Transaction.objects.filter(id=credit.id).update(flow_kind="refund", flow_kind_locked=True)
+    ctx = StageContext()
+    classify_window(ctx)
+    categorise_window(ctx)
+    _run()
+    got = _fresh(credit)
+    assert RefundLink.objects.filter(refund_txn=credit, original_txn=purchase).exists()
+    assert (got.flow_kind, got.category_source) == ("refund", "refund")
+
+
+def test_row_locked_as_refund_is_linked() -> None:
+    """Eddie saying it's a refund is reason enough to look for its purchase."""
+    card = _account()
+    purchase = _purchase(card)
+    credit = _refund_row(card, 2000, flow_kind_locked=True)
+    assert _run().counts["linked"] == 1
+    assert RefundLink.objects.get(refund_txn=credit).original_txn_id == purchase.id
+    got = _fresh(credit)
+    assert (got.flow_kind, got.flow_kind_locked) == ("refund", True)
+    assert (got.category, got.category_source) == (purchase.category, "refund")
+
+
+def test_lock_as_income_drops_the_link_and_category() -> None:
+    card = _account()
+    _purchase(card)
+    credit = _card_credit(card)
+    _run()
+    Transaction.objects.filter(id=credit.id).update(flow_kind="income", flow_kind_locked=True)
+    assert _run().counts == {"linked": 0, "kept": 0, "removed": 1, "cleared": 0}
+    assert not RefundLink.objects.exists()
+    got = _fresh(credit)
+    assert (got.flow_kind, got.category, got.category_source) == ("income", None, "")
+
+
+def test_manual_link_copies_the_purchase_category() -> None:
+    card = _account()
+    purchase = _purchase(card, category_source="manual")  # no rule to lose
+    credit = _refund_row(card, 2000, merchant="Something Else")
+    Transaction.objects.filter(id=credit.id).update(
+        category=_category("Other"), category_source="model", category_review=True
+    )
+    RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="manual")
+    assert _run().counts == {"linked": 0, "kept": 0, "removed": 0, "cleared": 0}
+    got = _fresh(credit)
+    assert (got.category, got.category_source, got.category_review) == (
+        purchase.category,
+        "refund",
+        False,
+    )
+    assert RefundLink.objects.get().method == "manual"
+
+    # A re-run changes nothing, and the categoriser leaves the copy alone.
+    stamp = got.updated_at
+    categorise_window(StageContext())
+    assert _run().counts == {"linked": 0, "kept": 0, "removed": 0, "cleared": 0}
+    assert _fresh(credit).updated_at == stamp
+    assert _fresh(credit).category_source == "refund"
+
+
+def test_manual_link_keeps_a_manual_category() -> None:
+    card = _account()
+    purchase = _purchase(card)
+    mine = _category("Gifts")
+    credit = _refund_row(card, 2000, category=mine, category_source="manual")
+    RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="manual")
+    before = _fresh(credit)
+    _run()
+    got = _fresh(credit)
+    assert (got.category, got.category_source) == (mine, "manual")
+    assert got.updated_at == before.updated_at
+
+
+def test_manual_link_follows_the_purchase_even_outside_the_window() -> None:
+    card = _account()
+    purchase = _purchase(card, booked_on=DAY - timedelta(days=300))
+    credit = _refund_row(card, 2000, days_after=30)
+    RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="manual")
+    _run(since=DAY + timedelta(days=20))
+    got = _fresh(credit)
+    assert (got.category, got.category_source) == (purchase.category, "refund")
+
+
+def test_manual_link_to_an_uncategorised_purchase_drops_a_stale_copy() -> None:
+    card = _account()
+    purchase = _purchase(card)
+    credit = _refund_row(card, 2000)
+    RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="manual")
+    _run()
+    Transaction.objects.filter(id=purchase.id).update(category=None, category_source="")
+    _run()
+    got = _fresh(credit)
+    assert (got.category, got.category_source) == (None, "")
+
+
+def test_deleting_a_manual_link_clears_the_copied_category() -> None:
+    card = _account()
+    purchase = _purchase(card)
+    credit = _refund_row(card, 2000, merchant="Something Else")
+    link = RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="manual")
+    _run()
+    link.delete()
+    assert _run().counts["cleared"] == 1
+    got = _fresh(credit)
+    assert (got.category, got.category_source) == (None, "")
+
+
+def test_manual_link_nets_its_purchase_category() -> None:
+    card = _account()
+    groceries = _category()
+    purchase = _purchase(card, -5000, category=groceries)
+    credit = _refund_row(card, 1500, merchant="Synth Grocer Returns")
+    RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="manual")
+    _run()
+    rows = Transaction.objects.filter(category=groceries)
+    got = totals(
+        [
+            TotalRow(
+                r.amount_reporting,
+                r.reporting_currency,
+                r.amount,
+                r.flow_kind,
+                r.status,
+                r.needs_review,
+            )
+            for r in rows
+        ],
+        currency="GBP",
+    )
+    assert got.spend == 3500
