@@ -703,6 +703,64 @@ def test_admin_edit_and_refunds_run_on_one_purchase_both_finish(
     assert RefundLink.objects.get().original_txn_id == purchase.id
 
 
+@pytest.mark.django_db(transaction=True)
+def test_apply_to_similar_and_refunds_run_on_the_same_rows_both_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Eddie categorises a credit and applies it to a purchase with the same merchant.
+
+    The edit holds both rows when the run starts. The run locks the purchase before the
+    credit, so it waits with nothing held. Were the edit to lock the credit and only then
+    the similar purchase, it would wait for the run, which waits for the credit.
+    """
+    import threading
+
+    from ledger.services import review
+
+    a = _account()
+    similar = _purchase(a)
+    credit = _txn(a, 2000, DAY + timedelta(days=5), flow_kind="income")
+    household = _category("Household")
+    stage_pid = backend_pid()
+    holding = threading.Event()
+    failures: list[BaseException] = []
+    changed: list[int] = []
+    real_learn = review._learn
+
+    def learn_while_the_run_waits(*args: Any, **kwargs: Any) -> Any:
+        # In the edit, after its row locks: let the run start, and go on once it is stuck.
+        holding.set()
+        wait_until_blocked(stage_pid)
+        return real_learn(*args, **kwargs)
+
+    monkeypatch.setattr(review, "_learn", learn_while_the_run_waits)
+
+    def edit() -> None:
+        try:
+            changed.append(
+                review.set_category(
+                    credit.id, household.id, apply_to_similar=True, require_pending=False
+                )
+            )
+        except BaseException as exc:  # reported by the main thread
+            failures.append(exc)
+        finally:
+            holding.set()
+            connection.close()
+
+    editor = threading.Thread(target=edit)
+    editor.start()
+    assert holding.wait(10), failures
+    link_window(StageContext())
+    editor.join(10)
+    assert not editor.is_alive()
+    assert not failures
+    assert changed == [2]
+    got = _fresh(credit)
+    assert (got.category_id, got.category_source) == (household.id, "manual")
+    assert _fresh(similar).category_id == household.id
+
+
 def test_purchase_deleted_before_its_lock_is_skipped(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

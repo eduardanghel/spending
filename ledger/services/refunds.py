@@ -23,6 +23,7 @@ from django.utils import timezone
 
 from ledger.domain.flow import DEBT_REPAYMENT, INCOME, REFUND, SPEND, TRANSFER_UNMATCHED
 from ledger.domain.refunds import WINDOW_DAYS, Purchase, RefundCandidate, link_refunds
+from ledger.locking import DEBITS_FIRST
 from ledger.models import RefundLink, Transaction, TransferPair
 from ledger.pipeline import StageContext, StageResult
 
@@ -142,27 +143,31 @@ def _set_refund_kind(row: Transaction) -> bool:
     return changed
 
 
-def follow_purchases(purchase_ids: Collection[int]) -> int:
+def follow_purchases(purchase_ids: Collection[int], *, among: Collection[int] | None = None) -> int:
     """Give each purchase's linked refunds its category again, as this stage would.
 
     For an edit that changed the purchases' categories, run in its transaction after the
     purchases are locked, so the refunds move with them instead of waiting for a sync. A
     manual category is kept, and any other is replaced, just as `link_window` does. The
-    refunds are locked in id order. Returns how many changed.
+    refunds are locked debits first (`ledger.locking`). A caller that locked the refunds
+    with the purchases passes those ids as `among`, and a refund outside them, linked
+    since, is left to the next run. Returns how many changed.
     """
     if not purchase_ids:
         return 0
-    refunds = list(
-        Transaction.objects.filter(refund_of__original_txn_id__in=purchase_ids)
-        .exclude(category_source=Transaction.CategorySource.MANUAL)
+    refunds = Transaction.objects.filter(refund_of__original_txn_id__in=purchase_ids)
+    if among is not None:
+        refunds = refunds.filter(id__in=list(among))
+    rows = list(
+        refunds.exclude(category_source=Transaction.CategorySource.MANUAL)
         .annotate(purchase_id=F("refund_of__original_txn_id"))
         .select_for_update(of=("self",))
-        .order_by("id")
+        .order_by(*DEBITS_FIRST)
     )
-    if not refunds:
+    if not rows:
         return 0
-    purchases = Transaction.objects.in_bulk({r.purchase_id for r in refunds})
-    changed = [r for r in refunds if _set_category(r, purchases[r.purchase_id])]
+    purchases = Transaction.objects.in_bulk({r.purchase_id for r in rows})
+    changed = [r for r in rows if _set_category(r, purchases[r.purchase_id])]
     now = timezone.now()
     for row in changed:
         row.updated_at = now
