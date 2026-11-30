@@ -180,3 +180,12 @@ forbidden_modules = [
     "identity.**",
 ]
 ignore_imports = ["connections.connectors.base -> spending.errors"]
+
+[[tool.importlinter.contracts]]
+name = "Management commands call services, not selectors"
+type = "forbidden"
+# Architecture section 3: a command is a thin wrapper around a service. Services may read
+# selectors, so only a command's own imports are checked.
+source_modules = ["ledger.management", "ops.management"]
+forbidden_modules = ["connections.selectors", "ledger.selectors", "insights.selectors"]
+allow_indirect_imports = true

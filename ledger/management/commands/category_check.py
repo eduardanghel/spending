@@ -2,7 +2,7 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError
 
-from ledger.selectors import category_tree_problems
+from ledger.services.categories import check_category_tree
 
 
 class Command(BaseCommand):
@@ -13,7 +13,7 @@ class Command(BaseCommand):
     )
 
     def handle(self, *args: Any, **options: Any) -> None:
-        found = category_tree_problems()
+        found = check_category_tree()
         self.stdout.write(
             f"third_level={found.third_level} is_spend_mismatch={found.is_spend_mismatch}"
         )
