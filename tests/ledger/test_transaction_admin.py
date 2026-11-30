@@ -72,9 +72,9 @@ def test_clearing_trip_locks_it(row: Transaction) -> None:
 
 
 def test_changing_flow_kind_locks_it(row: Transaction) -> None:
-    saved = _save(row, flow_kind=FlowKind.TRANSFER)
+    saved = _save(row, flow_kind=FlowKind.INCOME)
     assert (saved.flow_kind, saved.flow_kind_locked, saved.trip_locked) == (
-        FlowKind.TRANSFER,
+        FlowKind.INCOME,
         True,
         False,
     )
@@ -94,7 +94,62 @@ def test_unticking_the_lock_in_the_same_save_wins(row: Transaction) -> None:
     row.refresh_from_db()
     trip = Trip.objects.create(name="By hand", start=SEP, source="manual")
     saved = _save(
-        row, trip=trip.id, flow_kind=FlowKind.TRANSFER, trip_locked=False, flow_kind_locked=False
+        row, trip=trip.id, flow_kind=FlowKind.INCOME, trip_locked=False, flow_kind_locked=False
     )
-    assert (saved.trip_id, saved.flow_kind) == (trip.id, FlowKind.TRANSFER)
+    assert (saved.trip_id, saved.flow_kind) == (trip.id, FlowKind.INCOME)
     assert (saved.trip_locked, saved.flow_kind_locked) == (False, False)
+
+
+def test_trip_and_kind_edits_go_through_the_review_services(
+    row: Transaction, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ledger.services import review
+
+    calls: list[tuple[str, object]] = []
+    real_trip, real_kind = review.set_trip, review.set_kind
+
+    def set_trip(txn_id: int, trip_id: int | None) -> None:
+        calls.append(("set_trip", trip_id))
+        real_trip(txn_id, trip_id)
+
+    def set_kind(txn_id: int, kind: str, *, require_pending: bool = True) -> None:
+        calls.append(("set_kind", (kind, require_pending)))
+        real_kind(txn_id, kind, require_pending=require_pending)
+
+    monkeypatch.setattr(review, "set_trip", set_trip)
+    monkeypatch.setattr(review, "set_kind", set_kind)
+    trip = Trip.objects.create(name="By hand", start=SEP, source="manual")
+    saved = _save(row, trip=trip.id, flow_kind=FlowKind.FEE)
+    assert calls == [("set_trip", trip.id), ("set_kind", (FlowKind.FEE, False))]
+    assert (saved.trip_id, saved.trip_locked) == (trip.id, True)
+    assert (saved.flow_kind, saved.flow_kind_locked) == (FlowKind.FEE, True)
+
+    calls.clear()
+    _save(saved, merchant="Renamed Shop")
+    assert calls == []
+
+
+def test_kind_set_by_hand_resolves_the_transfer_item_as_in_the_api(row: Transaction) -> None:
+    Transaction.objects.filter(id=row.id).update(
+        review_reason="transfer_unmatched", needs_review=True
+    )
+    row.refresh_from_db()
+    saved = _save(row, flow_kind=FlowKind.INCOME)
+    assert (saved.review_reason, saved.needs_review) == ("", False)
+
+
+def test_choosing_transfer_by_hand_is_refused(row: Transaction) -> None:
+    request = RequestFactory().post("/")
+    request.user = get_user_model()(username="staff", is_staff=True, is_superuser=True)
+    admin = TransactionAdmin(Transaction, site)
+    form_class = admin.get_form(request, row, change=True)
+    initial = model_to_dict(row, fields=form_class.base_fields)
+    data = {k: ("" if v is None else v) for k, v in initial.items() if v is not False}
+    form = form_class({**data, "flow_kind": FlowKind.TRANSFER}, instance=row)
+    assert not form.is_valid()
+    assert "flow_kind" in form.errors
+    # A row the pairing already made a transfer can still be saved untouched.
+    Transaction.objects.filter(id=row.id).update(flow_kind=FlowKind.TRANSFER)
+    row.refresh_from_db()
+    form = form_class({**data, "flow_kind": FlowKind.TRANSFER}, instance=row)
+    assert form.is_valid(), form.errors

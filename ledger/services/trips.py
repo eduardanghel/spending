@@ -7,6 +7,7 @@ the auto trips made entirely of them. Logs carry no transaction contents.
 
 from bisect import bisect_right
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -18,6 +19,7 @@ from django.utils import timezone
 from ledger.domain.trips import Span, country_counts, detect_trips, trip_name
 from ledger.models import FlowKind, Residence, Transaction, Trip
 from ledger.pipeline import StageContext, StageResult
+from spending.errors import SafeError
 
 NAME = "trips"
 NAME_MAX = 100  # Trip.name's max_length
@@ -149,7 +151,9 @@ def tag_trips(ctx: StageContext, *, today: date) -> StageResult:
                     f.rows.append(row)
                     break
 
-        # Pair each span, oldest first, with the free auto trip it overlaps most.
+        # Pair each span, oldest first, with the free auto trip it overlaps most. On a tie the
+        # one holding more of its rows wins: a twin with fewer rows could leave too few rows
+        # for the span to be worth pairing, and turn the other twin manual by mistake.
         candidates = _candidates(ctx)
         free = {t.id: t for t in candidates}
         owned = set(free)  # the auto trips this run may change, matched or not
@@ -162,12 +166,13 @@ def tag_trips(ctx: StageContext, *, today: date) -> StageResult:
         trip_of: dict[int, int] = {}  # row id -> the trip it belongs to
         handled: set[int] = set()
         for f in found:
+            holds = Counter(r.trip_id for r in f.rows)
             best: Trip | None = None
-            best_days = 0
-            for trip in free.values():  # ids ascending, so a tie keeps the lower id
-                days_shared = _overlap(f.span, trip, today)
-                if days_shared > best_days:
-                    best, best_days = trip, days_shared
+            best_key = (0, 0)
+            for trip in free.values():  # ids ascending, so a full tie keeps the lower id
+                key = (_overlap(f.span, trip, today), holds[trip.id])
+                if key[0] > 0 and key > best_key:
+                    best, best_key = trip, key
             if not _worth_pairing(f.rows, best, free, owned, held):
                 continue
             countries = list(country_counts(r.country for r in f.rows))
@@ -236,6 +241,33 @@ def tag_trips(ctx: StageContext, *, today: date) -> StageResult:
             Trip.objects.filter(id__in=to_delete).delete()
             counts["trips_removed"] += len(to_delete)
     return StageResult(NAME, ok=True, counts=dict(counts))
+
+
+class TripGone(SafeError):
+    """The trip was deleted, most likely by the trips stage. The message holds its id only."""
+
+
+def edit_trip(trip_id: int, changes: Mapping[str, object]) -> Trip:
+    """Write only the fields Eddie changed onto the trip as it is now, under a row lock.
+
+    A form opened before a sync still holds the dates the sync has since replaced. Writing
+    back just the changed fields keeps the sync's, and a new name is kept by the stage from
+    then on. A trip the stage deleted meanwhile raises `TripGone` instead of coming back.
+    """
+    with transaction.atomic():
+        trip = Trip.objects.select_for_update(no_key=True).filter(id=trip_id).first()
+        if trip is None:
+            raise TripGone(f"trip {trip_id} not found")
+        fields = list(changes)
+        for name, value in changes.items():
+            setattr(trip, name, value)
+        if "name" in changes:
+            trip.name_edited = True
+            fields.append("name_edited")
+        if fields:
+            trip.full_clean()
+            trip.save(update_fields=fields)
+    return trip
 
 
 def rename_trip(trip_id: int, name: str) -> Trip:

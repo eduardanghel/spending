@@ -333,6 +333,57 @@ def test_spans_match_the_trip_they_overlap_most() -> None:
     assert Trip.objects.count() == 2
 
 
+def _twin(name: str, **kw: Any) -> Trip:
+    """An auto trip on exactly the Japan span's days, so two of them tie on overlap."""
+    return Trip.objects.create(
+        name=name,
+        auto_name="Japan, Sep 2026",
+        start=SEP,
+        end=SEP + timedelta(days=2),
+        countries=["JP"],
+        **kw,
+    )
+
+
+def test_overlap_tie_goes_to_the_trip_holding_more_of_the_span() -> None:
+    _home()
+    jp = _japan(_account())
+    # The lower id holds one row. The other, renamed by Eddie, holds two.
+    lower = _twin("Japan, Sep 2026", source="auto")
+    mine = _twin("Tokyo", source="auto", name_edited=True)
+    Transaction.objects.filter(id=jp[0].id).update(trip=lower)
+    Transaction.objects.filter(id__in=[jp[1].id, jp[2].id]).update(trip=mine)
+    counts = _run()
+    assert counts == {**ZERO, "trips_removed": 1, "rows_tagged": 1}
+    assert list(Trip.objects.values_list("id", "source", "name")) == [(mine.id, "auto", "Tokyo")]
+    assert {_trip_of(r) for r in jp} == {mine.id}
+
+
+def test_full_tie_still_goes_to_the_lower_id() -> None:
+    _home()
+    jp = _japan(_account())
+    lower = _twin("Japan, Sep 2026", source="auto")
+    higher = _twin("Japan, Sep 2026", source="auto")
+    Transaction.objects.filter(id=jp[0].id).update(trip=lower)
+    Transaction.objects.filter(id=jp[1].id).update(trip=higher)
+    assert _run() == {**ZERO, "trips_removed": 1, "rows_tagged": 2}
+    assert list(Trip.objects.values_list("id", flat=True)) == [lower.id]
+    assert {_trip_of(r) for r in jp} == {lower.id}
+
+
+def test_more_overlap_beats_more_rows() -> None:
+    _home()
+    jp = _japan(_account())
+    near = _twin("Japan, Sep 2026", source="auto")
+    far = Trip.objects.create(
+        name="Japan, Sep 2026", auto_name="Japan, Sep 2026", start=SEP, end=SEP, source="auto"
+    )
+    Transaction.objects.filter(id__in=[jp[0].id, jp[1].id]).update(trip=far)
+    _run()
+    assert list(Trip.objects.values_list("id", flat=True)) == [near.id]
+    assert {_trip_of(r) for r in jp} == {near.id}
+
+
 def test_open_trip_has_no_end(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(timezone, "localdate", lambda *a, **k: TODAY)
     _home()
