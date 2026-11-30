@@ -1,6 +1,7 @@
 """The core ledger: transactions, how they relate, and how they're categorised."""
 
 import re
+from typing import Any
 
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
@@ -10,6 +11,7 @@ from django.db.models import F, Q
 from ledger.domain.country import country_code
 from ledger.domain.hints import FlowHint
 from ledger.domain.links import Leg, refund_link_errors, transfer_pair_errors
+from ledger.domain.rules import fold
 from spending.constraints import currency_check, reporting_amount_checks
 from spending.money import FX_RATE_DECIMALS, FX_RATE_DIGITS
 
@@ -512,9 +514,24 @@ class Rule(models.Model):
     def __str__(self) -> str:
         return f"Rule {self.pk} (priority {self.priority})"
 
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        self._fold_learned()
+        super().save(*args, **kwargs)
+
     def clean(self) -> None:
+        # Folded before the admin checks constraints, so a clash is a form error.
+        self._fold_learned()
         if self.match_merchant_regex:
             try:
                 re.compile(self.match_merchant_regex)
             except re.error as exc:
                 raise ValidationError({"match_merchant_regex": f"Invalid regex: {exc}"}) from exc
+
+    def _fold_learned(self) -> None:
+        """Store a learned rule's merchant folded, as the review service looks it up.
+
+        Unfolded, the service would miss the rule and create a second one for the merchant.
+        Manual rules keep the text as typed; the stage folds it when matching.
+        """
+        if self.source == self.Source.LEARNED:
+            self.match_merchant_exact = fold(self.match_merchant_exact)
