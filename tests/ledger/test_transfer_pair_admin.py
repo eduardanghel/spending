@@ -9,7 +9,9 @@ from typing import Any
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from connections.models import Account
@@ -149,3 +151,57 @@ def test_editing_a_pair_gives_the_leg_it_lets_go_its_kind_back() -> None:
     assert response.status_code == 302, response.content
     assert _fresh(spare).flow_kind == "transfer"
     assert _fresh(into).flow_kind != "transfer"
+
+
+def _paired(**leg: Any) -> tuple[TransferPair, Transaction, Transaction]:
+    """A manual pair whose legs already have the transfer kind, as `pair_with` leaves them."""
+    out, into = _other_leg(-2500), _other_leg(2500)
+    pair = TransferPair.objects.create(out_txn=out, in_txn=into, method="manual", confidence=1)
+    Transaction.objects.filter(id__in=[out.id, into.id]).update(flow_kind="transfer", **leg)
+    return pair, out, into
+
+
+def test_deleting_a_pair_gives_its_legs_their_kinds_at_once() -> None:
+    # Left as transfers until a sync's window happened to cover them, the legs would stay
+    # out of the spend totals meanwhile.
+    pair, out, into = _paired()
+
+    response = _client().post(
+        reverse("admin:ledger_transferpair_delete", args=[pair.id]), {"post": "yes"}
+    )
+
+    assert response.status_code == 302, response.content
+    assert not TransferPair.objects.exists()
+    assert (_fresh(out).flow_kind, _fresh(into).flow_kind) == ("spend", "income")
+
+
+def test_deleting_pairs_from_the_list_gives_every_leg_its_kind() -> None:
+    first, second = _paired(), _paired()
+
+    response = _client().post(
+        reverse("admin:ledger_transferpair_changelist"),
+        {
+            "action": "delete_selected",
+            "_selected_action": [first[0].id, second[0].id],
+            "post": "yes",
+        },
+    )
+
+    assert response.status_code == 302, response.content
+    assert not TransferPair.objects.exists()
+    for _, out, into in (first, second):
+        assert (_fresh(out).flow_kind, _fresh(into).flow_kind) == ("spend", "income")
+
+
+def test_deleting_a_pair_locks_its_legs_debits_first() -> None:
+    pair, out, into = _paired()
+
+    with CaptureQueriesContext(connection) as ctx:
+        _client().post(reverse("admin:ledger_transferpair_delete", args=[pair.id]), {"post": "yes"})
+
+    locks = [q["sql"] for q in ctx.captured_queries if "FOR UPDATE" in q["sql"]]
+    debits_first = 'ORDER BY "ledger_transaction"."amount" >= 0 ASC, "ledger_transaction"."id" ASC'
+    assert locks and debits_first in locks[0], locks
+    with connection.cursor() as cursor:
+        cursor.execute(locks[0].replace(" FOR UPDATE", "").replace("%", "%%"))
+        assert {r[0] for r in cursor.fetchall()} == {out.id, into.id}

@@ -445,6 +445,12 @@ class TransferPairAdmin(admin.ModelAdmin[TransferPair]):
         released = pair_form.released
         reclassify([*ids, *released, *unlinked, *freed])
 
+    def delete_model(self, request: HttpRequest, obj: TransferPair) -> None:
+        legs.release_pairs(TransferPair.objects.filter(id=obj.id))
+
+    def delete_queryset(self, request: HttpRequest, queryset: QuerySet[TransferPair]) -> None:
+        legs.release_pairs(queryset)
+
 
 class RefundLinkAdminForm(forms.ModelForm[RefundLink]):
     def clean(self) -> dict[str, Any]:
