@@ -1,12 +1,13 @@
 """The refunds stage (spec S4.5): linking, re-runs, stale links, manual wins, netting."""
 
+import contextlib
 import re
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 
 from connections.models import Account, Connection
@@ -26,7 +27,7 @@ from tests.factories import (
     TransactionFactory,
     TransferPairFactory,
 )
-from tests.rowlocks import backend_pid, wait_until_blocked
+from tests.rowlocks import DEBITS_FIRST_LOCK, backend_pid, wait_until_blocked
 
 pytestmark = pytest.mark.django_db
 
@@ -571,54 +572,59 @@ def _locks(queries: list[dict[str, str]]) -> list[str]:
     return [q["sql"] for q in queries if "FOR UPDATE" in q["sql"]]
 
 
-def test_every_lock_in_the_stage_is_taken_in_id_order() -> None:
-    """Rows locked in no fixed order can deadlock against an edit locking the same rows.
+class _Undo(Exception):
+    pass
 
-    The scene reaches every lock the stage takes: a new link, a link gone stale because
-    its row was locked as income, a manual link and an orphaned copy.
+
+def _table(sql: str) -> str:
+    """The table a query reads from, ignoring any subqueries after it."""
+    found = re.match(r'SELECT .*? FROM "(\w+)"', sql)
+    assert found, sql
+    return found.group(1)
+
+
+def _rows_locked_by(sql: str) -> set[int]:
+    """The ids a lock query took, found by running it again without the lock."""
+    with connection.cursor() as cursor:
+        cursor.execute(sql.replace(' FOR UPDATE OF "ledger_transaction"', "").replace("%", "%%"))
+        return {row[0] for row in cursor.fetchall()}
+
+
+def test_the_stage_locks_every_row_in_one_statement_debits_first() -> None:
+    """Rows locked over several statements can deadlock against an edit locking the same
+    rows in one, because a later statement may take a debit after credits.
+
+    The scene reaches every row the stage writes or copies from: a new link, a link gone
+    stale because its row was locked as income, a manual link and an orphaned copy.
     """
     card = _account()
     linked = _purchase(card)
-    _card_credit(card)
-    _purchase(card, -3000, merchant="Synth Chemist")
+    kept = _card_credit(card)
+    bought = _purchase(card, -3000, merchant="Synth Chemist")
     gone = _card_credit(card, 1000, merchant="Synth Chemist")
     _run()
     Transaction.objects.filter(id=gone.id).update(flow_kind="income", flow_kind_locked=True)
     hand = _refund_row(card, 500, merchant="Something Else")
     RefundLink.objects.create(refund_txn=hand, original_txn=linked, method="manual")
-    _refund_row(card, 700, merchant="Orphan", category=_category(), category_source="refund")
+    orphan = _refund_row(
+        card, 700, merchant="Orphan", category=_category(), category_source="refund"
+    )
 
-    with CaptureQueriesContext(connection) as ctx:
+    counts: dict[str, int] = {}
+    # Rolled back, so the lock query can be run again on the rows it saw.
+    with CaptureQueriesContext(connection) as ctx, contextlib.suppress(_Undo), transaction.atomic():
         counts = _run().counts
+        raise _Undo
     assert counts == {"linked": 0, "kept": 1, "removed": 1, "cleared": 1}
 
     locks = _locks(ctx.captured_queries)
-    # purchases first, then candidates, auto links, purchases copied from, stale rows,
-    # hand-linked rows, orphans
-    assert len(locks) == 7, locks
-    assert re.search(rf"\b{linked.id}\b", locks[0]), "purchases are locked before refunds"
-    for sql in locks:
-        assert re.search(r'ORDER BY "ledger_\w+"\."id" ASC FOR UPDATE', sql), sql
-
-
-def test_the_purchases_whose_category_is_copied_are_locked() -> None:
-    """A purchase recategorised while the stage copies from it can't leave a stale copy."""
-    card = _account()
-    auto = _purchase(card)
-    _card_credit(card)
-    hand_bought = _purchase(card, -3000, merchant="Synth Chemist")
-    hand = _refund_row(card, 500, merchant="Something Else")
-    RefundLink.objects.create(refund_txn=hand, original_txn=hand_bought, method="manual")
-
-    with CaptureQueriesContext(connection) as ctx:
-        _run()
-    locked = [
-        sql
-        for sql in _locks(ctx.captured_queries)
-        if re.search(rf"\b{auto.id}\b", sql) and re.search(rf"\b{hand_bought.id}\b", sql)
-    ]
-    assert len(locked) == 1, _locks(ctx.captured_queries)
-    assert 'FROM "ledger_transaction"' in locked[0]
+    rows = [sql for sql in locks if _table(sql) == "ledger_transaction"]
+    assert len(rows) == 1, locks
+    assert re.search(DEBITS_FIRST_LOCK, rows[0]), rows[0]
+    everything = {linked.id, kept.id, bought.id, gone.id, hand.id, orphan.id}
+    assert _rows_locked_by(rows[0]) == everything
+    [links] = [sql for sql in locks if sql not in rows]
+    assert re.search(r'ORDER BY "ledger_refundlink"\."id" ASC FOR UPDATE', links), links
 
 
 def test_linking_clears_the_transfer_item_on_a_row_locked_as_refund() -> None:
@@ -761,32 +767,67 @@ def test_apply_to_similar_and_refunds_run_on_the_same_rows_both_finish(
     assert _fresh(similar).category_id == household.id
 
 
-def test_purchase_deleted_before_its_lock_is_skipped(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+def test_a_purchase_not_locked_up_front_is_left_for_the_next_run(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import logging
+    """A credit that appears between the run's first read and its lock may refund a
+    purchase the run didn't lock. Locking it then would take a debit after credits, so the
+    refund waits for the next run. The purchase may also have been deleted by then."""
+    import ledger.services.refunds as stage
 
+    a = _account()
+    _card_credit(a)  # a candidate, so the run looks for purchases near it
+    other = _account()
+    real_near = stage._purchases_near
+    late: list[Transaction] = []
+
+    def near_then_insert(*args: Any, **kwargs: Any) -> Any:
+        if not late:
+            # Committed by another writer after the run's first read of the candidates.
+            purchase = _purchase(other, merchant="Synth Chemist")
+            refund = _card_credit(other, merchant="Synth Chemist")
+            late.extend([purchase, refund])
+        return real_near(*args, **kwargs)
+
+    monkeypatch.setattr(stage, "_purchases_near", near_then_insert)
+    result = _run()
+    purchase, refund = late
+    assert result.ok
+    assert not RefundLink.objects.filter(refund_txn=refund).exists()
+    assert _fresh(refund).flow_kind == "debt_repayment"
+
+    monkeypatch.setattr(stage, "_purchases_near", real_near)
+    assert _run().counts["linked"] == 1
+    assert RefundLink.objects.get(refund_txn=refund).original_txn_id == purchase.id
+
+
+def test_a_newer_purchase_not_locked_up_front_leaves_the_existing_link_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refund that became a candidate after the run's first read is linked only among the
+    purchases the run locked. A newer purchase it didn't lock would win the match, but then
+    the link it has would be dropped as stale for a purchase it can't use."""
     import ledger.services.refunds as stage
 
     a = _account()
     purchase = _purchase(a)
-    refund = _card_credit(a)
-    from ledger.domain.refunds import link_refunds as real
+    refund = _card_credit(
+        a, flow_kind="income", flow_kind_locked=True, category=_category("Salary")
+    )
+    RefundLink.objects.create(refund_txn=refund, original_txn=purchase, method="auto")
+    _card_credit(_account())  # a candidate elsewhere, so the run looks for purchases
+    real_near = stage._purchases_near
+    newer: list[Transaction] = []
 
-    def link_then_delete(*args: Any, **kwargs: Any) -> Any:
-        links = real(*args, **kwargs)
-        assert links == {refund.id: purchase.id}
-        # A delete that commits between the stage's read and its lock leaves the same
-        # trace on this connection: the purchase it matched is no longer there.
-        Transaction.objects.filter(id=purchase.id).delete()
-        return links
+    def near_then_change(*args: Any, **kwargs: Any) -> Any:
+        if not newer:
+            # Committed by other writers after the run's first read of the candidates.
+            Transaction.objects.filter(id=refund.id).update(flow_kind_locked=False)
+            newer.append(_purchase(a, booked_on=DAY + timedelta(days=1)))
+        return real_near(*args, **kwargs)
 
-    monkeypatch.setattr(stage, "link_refunds", link_then_delete)
-    with caplog.at_level(logging.DEBUG, logger="ledger.services.refunds"):
-        result = link_window(StageContext())
-    assert result.ok
-    assert result.counts["linked"] == 0
-    assert not RefundLink.objects.exists()
-    assert _fresh(refund).flow_kind == "debt_repayment"
-    skipped = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
-    assert skipped == [f"refunds: purchase {purchase.id} of refund {refund.id} is gone"]
+    monkeypatch.setattr(stage, "_purchases_near", near_then_change)
+    counts = _run().counts
+    assert (counts["kept"], counts["removed"]) == (1, 0)
+    assert RefundLink.objects.get(refund_txn=refund).original_txn_id == purchase.id
+    assert _fresh(refund).category_id == purchase.category_id
