@@ -46,7 +46,9 @@ class TransactionsView(ListAPIView[Transaction]):
         summary="List transactions",
         description=(
             "Newest first, 50 a page by default (`limit` up to 100), paged with `cursor`. "
-            "Filter by category, account or trip. `q` searches the merchant and the "
+            "Filter by category, account or trip. A trip also lists refunds of its "
+            "purchases that aren't on a trip themselves, since they net its spend. "
+            "`q` searches the merchant and the "
             "description, though the description itself is never sent. Each row has the "
             "amount in its account's currency, in the reporting currency, and as "
             "originally charged. A malformed `cursor` answers 404 and a bad `limit` or filter "
