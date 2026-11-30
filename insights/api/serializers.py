@@ -7,7 +7,7 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from insights.selectors import BudgetReport, DebtLine, SummaryReport
-from ledger.selectors import SpendBreakdown
+from ledger.selectors import BREAKDOWNS, SpendBreakdown
 from spending.api import MoneyField, MoneyMapField
 
 
@@ -226,7 +226,7 @@ class SpendGroupSerializer(serializers.Serializer[Any]):
 
 class SpendingSerializer(serializers.Serializer[Any]):
     month = serializers.SerializerMethodField()
-    by = serializers.ChoiceField(choices=["merchant", "country"])
+    by = serializers.ChoiceField(choices=list(BREAKDOWNS))
     currency = serializers.CharField()
     total = MoneyField("total", "currency")
     unconverted = serializers.IntegerField()
