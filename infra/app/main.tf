@@ -46,6 +46,14 @@ locals {
 
     APPLE_AUDIENCES    = var.apple_audiences
     APPLE_ALLOWED_SUBS = var.apple_allowed_subs
+
+    # The api builds absolute `next` links from the Host header, so it answers only on
+    # its own hosts (settings refuse to start a deployed api without them). The
+    # deterministic host is built the way iap.tf builds the admin's.
+    ALLOWED_HOSTS = join(",", concat(
+      ["api-${data.google_project.this.number}.${var.region}.run.app"],
+      var.api_extra_hosts,
+    ))
   })
   job_env = merge(local.common_env, {
     DATABASE_URL    = "postgres://${urlencode(google_sql_user.jobs.name)}@127.0.0.1:5432/spending"

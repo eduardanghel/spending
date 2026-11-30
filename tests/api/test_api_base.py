@@ -4,6 +4,7 @@ import datetime as dt
 import re
 import uuid
 from collections.abc import Callable
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -156,6 +157,14 @@ def test_money_field() -> None:
     assert field.read_only
 
 
+@pytest.mark.parametrize("amount", [Decimal("12.50"), Decimal("12"), 12.5, 12.0, True, "12"])
+def test_money_field_refuses_anything_but_an_int(amount: object) -> None:
+    # int() would quietly truncate 12.50 to 12, or pass a float through as whole pence.
+    field = MoneyField("amount", "currency")
+    with pytest.raises(TypeError, match="int minor units"):
+        field.to_representation(SimpleNamespace(amount=amount, currency="GBP"))
+
+
 def test_money_field_with_other_attribute_names() -> None:
     field = MoneyField("amount_gbp", "reporting_currency")
     obj = SimpleNamespace(amount_gbp=5, reporting_currency="GBP", amount=1, currency="USD")
@@ -258,3 +267,33 @@ def test_keyset_schema_describes_the_envelope_and_params() -> None:
     params = {p["name"]: p for p in paginator.get_schema_operation_parameters(None)}  # type: ignore[arg-type]
     assert params["limit"]["schema"]["maximum"] == 100
     assert "cursor" in params
+
+
+@pytest.mark.django_db
+def test_keyset_refuses_a_queryset_the_caller_already_ordered() -> None:
+    # Paging always orders by (booked_on, id), so a caller's own order would be dropped.
+    with pytest.raises(ValueError, match="unordered"):
+        _page(Transaction.objects.order_by("amount"))
+
+
+def _committed_operations() -> dict[str, dict[str, Any]]:
+    doc = yaml.safe_load((Path(__file__).parents[2] / "openapi.yaml").read_text())
+    return {op["operationId"]: op for item in doc["paths"].values() for op in item.values()}
+
+
+def test_schema_tells_the_client_how_each_paged_list_refuses_a_cursor() -> None:
+    # The Swift client restarts a list on either answer, so it needs to know both.
+    ops = _committed_operations()
+    transactions = ops["transactions"]
+    assert "malformed `cursor` answers 404" in transactions["description"]
+    assert "bad `limit` or filter answers 400" in transactions["description"]
+    (cursor,) = [p for p in transactions["parameters"] if p["name"] == "cursor"]
+    assert "404" in cursor["description"]
+    assert "malformed `cursor` or `limit` answers 400" in ops["review"]["description"]
+
+
+def test_schema_says_where_a_thinned_net_worth_series_starts() -> None:
+    assert (
+        "first Sunday on or after the first snapshot"
+        in (_committed_operations()["net_worth"]["description"])
+    )

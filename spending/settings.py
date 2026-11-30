@@ -56,7 +56,19 @@ IAP_AUDIENCE = os.environ.get("IAP_AUDIENCE", "")
 _admin_emails = os.environ.get("ADMIN_EMAILS", "").split(",")
 ADMIN_EMAILS = [e.strip().lower() for e in _admin_emails if e.strip()]
 
-ALLOWED_HOSTS = [h for h in os.environ.get("ALLOWED_HOSTS", "*").split(",") if h]
+
+def resolve_allowed_hosts(env: Mapping[str, str]) -> list[str]:
+    """The hosts Django answers on. A deployed api must name its own: it builds absolute
+    `next` links from the Host header. Everything else may answer on any host: local runs
+    and tests, jobs (which take no HTTP traffic) and the admin, which sits behind IAP."""
+    hosts = [h.strip() for h in env.get("ALLOWED_HOSTS", "").split(",") if h.strip()]
+    deployed = env.get("ENVIRONMENT", "local") in ("staging", "prod")
+    if deployed and resolve_service_role(env) == "api" and (not hosts or "*" in hosts):
+        raise RuntimeError("ALLOWED_HOSTS must name the api's own hosts in staging/prod")
+    return hosts or ["*"]
+
+
+ALLOWED_HOSTS = resolve_allowed_hosts(os.environ)
 CSRF_TRUSTED_ORIGINS = [o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o]
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
@@ -81,6 +93,9 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "spending.middleware.TraceMiddleware",
+    # Before anything reads the Host header, so probes and smoke tests needn't send one
+    # that ALLOWED_HOSTS knows.
+    "spending.middleware.HealthMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",

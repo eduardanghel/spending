@@ -87,3 +87,9 @@ variable "categoriser_location" {
   default     = "eu"
   description = "Vertex AI location the categoriser calls, kept in the EU for data residency."
 }
+
+variable "api_extra_hosts" {
+  type        = list(string)
+  default     = []
+  description = "Hosts the api answers on besides api-<project number>.<region>.run.app, such as its older *.a.run.app URL, which Terraform can't work out. /health answers on any host."
+}

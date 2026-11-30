@@ -49,7 +49,8 @@ class TransactionsView(ListAPIView[Transaction]):
             "Filter by category, account or trip. `q` searches the merchant and the "
             "description, though the description itself is never sent. Each row has the "
             "amount in its account's currency, in the reporting currency, and as "
-            "originally charged."
+            "originally charged. A malformed `cursor` answers 404 and a bad `limit` or filter "
+            "answers 400; either way, start the list again without a cursor."
         ),
     )
     def get(self, request: Request, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]

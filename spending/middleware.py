@@ -6,10 +6,13 @@ import time
 from collections.abc import Callable
 
 from django.http import HttpRequest, HttpResponse
+from django.urls import resolve
 
 from spending.logging import TraceContext, current_trace
 
 request_logger = logging.getLogger("spending.request")
+
+HEALTH_PATH = "/health"
 
 _TRACEPARENT = re.compile(r"00-([0-9a-fA-F]{32})-([0-9a-fA-F]{16})-[0-9a-fA-F]{2}")
 _TRACE_ID = re.compile(r"[0-9a-fA-F]{32}")
@@ -83,3 +86,23 @@ class TraceMiddleware:
             return response
         finally:
             current_trace.reset(token)
+
+
+class HealthMiddleware:
+    """Answers `/health` before anything reads the Host header.
+
+    Cloud Run's startup probe and the deploy smoke test don't necessarily send a host that
+    ALLOWED_HOSTS lists, and the liveness answer holds nothing a forged host could bend.
+    Every other path goes on to Django's host check.
+    """
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        if request.path_info != HEALTH_PATH:
+            return self.get_response(request)
+        match = resolve(request.path_info)
+        request.resolver_match = match
+        response: HttpResponse = match.func(request, *match.args, **match.kwargs)
+        return response

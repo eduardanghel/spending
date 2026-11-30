@@ -2,6 +2,7 @@
 
 import uuid
 from typing import Any
+from urllib.parse import urlparse
 
 import pytest
 
@@ -82,7 +83,7 @@ def test_summary_matches_selector_on_staging(fetch: Fetch, api_token: str) -> No
     raise AssertionError(f"the summary differs from the selector after retries: {shown}")
 
 
-def test_transactions_page_on_staging(fetch: Fetch, api_token: str) -> None:
+def test_transactions_page_on_staging(fetch: Fetch, api_token: str, api_url: str) -> None:
     import datetime as dt
 
     from django.conf import settings
@@ -127,6 +128,11 @@ def test_transactions_page_on_staging(fetch: Fetch, api_token: str) -> None:
         assert first.status == 200, f"page 1 got {first.status}"
         assert len(first.body["results"]) == 2, "page 1 should hold 2 rows"
         assert first.body["next"], "page 1 had no next link"
+        # The link must point back at the service, never at a host the request named.
+        next_host = urlparse(first.body["next"]).netloc
+        assert next_host == urlparse(api_url).netloc, (
+            f"page 1's next link points at {next_host}, not the API at {api_url}"
+        )
 
         # `next` is an absolute URL (built from the request), which fetch takes as it is.
         second = fetch(first.body["next"], headers=headers)

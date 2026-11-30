@@ -243,7 +243,8 @@ paths:
       operationId: net_worth
       description: A series ending today, daily up to a year and weekly (Sundays plus
         today) beyond, plus the latest breakdown by account type and by country, in
-        the reporting currency.
+        the reporting currency. Only `range=all` can run past a year, and then its
+        series starts on the first Sunday on or after the first snapshot.
       summary: Net worth over time
       parameters:
       - in: query
@@ -272,7 +273,8 @@ paths:
       operationId: review
       description: 'Things to confirm or correct: transactions flagged for review
         (`kind` says why), new subscriptions and subscription price rises. `count`
-        is the whole inbox, for the badge.'
+        is the whole inbox, for the badge. A malformed `cursor` or `limit` answers
+        400; start the list again without a cursor.'
       summary: Review inbox
       parameters:
       - in: query
@@ -477,7 +479,8 @@ paths:
         `cursor`. Filter by category, account or trip. `q` searches the merchant and
         the description, though the description itself is never sent. Each row has
         the amount in its account's currency, in the reporting currency, and as originally
-        charged.
+        charged. A malformed `cursor` answers 404 and a bad `limit` or filter answers
+        400; either way, start the list again without a cursor.
       summary: List transactions
       parameters:
       - in: query
@@ -497,7 +500,8 @@ paths:
       - name: cursor
         required: false
         in: query
-        description: Opaque cursor from the previous page's `next` link.
+        description: Opaque cursor from the previous page's `next` link. A malformed
+          one answers 404.
         schema:
           type: string
       - name: limit

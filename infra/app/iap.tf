@@ -14,6 +14,10 @@ locals {
     IAP_AUDIENCE         = "/projects/${data.google_project.this.number}/locations/${var.region}/services/admin"
     ADMIN_EMAILS         = join(",", [for m in var.admin_members : lower(trimprefix(m, "user:"))])
     CSRF_TRUSTED_ORIGINS = "https://admin-${data.google_project.this.number}.${var.region}.run.app"
+
+    # IAP decides who reaches the admin, and its older *.a.run.app host isn't known
+    # here, so it doesn't inherit the api's pinned hosts.
+    ALLOWED_HOSTS = "*"
   })
 }
 

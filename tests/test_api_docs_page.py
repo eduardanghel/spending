@@ -109,6 +109,7 @@ def test_deployed_admin_service_serves_static_files_and_the_others_do_not() -> N
             "SERVICE_ROLE": role,
             "DJANGO_SETTINGS_MODULE": "spending.settings",
             "DJANGO_SECRET_KEY": "test-only",
+            "ALLOWED_HOSTS": "api.example",
             "IAP_AUDIENCE": "/projects/1/locations/europe-west2/services/admin",
         }
         out = subprocess.run(  # noqa: S603  # our own interpreter and a fixed script
