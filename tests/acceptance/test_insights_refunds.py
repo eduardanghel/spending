@@ -282,3 +282,52 @@ def test_recategorising_a_purchase_moves_its_refunds_on_staging(
             Rule.objects.filter(
                 source=Rule.Source.LEARNED, match_merchant_exact=fold(merchant)
             ).delete()
+
+
+def test_admin_category_on_a_linked_refund_survives_a_sync_on_staging(sync_lock: None) -> None:
+    """Eddie's admin choice on a refund stays through the next refunds run (#269)."""
+    from django.utils import timezone
+
+    from ledger.models import RefundLink, Transaction
+    from tests.acceptance.admin_pages import admin_client, open_form
+
+    today = timezone.localdate()
+    merchant = f"Acceptance Shop {new_tag()}"
+    with (
+        synthetic_category("Acceptance Refund Purchase") as bought_as,
+        synthetic_category("Acceptance Refund Mine") as mine,
+        synthetic_account("Refund Admin Category", kind="card") as card,
+    ):
+        purchase = add_transaction(
+            card,
+            amount=-4000,
+            day=today - dt.timedelta(days=10),
+            merchant=merchant,
+            category=bought_as,
+            category_source="manual",
+        )
+        credit = add_transaction(card, amount=1500, day=today, merchant=merchant)
+        run_stages(card.connection_id, *_stages(FIRST_RUN))
+        assert RefundLink.objects.filter(refund_txn=credit, original_txn=purchase).exists(), (
+            "the credit was not linked to its purchase"
+        )
+        got = Transaction.objects.get(id=credit.id)
+        assert (got.category_id, got.category_source) == (bought_as.id, "refund")
+
+        url = f"/admin/ledger/transaction/{credit.id}/change/"
+        with admin_client() as staff:
+            form = open_form(staff, url)
+            response = staff.post(url, {**form, "category": str(mine.id)})
+        assert response.status_code == 302, f"the admin save answered {response.status_code}"
+        got = Transaction.objects.get(id=credit.id)
+        assert (got.category_id, got.category_source) == (mine.id, "manual")
+
+        run_stages(card.connection_id, *_stages(SYNC_RUN))
+
+        assert RefundLink.objects.filter(refund_txn=credit, original_txn=purchase).exists(), (
+            "the sync dropped the refund link"
+        )
+        got = Transaction.objects.get(id=credit.id)
+        assert (got.category_id, got.category_source) == (mine.id, "manual"), (
+            "the sync put the purchase's category back over the admin's"
+        )

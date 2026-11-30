@@ -220,7 +220,11 @@ transfers, flow_kind, categorise, refunds, subscriptions, trips, alerts.
   except `category_source=refund`, which the refunds stage writes), `trip` (trips). A value whose
   source is `manual`, or a row that's `flow_kind_locked` or `trip_locked`, is never
   overwritten by a stage. Review services (`ledger/services/review.py`) are how Eddie's
-  choices are written.
+  choices are written, in the API and the admin alike. A category he picks is `manual`, on
+  a refund too, so no stage replaces it. When he recategorises a purchase, the review
+  service also gives its linked refunds the new category with `category_source=refund`,
+  through `refunds.follow_purchases`, so they move at once instead of after the next sync.
+  That is the one write of `refund` outside the stage, and it uses the stage's own code.
 - **Row locks.** Anything that locks transaction rows takes debits before credits, each in
   id order (`ledger/locking.py`). An edit to a purchase locks it and then its refunds, so
   the refunds stage locks the purchases it may copy from before its candidates. A stage

@@ -517,6 +517,12 @@ class Rule(models.Model):
     def clean(self) -> None:
         # Folded before the admin checks constraints, so a clash is a form error.
         self._fold_learned()
+        if self.source == self.Source.LEARNED and not self.match_merchant_exact:
+            # Blank means "any merchant", so with only an account or amount left to match,
+            # a rule learned from one merchant would categorise every row in that range.
+            raise ValidationError(
+                {"match_merchant_exact": "A learned rule needs a merchant to match."}
+            )
         if self.match_merchant_regex:
             try:
                 re.compile(self.match_merchant_regex)
