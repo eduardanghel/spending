@@ -222,3 +222,63 @@ def test_manual_link_nets_category_spend_on_staging(
             "amount": 3500,
             "currency": settings.REPORTING_CURRENCY,
         }, "the category's month spend did not net the hand-linked refund"
+
+
+def test_recategorising_a_purchase_moves_its_refunds_on_staging(
+    sync_lock: None, fetch: Fetch, api_token: str
+) -> None:
+    """Both an auto-linked and a hand-linked refund follow a PATCH, with no sync between."""
+    from django.utils import timezone
+
+    from ledger.domain.rules import fold
+    from ledger.models import RefundLink, Rule, Transaction
+
+    today = timezone.localdate()
+    merchant = f"Acceptance Shop {new_tag()}"
+    with (
+        synthetic_category("Acceptance Refund Before") as before,
+        synthetic_category("Acceptance Refund After") as after,
+        synthetic_account("Refund Follows", kind="card") as card,
+    ):
+        purchase = add_transaction(
+            card,
+            amount=-5000,
+            day=today - dt.timedelta(days=10),
+            merchant=merchant,
+            category=before,
+            category_source="manual",
+        )
+        auto = add_transaction(card, amount=1500, day=today, merchant=merchant)
+        # A different merchant, so only Eddie's hand link ties it to the purchase.
+        hand = add_transaction(
+            card, amount=1000, day=today, merchant=f"Acceptance Returns {new_tag()}"
+        )
+        manual_refund_link(hand.id, purchase.id)
+        run_stages(card.connection_id, *_stages(FIRST_RUN))
+        assert RefundLink.objects.get(refund_txn=auto).original_txn_id == purchase.id, (
+            "the credit was not linked to its purchase"
+        )
+        for refund in (auto, hand):
+            got = Transaction.objects.get(id=refund.id)
+            assert (got.category_id, got.category_source) == (before.id, "refund")
+
+        try:
+            path = f"/api/v1/transactions/{purchase.id}"
+            resp = fetch(
+                path,
+                headers={"Authorization": f"Bearer {api_token}"},
+                json_body={"category": after.id},
+                method="PATCH",
+            )
+            assert resp.status == 200, f"PATCH {path} got {resp.status}"
+
+            for refund, how in ((auto, "auto"), (hand, "hand")):
+                got = Transaction.objects.get(id=refund.id)
+                assert (got.category_id, got.category_source) == (after.id, "refund"), (
+                    f"the {how}-linked refund kept its old category after the PATCH"
+                )
+        finally:
+            # set_category learns from the purchase's merchant: take that rule away again.
+            Rule.objects.filter(
+                source=Rule.Source.LEARNED, match_merchant_exact=fold(merchant)
+            ).delete()

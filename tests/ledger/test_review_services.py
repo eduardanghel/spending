@@ -1,5 +1,6 @@
 """Resolving review items on transactions, and the rules Eddie's choices teach (spec S4.4)."""
 
+import re
 from decimal import Decimal
 from itertools import count
 from typing import Any
@@ -7,16 +8,23 @@ from typing import Any
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from connections.models import Account, Connection, Institution
-from ledger.models import Category, Rule, Transaction, TransferPair
+from ledger.models import Category, RefundLink, Rule, Transaction, TransferPair
 from ledger.pipeline import StageContext
 from ledger.services.categorise import categorise_window
 from ledger.services.flow import classify_window
-from ledger.services.review import ReviewStale, pair_with, set_category, set_kind
+from ledger.services.review import (
+    ReviewStale,
+    edit_transaction,
+    pair_with,
+    set_category,
+    set_kind,
+)
 from spending.errors import SafeError
 
 pytestmark = pytest.mark.django_db
@@ -629,3 +637,111 @@ def test_admin_add_form_stores_a_learned_rule_folded(client: Client) -> None:
     )
     assert clash.status_code == 200  # the form comes back with the error
     assert Rule.objects.filter(source="learned").count() == 2
+
+
+# --- refunds follow their purchase (#245) ---------------------------------------------------
+
+
+def _refund_of(purchase: Transaction, method: str, **kw: Any) -> Transaction:
+    """A refund linked to the purchase, holding the copy the refunds stage gave it."""
+    fields: dict[str, Any] = {
+        "amount": 200,
+        "flow_kind": "refund",
+        "category_id": purchase.category_id,
+        "category_source": "refund",
+    }
+    fields.update(kw)
+    row = _txn(purchase.account, **fields)
+    RefundLink.objects.create(refund_txn=row, original_txn=purchase, method=method)
+    return row
+
+
+def test_recategorising_a_purchase_moves_its_refunds_at_once(acc: Account) -> None:
+    groceries, dining, gifts = _cat("Groceries"), _cat("Dining"), _cat("Gifts")
+    purchase = _txn(acc, category=groceries, category_source="rule")
+    auto = _refund_of(purchase, "auto")
+    hand = _refund_of(purchase, "manual", merchant="Something Else")
+    mine = _refund_of(purchase, "manual", category_id=gifts.id, category_source="manual")
+    other = _txn(acc, category=groceries, category_source="rule", merchant="Other Shop")
+    unrelated = _refund_of(other, "auto")
+
+    assert set_category(purchase.id, dining.id, require_pending=False) == 1
+
+    for refund in (auto, hand):
+        got = _fresh(refund)
+        assert (got.category_id, got.category_source) == (dining.id, "refund")
+        assert got.updated_at > refund.updated_at
+    assert (_fresh(mine).category_id, _fresh(mine).category_source) == (gifts.id, "manual")
+    assert _fresh(unrelated).category_id == groceries.id
+
+
+def test_refund_of_an_uncategorised_purchase_follows_the_first_choice(acc: Account) -> None:
+    """The model left the purchase in the inbox, and categorised its refund on its own.
+
+    The refunds stage replaces any category but a manual one on a linked refund, so the
+    edit does too: Eddie's choice for the purchase reaches the refund at once.
+    """
+    dining, other = _cat("Dining"), _cat("Other")
+    purchase = _waiting(acc)
+    by_model = _refund_of(purchase, "auto", category_id=other.id, category_source="model")
+    uncategorised = _refund_of(purchase, "manual", category_id=None, category_source="")
+
+    set_category(purchase.id, dining.id)
+
+    for refund in (by_model, uncategorised):
+        got = _fresh(refund)
+        assert (got.category_id, got.category_source) == (dining.id, "refund")
+
+
+def test_apply_to_similar_moves_the_similar_rows_refunds(acc: Account) -> None:
+    groceries, dining = _cat("Groceries"), _cat("Dining")
+    row = _waiting(acc)
+    similar = _txn(acc, category=groceries, category_source="model")
+    refund = _refund_of(similar, "auto", merchant="Corner Grocer Returns")
+
+    assert set_category(row.id, dining.id, apply_to_similar=True) == 2
+
+    assert _fresh(similar).category_id == dining.id
+    got = _fresh(refund)
+    assert (got.category_id, got.category_source) == (dining.id, "refund")
+
+
+def test_admin_edit_of_a_purchase_category_moves_its_refunds(acc: Account) -> None:
+    groceries, dining = _cat("Groceries"), _cat("Dining")
+    purchase = _txn(acc, category=groceries, category_source="rule")
+    refund = _refund_of(purchase, "manual")
+
+    edit_transaction(purchase.id, {"category_id": dining.id})
+    got = _fresh(refund)
+    assert (got.category_id, got.category_source) == (dining.id, "refund")
+
+    # Clearing the purchase's category leaves the refund to the categoriser, as the stage does.
+    edit_transaction(purchase.id, {"category_id": None})
+    got = _fresh(refund)
+    assert (got.category_id, got.category_source) == (None, "")
+
+
+def test_admin_edit_of_other_fields_leaves_the_refunds_alone(acc: Account) -> None:
+    groceries = _cat("Groceries")
+    purchase = _txn(acc, category=groceries, category_source="rule")
+    refund = _refund_of(purchase, "auto")
+    with CaptureQueriesContext(connection) as ctx:
+        edit_transaction(purchase.id, {"description": "synthetic note"})
+    assert not any("ledger_refundlink" in q["sql"] for q in ctx.captured_queries)
+    assert _fresh(refund).updated_at == refund.updated_at
+
+
+def test_refunds_are_locked_in_id_order(acc: Account) -> None:
+    groceries, dining = _cat("Groceries"), _cat("Dining")
+    purchase = _txn(acc, category=groceries, category_source="rule")
+    _refund_of(purchase, "auto")
+    _refund_of(purchase, "manual", merchant="Something Else")
+    with CaptureQueriesContext(connection) as ctx:
+        set_category(purchase.id, dining.id, require_pending=False)
+    refund_locks = [
+        q["sql"]
+        for q in ctx.captured_queries
+        if "FOR UPDATE" in q["sql"] and "ledger_refundlink" in q["sql"]
+    ]
+    assert len(refund_locks) == 1, refund_locks
+    assert re.search(r'ORDER BY "ledger_transaction"\."id" ASC FOR UPDATE', refund_locks[0])

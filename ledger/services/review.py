@@ -21,6 +21,7 @@ from ledger.domain.links import Leg, transfer_pair_errors
 from ledger.domain.rules import RuleSpec, RuleTarget, first_category, fold
 from ledger.models import Category, FlowKind, Rule, Transaction, TransferPair, Trip
 from ledger.services.categorise import CATEGORISED_KINDS, RULE_SOURCES, load_rules
+from ledger.services.refunds import follow_purchases
 from spending.errors import SafeError
 
 logger = logging.getLogger(__name__)
@@ -54,7 +55,8 @@ def set_category(
 
     With `apply_to_similar`, every other row the categorise stage would handle that has the
     same folded merchant gets the category too, through the learned rule, unless a manual
-    rule claims it first. Manual and refund categories are never touched.
+    rule claims it first. Manual and refund categories are never touched, but the refunds
+    linked to a row that changed take its new category, as the refunds stage would give it.
     """
     with transaction.atomic():
         row = _locked(txn_id)
@@ -80,6 +82,7 @@ def set_category(
                 "updated_at",
             ]
         )
+        follow_purchases([row.id])
 
         merchant = fold(row.merchant)
         if not merchant:
@@ -158,7 +161,7 @@ def _apply_to_similar(row: Transaction, merchant: str, rule: Rule) -> int:
     ]
     if not ids:
         return 0
-    return Transaction.objects.filter(id__in=ids).update(
+    changed = Transaction.objects.filter(id__in=ids).update(
         category_id=rule.set_category_id,
         category_source=Transaction.CategorySource.RULE,
         category_rule=rule,
@@ -167,6 +170,8 @@ def _apply_to_similar(row: Transaction, merchant: str, rule: Rule) -> int:
         category_review=False,
         updated_at=timezone.now(),
     )
+    follow_purchases(ids)
+    return changed
 
 
 def _stage_rule(specs: list[RuleSpec], row: Transaction) -> int | None:
@@ -280,6 +285,8 @@ def edit_transaction(txn_id: int, changes: Mapping[str, object]) -> None:
             for name, value in plain.items():
                 setattr(row, name, value)
             row.save(update_fields=[*plain, "updated_at"])
+        if "category_id" in plain:
+            follow_purchases([txn_id])
         if "trip_id" in routed:
             set_trip(txn_id, cast(int | None, routed["trip_id"]))
         if "flow_kind" in routed:

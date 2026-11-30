@@ -13,6 +13,7 @@ subtract euros from pence. Logs and results carry counts only, never transaction
 
 import logging
 from collections import Counter
+from collections.abc import Collection
 from datetime import timedelta
 
 from django.db import transaction
@@ -123,6 +124,35 @@ def _set_refund_kind(row: Transaction) -> bool:
         row.needs_review = False
         changed = True
     return changed
+
+
+def follow_purchases(purchase_ids: Collection[int]) -> int:
+    """Give each purchase's linked refunds its category again, as this stage would.
+
+    For an edit that changed the purchases' categories, run in its transaction after the
+    purchases are locked, so the refunds move with them instead of waiting for a sync. A
+    manual category is kept, and any other is replaced, just as `link_window` does. The
+    refunds are locked in id order. Returns how many changed.
+    """
+    if not purchase_ids:
+        return 0
+    refunds = list(
+        Transaction.objects.filter(refund_of__original_txn_id__in=purchase_ids)
+        .exclude(category_source=Transaction.CategorySource.MANUAL)
+        .annotate(purchase_id=F("refund_of__original_txn_id"))
+        .select_for_update(of=("self",))
+        .order_by("id")
+    )
+    if not refunds:
+        return 0
+    purchases = Transaction.objects.in_bulk({r.purchase_id for r in refunds})
+    changed = [r for r in refunds if _set_category(r, purchases[r.purchase_id])]
+    now = timezone.now()
+    for row in changed:
+        row.updated_at = now
+    if changed:
+        Transaction.objects.bulk_update(changed, _FIELDS)
+    return len(changed)
 
 
 def link_window(ctx: StageContext) -> StageResult:

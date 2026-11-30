@@ -409,7 +409,9 @@ class RefundLink(models.Model):
         Transaction, on_delete=models.CASCADE, related_name="refund_of"
     )
     original_txn = models.ForeignKey(Transaction, on_delete=models.CASCADE, related_name="refunds")
-    # "auto" links belong to the refunds stage; "manual" ones (the admin) are never touched.
+    # "auto" links belong to the refunds stage, which makes, moves and drops them. It never
+    # makes or drops a "manual" one (the admin), but both kinds of refund take a copy of
+    # their purchase's category, from the stage and from any edit to the purchase.
     method = models.CharField(
         max_length=10,
         choices=TransferPair.Method.choices,
