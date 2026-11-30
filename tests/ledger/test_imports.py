@@ -734,6 +734,22 @@ def test_more_imports_and_a_renormalise_keep_the_same_bookings() -> None:
     )
 
 
+def test_overlapping_statements_in_one_file_book_each_booking_once() -> None:
+    data = (FIXTURES / "overlap_in_one.mt940").read_bytes()
+
+    result = import_statement(filename="o.sta", data=data, new_institution="H", now=NOW)
+
+    assert (result.counts["rows"], result.counts["new"]) == (4, 4), result.counts
+    assert _bookings() == [
+        (date(2026, 10, 2), 250000, "REF0101"),
+        (date(2026, 10, 5), -4550, None),
+        (date(2026, 10, 10), -30000, "REF0103"),
+        (date(2026, 10, 12), -1800, None),  # a different booking that reuses REF0102
+    ]
+    normalise(StageContext(since=date(2026, 10, 1)), today=NOW.date())
+    assert Transaction.objects.count() == 4
+
+
 def _other_session() -> psycopg.Connection:
     db = settings.DATABASES["default"]
     return psycopg.connect(
