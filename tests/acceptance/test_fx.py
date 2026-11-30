@@ -10,12 +10,16 @@ from django.core.management import call_command
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.utils import timezone
 
-from tests.acceptance.conftest import NO_BANKS, SyncRun, live_banksync_accounts
+from tests.acceptance.conftest import (
+    NO_BANKS,
+    SETTLE_DAYS,
+    SyncRun,
+    live_banksync_accounts,
+)
 
 PUBLISHED_DAYS = 5
 LOOKBACK_DAYS = 14  # enough to hold five ECB days across a long weekend
 ECB_CURRENCIES = ("EUR", "RON", "USD", "CHF")
-SETTLE_DAYS = 4  # newer rows may still be waiting for their rate to be published
 
 
 def _run_daily() -> None:

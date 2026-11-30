@@ -6,6 +6,7 @@ import datetime as dt
 import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
 
+from tests.acceptance.api_helpers import read, retry
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
     add_raw_transaction,
@@ -17,7 +18,6 @@ from tests.acceptance.insights_data import (
     synthetic_account,
     synthetic_subscription,
 )
-from tests.acceptance.test_api_insights import read, retry
 
 
 def test_subscription_detected_on_staging(db_connection: BaseDatabaseWrapper) -> None:
@@ -96,7 +96,7 @@ def test_subscription_detected_on_staging(db_connection: BaseDatabaseWrapper) ->
             # picking any of them would show: another merchant, the day before, money in, a
             # transfer, a pending row and another currency. They go in after detection so the
             # series itself is unchanged.
-            other_currency = "EUR" if currency != "EUR" else "USD"
+            other_currency = foreign_currency()
             spend = FlowKind.SPEND
             charge(yesterday, -9000, merchant=f"{merchant} Other", flow_kind=spend)
             charge(yesterday - dt.timedelta(days=1), -8000, flow_kind=spend)

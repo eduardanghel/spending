@@ -8,12 +8,11 @@ write while a test runs, so a mismatch is retried before it fails.
 
 import datetime as dt
 import json
-import time
-from collections.abc import Callable
 from typing import Any
 
 import pytest
 
+from tests.acceptance.api_helpers import read, retry
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
     add_debt_terms,
@@ -26,22 +25,8 @@ from tests.acceptance.insights_data import (
     synthetic_trip,
 )
 
-ATTEMPTS = 3
-RETRY_PAUSE_SECONDS = 2
-
 # A real sync can end or recategorise our rows mid-test, and a retry can't undo that.
 pytestmark = pytest.mark.usefixtures("sync_lock")
-
-
-def retry(check: Callable[[], None]) -> None:
-    """Run a check that reads moving data; only the last failure counts."""
-    for attempt in range(ATTEMPTS):
-        try:
-            return check()
-        except AssertionError:
-            if attempt == ATTEMPTS - 1:
-                raise
-            time.sleep(RETRY_PAUSE_SECONDS)
 
 
 def wire(serializer: Any) -> Any:
@@ -51,29 +36,10 @@ def wire(serializer: Any) -> Any:
     return json.loads(JSONRenderer().render(serializer.data))
 
 
-def money_is_int(value: Any, path: str = "body") -> None:
-    """Every `{amount, currency}` in a body has an int amount, so no float slipped in."""
-    if isinstance(value, dict):
-        if "amount" in value and "currency" in value:
-            assert type(value["amount"]) is int, f"{path}.amount {value['amount']!r} is not an int"
-        for key, inner in value.items():
-            money_is_int(inner, f"{path}.{key}")
-    elif isinstance(value, list):
-        for n, inner in enumerate(value):
-            money_is_int(inner, f"{path}[{n}]")
-
-
 def money(amount: int) -> dict[str, Any]:
     from django.conf import settings
 
     return {"amount": amount, "currency": settings.REPORTING_CURRENCY}
-
-
-def read(fetch: Fetch, token: str, path: str) -> Any:
-    resp = fetch(path, headers={"Authorization": f"Bearer {token}"})
-    assert resp.status == 200, f"{path} got {resp.status}"
-    money_is_int(resp.body)
-    return resp.body
 
 
 def test_review_on_staging(fetch: Fetch, api_token: str) -> None:

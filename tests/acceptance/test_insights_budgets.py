@@ -3,6 +3,7 @@
 import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
 
+from tests.acceptance.api_helpers import read, retry
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
     add_raw_transaction,
@@ -83,39 +84,51 @@ def test_budgeted_child_spend_shows_once_on_staging(fetch: Fetch, api_token: str
     """A parent's `unbudgeted` line leaves out what its budgeted child's line already shows.
 
     The categories are new and tagged, so nothing else on staging spends in them and the
-    amounts are exact. The sync lock keeps a real sync from recategorising the rows."""
+    amounts are exact. The sync lock keeps a real sync from recategorising the rows.
+
+    The month is fixed to the one the rows were written in, so a server whose clock has
+    already rolled into the next month still reports that month in full. Each read is
+    retried, so a request that fails around the rollover (or a deploy) doesn't fail the test."""
     from django.utils import timezone
 
     today = timezone.localdate()
-    month = today.replace(day=1)
+    month = f"{today:%Y-%m}"
     with (
         synthetic_category("Acceptance Budget Parent") as parent,
         synthetic_category("Acceptance Budget Kept", parent=parent) as budgeted,
         synthetic_category("Acceptance Budget Loose", parent=parent) as loose,
         synthetic_account("Budget Children") as account,
-        monthly_budget(budgeted, month, 10000),
+        monthly_budget(budgeted, today.replace(day=1), 10000),
     ):
 
         def lines() -> dict[int, dict[str, object]]:
-            resp = fetch(
-                f"/api/v1/budgets?month={month:%Y-%m}",
-                headers={"Authorization": f"Bearer {api_token}"},
-            )
-            assert resp.status == 200, f"/api/v1/budgets got {resp.status}"
-            return {line["category"]["id"]: line for line in resp.body["lines"]}
+            body = read(fetch, api_token, f"/api/v1/budgets?month={month}")
+            assert body["month"] == month, f"asked for {month}, got {body['month']}"
+            return {line["category"]["id"]: line for line in body["lines"]}
 
         def money(minor: int) -> dict[str, object]:
             return {"amount": minor, "currency": account.currency}
 
         # All of the parent's spend sits in its budgeted child: no unbudgeted line.
         add_transaction(account, amount=-3000, day=today, merchant="Shop", category=budgeted)
-        found = lines()
-        assert found[budgeted.id]["spent"] == money(3000)
-        assert parent.id not in found, "the parent showed the budgeted child's spend again"
+
+        def only_the_child() -> None:
+            found = lines()
+            assert budgeted.id in found, "the budgeted child has no line"
+            assert found[budgeted.id]["spent"] == money(3000)
+            assert parent.id not in found, "the parent showed the budgeted child's spend again"
+
+        retry(only_the_child)
 
         # Spend in the other child too: the parent's line is that child's spend only.
         add_transaction(account, amount=-1200, day=today, merchant="Shop", category=loose)
-        found = lines()
-        assert found[budgeted.id]["spent"] == money(3000)
-        line = found[parent.id]
-        assert (line["status"], line["spent"]) == ("unbudgeted", money(1200))
+
+        def child_and_parent() -> None:
+            found = lines()
+            assert budgeted.id in found, "the budgeted child has no line"
+            assert parent.id in found, "the parent has no unbudgeted line"
+            assert found[budgeted.id]["spent"] == money(3000)
+            line = found[parent.id]
+            assert (line["status"], line["spent"]) == ("unbudgeted", money(1200))
+
+        retry(child_and_parent)

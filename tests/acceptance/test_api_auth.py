@@ -12,7 +12,8 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django.db.backends.base.base import BaseDatabaseWrapper
 
-from tests.acceptance.conftest import Fetch, Response, require_env
+from tests.acceptance.admin_api import assert_admin_refused_api, assert_role_has_no_api
+from tests.acceptance.conftest import Fetch, require_env
 
 # Must match `apple_audiences` in infra/envs/staging.tfvars. With it set, the verifier gets past
 # its "not configured" check, so the 401 below comes from checking the signature against
@@ -113,40 +114,6 @@ def test_minted_token_reaches_me_and_reuse_revokes(
         assert after.status == 401, f"the revoked family's new token got {after.status}"
     finally:
         user.delete()
-
-
-def assert_admin_refused_api(resp: Response) -> None:
-    """The live leg: nobody without IAP access reaches /api/v1 on the admin service.
-
-    IAP answers unauthenticated requests itself, so its refusal says nothing about Django's
-    routes; `assert_role_has_no_api` covers those. If the request did reach Django, only a
-    404 shows the API isn't mounted (a 401 would be the API's own auth answering).
-    """
-    headers = {k.lower(): v for k, v in resp.headers.items()}
-    if headers.get("x-goog-iap-generated-response"):
-        assert resp.status in (302, 401, 403), f"IAP answered /api/v1 with {resp.status}"
-    else:
-        assert resp.status == 404, (
-            f"the admin service itself answered /api/v1 with {resp.status}, expected 404"
-        )
-
-
-def assert_role_has_no_api(role: str) -> None:
-    """The routing leg: this image, run with the admin service's role, has no /api/v1."""
-    from django.urls import Resolver404, URLResolver
-    from django.urls.resolvers import RegexPattern
-
-    import spending.urls
-
-    assert role == "admin", f"the admin service runs with SERVICE_ROLE={role!r}, not 'admin'"
-    patterns = spending.urls.build_urlpatterns(role, iap_audience="acceptance")
-    resolver = URLResolver(RegexPattern(r"^/"), patterns)
-    resolver.resolve("/admin/")  # proves the resolver sees the admin's real routes
-    try:
-        match = resolver.resolve("/api/v1/auth/me")
-    except Resolver404:
-        return
-    raise AssertionError(f"the admin's routes serve /api/v1/auth/me ({match.view_name})")
 
 
 def test_admin_service_has_no_api(fetch: Fetch, admin_url: str, django_settings: None) -> None:

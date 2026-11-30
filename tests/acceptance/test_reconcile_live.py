@@ -9,8 +9,12 @@ import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.utils import timezone
 
-from tests.acceptance.conftest import NO_BANKS, SyncRun, live_banksync_accounts
-from tests.acceptance.test_fx import SETTLE_DAYS
+from tests.acceptance.conftest import (
+    NO_BANKS,
+    SETTLE_DAYS,
+    SyncRun,
+    live_banksync_accounts,
+)
 
 
 def test_live_reconcile_last_month(

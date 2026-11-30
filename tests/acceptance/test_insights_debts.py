@@ -5,6 +5,7 @@ import datetime as dt
 import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
 
+from tests.acceptance.api_helpers import read, retry
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
     add_debt_terms,
@@ -13,7 +14,6 @@ from tests.acceptance.insights_data import (
     in_reporting,
     synthetic_account,
 )
-from tests.acceptance.test_api_insights import read, retry
 
 
 def test_debt_view_on_staging(db_connection: BaseDatabaseWrapper) -> None:
