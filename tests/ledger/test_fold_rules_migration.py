@@ -48,3 +48,40 @@ def test_migration_folds_learned_rules_and_switches_off_clashes() -> None:
         MigrationExecutor(connection).migrate(
             MigrationExecutor(connection).loader.graph.leaf_nodes()
         )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_migration_switches_off_a_learned_rule_that_would_match_nothing() -> None:
+    """A whitespace-only merchant folds to "", which breaks `rule_matches_something`.
+
+    Such a rule is switched off with its text unchanged instead. One that also matches on
+    an amount still folds, because it still matches something.
+    """
+    executor = MigrationExecutor(connection)
+    try:
+        executor.migrate(BEFORE)
+        apps = MigrationExecutor(connection).loader.project_state(BEFORE).apps
+        Rule, Category = apps.get_model("ledger", "Rule"), apps.get_model("ledger", "Category")
+        cat = Category.objects.create(name="Synthetic Groceries")
+        blank = Rule.objects.create(source="learned", match_merchant_exact="   ", set_category=cat)
+        ranged = Rule.objects.create(
+            source="learned", match_merchant_exact=" ", match_amount_min=-500, set_category=cat
+        )
+        kept = Rule.objects.create(source="learned", match_merchant_exact="Kiosk", set_category=cat)
+
+        MigrationExecutor(connection).migrate(AFTER)
+        Rule = (
+            MigrationExecutor(connection)
+            .loader.project_state(AFTER)
+            .apps.get_model("ledger", "Rule")
+        )
+        got = {r.pk: (r.match_merchant_exact, r.is_active) for r in Rule.objects.all()}
+        assert got == {
+            blank.pk: ("   ", False),
+            ranged.pk: ("", True),
+            kept.pk: ("kiosk", True),
+        }
+    finally:
+        MigrationExecutor(connection).migrate(
+            MigrationExecutor(connection).loader.graph.leaf_nodes()
+        )

@@ -520,6 +520,10 @@ class Rule(models.Model):
         return f"Rule {self.pk} (priority {self.priority})"
 
     def save(self, *args: Any, **kwargs: Any) -> None:
+        # With `update_fields` that leave out `match_merchant_exact`, the folded value
+        # changes only this instance, not the row. The review service saves that way, but
+        # it finds the rule by its folded merchant, so the row holds it folded already. A
+        # caller saving a rule that may be unfolded must include the field.
         self._fold_learned()
         super().save(*args, **kwargs)
 
