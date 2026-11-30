@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.test import Client
@@ -667,6 +668,53 @@ def test_learned_rule_fold_reports_a_clash_as_a_form_error() -> None:
     clash = Rule(source="learned", match_merchant_exact="Corner Grocer", set_category=groceries)
     with pytest.raises(ValidationError):
         clash.full_clean()
+
+
+@pytest.mark.parametrize("merchant", ["", "   ", "\u00a0\u2003", " \t\n"])
+def test_learned_rule_whose_merchant_folds_to_nothing_is_refused(merchant: str) -> None:
+    """An empty merchant means "any merchant", so a learned rule would match far too much.
+
+    The amount range keeps `rule_matches_something` satisfied, so only `clean` stops it.
+    """
+    groceries = _cat("Groceries")
+    rule = Rule(
+        source="learned",
+        match_merchant_exact=merchant,
+        match_amount_min=-500,
+        set_category=groceries,
+    )
+    with pytest.raises(ValidationError) as caught:
+        rule.full_clean()
+    assert "match_merchant_exact" in caught.value.message_dict
+
+
+def test_manual_rule_with_no_merchant_is_still_allowed() -> None:
+    groceries = _cat("Groceries")
+    rule = Rule(match_merchant_exact="  ", match_amount_min=-500, set_category=groceries)
+    rule.full_clean()
+
+
+def test_admin_add_form_refuses_a_learned_rule_with_no_merchant(client: Client) -> None:
+    groceries = _cat("Groceries")
+    user = get_user_model().objects.create_superuser("staff", "staff@example.com", "pw")
+    client.force_login(user)
+    form = {
+        "match_merchant_regex": "",
+        "match_merchant_exact": "\u2003",
+        "match_amount_min": "-500",
+        "match_amount_max": "",
+        "set_category": str(groceries.id),
+        "set_flow_kind": "",
+        "priority": "0",
+        "source": "learned",
+        "is_active": "on",
+    }
+
+    got = client.post(reverse("admin:ledger_rule_add"), form)
+
+    assert got.status_code == 200  # the form comes back with the error
+    assert "match_merchant_exact" in got.context["adminform"].form.errors
+    assert not Rule.objects.exists()
 
 
 def test_manual_rule_merchant_is_kept_as_typed() -> None:
