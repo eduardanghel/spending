@@ -5,6 +5,8 @@ normaliser added for the same stored file, so the extras are known exactly.
 """
 
 import base64
+import io
+import logging
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -12,6 +14,7 @@ from typing import Any
 
 import pytest
 from django.conf import settings
+from django.core.management import CommandError, call_command
 from django.db.models import F, Sum
 
 from connections.connectors.files.mt940 import Mt940Importer, parse_keeping_copies
@@ -23,6 +26,7 @@ from ledger.services.copies import find_copies, remove_copies
 from ledger.services.imports import ImportResult, import_statement
 from ledger.services.normalise import normalise
 from tests.acceptance.statements import NOW, plant_pre_210_rows
+from tests.ledger.test_imports import held_sync_lock  # noqa: F401 (a fixture)
 
 pytestmark = pytest.mark.django_db
 
@@ -466,3 +470,101 @@ def test_remove_with_nothing_found_does_nothing() -> None:
     removed = remove_copies(find_copies())
     assert removed.counts == {"transactions": 0, "transfer_pairs": 0, "refund_links": 0}
     assert (removed.transfers, removed.flow_kind, removed.refunds) == ({}, {}, {})
+
+
+def _command(*args: str) -> str:
+    out = io.StringIO()
+    call_command("mt940_copies", *args, stdout=out)
+    return out.getvalue()
+
+
+def _planted_pair() -> tuple[ImportResult, list[int], ImportResult, list[int]]:
+    """Both cases on their own connections, each with its planted copies."""
+    first = _import(IN_ONE, "A")
+    second = _import(SHIFTED.replace(b"9300762011623852957", b"5604835012345678009"), "B")
+    return first, plant_pre_210_rows(first.record_id), second, plant_pre_210_rows(second.record_id)
+
+
+def test_the_command_only_reports_unless_told_to_apply() -> None:
+    first, _, second, _ = _planted_pair()
+    before = _rows(first.connection_id) + _rows(second.connection_id)
+
+    out = _command()
+
+    assert out.splitlines() == [
+        f"connection={first.connection_id} files=1 copies=2 held=0 unreadable=False",
+        f"connection={second.connection_id} files=1 copies=1 held=0 unreadable=False",
+        "total connections=2 copies=3 held=0 unreadable=0",
+        "report only: nothing was removed (run with --apply to remove them)",
+    ]
+    assert _rows(first.connection_id) + _rows(second.connection_id) == before
+
+
+def test_the_command_applies_to_the_connections_named() -> None:
+    first, _, second, shifted = _planted_pair()
+
+    out = _command("--connection", str(first.connection_id), "--apply")
+
+    lines = out.splitlines()
+    assert lines[:2] == [
+        f"connection={first.connection_id} files=1 copies=2 held=0 unreadable=False",
+        "total connections=1 copies=2 held=0 unreadable=0",
+    ]
+    assert lines[2] == "removed transactions=2 transfer_pairs=0 refund_links=0"
+    assert lines[3].startswith("transfers pairs_created=0 ")
+    assert lines[4].startswith("flow_kind classified=")
+    assert lines[5].startswith("refunds linked=0 ")
+    assert _bookings(first.connection_id) == IN_ONE_BOOKINGS
+    assert _total(first.connection_id) == 213650
+    assert Transaction.objects.filter(id__in=shifted).count() == 1  # not named, so kept
+
+    _command("--connection", str(second.connection_id), "--connection", "0", "--apply")
+    assert _bookings(second.connection_id) == SHIFTED_BOOKINGS
+    assert _total(second.connection_id) == 240900
+
+
+def test_the_command_logs_counts_only(caplog: pytest.LogCaptureFixture) -> None:
+    _planted_pair()
+    with caplog.at_level(logging.INFO):
+        _command("--apply")
+    text = " ".join(record.getMessage() for record in caplog.records)
+    for content in ("Bakery", "bakery", "4550", "45.50", "45,50", "30000", "Savings"):
+        assert content not in text
+
+
+def test_the_command_refuses_to_apply_while_a_sync_runs(request: pytest.FixtureRequest) -> None:
+    _, in_one, _, _ = _planted_pair()
+    request.getfixturevalue("held_sync_lock")  # another session's sync starts now
+
+    with pytest.raises(CommandError, match="sync"):
+        _command("--apply")
+
+    assert Transaction.objects.filter(id__in=in_one).count() == 2
+
+
+def test_the_command_says_why_it_kept_a_copy_eddie_edited() -> None:
+    first, in_one, _, _ = _planted_pair()
+    copy = Transaction.objects.get(id__in=in_one, amount=-30000)
+    _manual_pair(copy)
+
+    lines = _command("--apply").splitlines()
+
+    assert f"connection={first.connection_id} files=1 copies=1 held=1 unreadable=False" in lines
+    assert "total connections=2 copies=2 held=1 unreadable=0" in lines
+    assert (
+        "kept 1 copies because they carry manual edits (a pair, refund link, category or "
+        "lock); resolve them by hand" in lines
+    )
+    assert "removed transactions=2 transfer_pairs=0 refund_links=0" in lines
+    assert Transaction.objects.filter(id=copy.id).exists()
+
+
+def test_the_command_prints_every_stage_line_even_with_nothing_removed() -> None:
+    _import(IN_ONE)
+    lines = _command("--apply").splitlines()
+    assert lines[-4:] == [
+        "removed transactions=0 transfer_pairs=0 refund_links=0",
+        "transfers (not run)",
+        "flow_kind (not run)",
+        "refunds (not run)",
+    ]

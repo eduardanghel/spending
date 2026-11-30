@@ -65,7 +65,7 @@ touch again - if wrong, rows are missed, never wrongly removed):
     transfer pairs and refund links cascade), then re-run `TransfersStage` and
     `FlowKindStage` unscoped (no connection_ids, so a partner leg on another connection is
     re-paired) over `since`=min, `until`=max of the deleted rows' `booked_on`.
-- [ ] Management command `ledger/management/commands/mt940_copies.py`: `--connection N`
+- [x] Management command `ledger/management/commands/mt940_copies.py`: `--connection N`
   (repeatable), `--apply`. Without `--apply` it prints one line per connection with its
   counts and a total, changes nothing, and says it was a report. With `--apply` it removes
   them and prints the counts removed and the transfer stage's counts. INFO logs hold counts
@@ -80,7 +80,7 @@ touch again - if wrong, rows are missed, never wrongly removed):
   it parses with `parse_keeping_copies`, keys the rows with `statement_rows` +
   `account_keys` against what is stored, and bulk-creates booked `Transaction`s for keys not
   yet stored (only normalise's own columns). Used by unit and acceptance tests.
-- [ ] Adversarial unit tests (`tests/ledger/test_copies.py`): `overlap_in_one` and
+- [x] Adversarial unit tests (`tests/ledger/test_copies.py`): `overlap_in_one` and
   `overlap_shifted` imported, planted, found (exact ids), report-only changes nothing,
   `--apply` leaves exactly the rows and sum of amounts a single current import gives, and a
   later full re-normalise adds and changes nothing. Never removed: an entry repeated on
@@ -88,7 +88,7 @@ touch again - if wrong, rows are missed, never wrongly removed):
   reference; `noref.mt940` and a new fixture if needed); rows of a clean current import;
   rows on a non-mt940 file connection; a connection with a file that no longer parses. A
   transfer pair on a deleted copy is re-made on the surviving row after `--apply`.
-- [ ] Acceptance tests in `tests/acceptance/test_imports.py`: plant both cases through
+- [x] Acceptance tests in `tests/acceptance/test_imports.py`: plant both cases through
   `import_statement` plus `plant_pre_210_rows` in a throwaway, run the command with
   `--connection <throwaway connection>` report-only (finds both, state unchanged), then with
   `--apply` (extras gone, rows and total equal a single import's: 4 rows and 213650 for

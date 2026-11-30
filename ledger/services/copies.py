@@ -40,9 +40,11 @@ from connections.models import Account, ConnectorType, RawRecord
 from ledger.models import RefundLink, Transaction, TransferPair
 from ledger.pipeline import StageContext
 from ledger.services.flow import classify_window
+from ledger.services.imports import SYNC_LOCK
 from ledger.services.normalise import account_keys, row_key, statement_rows
 from ledger.services.refunds import link_window
 from ledger.services.transfers import match_window
+from spending.locks import job_lock
 
 logger = logging.getLogger(__name__)
 
@@ -226,3 +228,13 @@ def remove_copies(report: CopiesReport) -> RemovedCopies:
         counts["refund_links"],
     )
     return RemovedCopies(counts, dict(transfers), dict(flow_kind), dict(relinked))
+
+
+def clean_copies(connection_ids: Sequence[int] = ()) -> tuple[CopiesReport, RemovedCopies] | None:
+    """Find the extra rows and remove them, holding the sync lock so no import or sync
+    writes rows in between. None, with nothing changed, if a sync holds the lock."""
+    with job_lock(SYNC_LOCK) as got:
+        if not got:
+            return None
+        report = find_copies(connection_ids)
+        return report, remove_copies(report)
