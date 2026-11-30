@@ -231,9 +231,10 @@ transfers, flow_kind, categorise, refunds, subscriptions, trips, alerts.
   `unlink_refunds`, and gives the legs, the refunds it unlinked and the purchases it freed
   their kinds at once through `flow.reclassify`. Those rows may lie outside the writer's
   own window, such as a purchase months older than the credit it was linked to. The
-  transfers stage does the same for the pairs it keeps in its window, since pairs made
-  before #299 kept their links. Deleting a pair in the admin (`legs.release_pairs`)
-  likewise gives both legs their kinds at once through `flow.reclassify`.
+  transfers stage does the same for the pairs it keeps in its window, and the
+  `clear_pair_refund_links` command for every pair, since pairs made before #299 kept
+  their links. Deleting a pair in the admin (`legs.release_pairs`) likewise gives both
+  legs their kinds at once through `flow.reclassify`.
 - **Row locks.** Anything that locks transaction rows takes debits before credits, each in
   id order (`DEBITS_FIRST` in `ledger/locking.py`), and takes every row it will write in
   one statement, before it writes. Two statements can't keep that order between them,

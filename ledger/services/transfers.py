@@ -4,11 +4,12 @@ The stage owns the `transfer_ambiguous` review reason and nothing else: it sets 
 ambiguous legs and clears it once a leg is paired or no longer ambiguous. A leg is no
 refund and no purchase, so the auto refund links on the legs it pairs go, as in
 `pair_with`, and so do any left on the older pairs it keeps (pairs made before #299 kept
-them). A leg Eddie linked by hand is his call, so it is never paired or flagged. Logs
-carry no transaction contents.
+them). `clear_pair_links` does the same across all history. A leg Eddie linked by hand is
+his call, so it is never paired or flagged. Logs carry no transaction contents.
 """
 
 from collections.abc import Collection, Iterable
+from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
@@ -22,6 +23,8 @@ from ledger.models import RefundLink, Transaction, TransferPair
 from ledger.pipeline import StageContext, StageResult
 from ledger.services import legs
 from ledger.services.flow import reclassify
+from ledger.services.imports import SYNC_LOCK
+from spending.locks import job_lock
 
 NAME = "transfers"
 _AMBIGUOUS = Transaction.ReviewReason.TRANSFER_AMBIGUOUS.value
@@ -249,3 +252,40 @@ def match_window(ctx: StageContext) -> StageResult:
             id__in=ambiguous, review_reason=_AMBIGUOUS
         ).count()
     return StageResult(NAME, ok=True, counts=counts)
+
+
+@dataclass(frozen=True, slots=True)
+class PairLinks:
+    """What `clear_pair_links` did: counts only."""
+
+    pairs: int  # pairs with a leg it cleared
+    links_removed: int
+    skipped: int  # pairs with a link it left, for a hand link or a locked or unbooked leg
+
+
+def clear_pair_links() -> PairLinks | None:
+    """Drop the auto refund links left on every transfer pair's legs, across all history.
+
+    The stage clears the pairs it keeps in a sync's window, and this clears the rest, for
+    pairs made before #299. Manual pairs count too: a pair is a transfer whoever made it.
+    A pair with a hand link on either leg is left whole, and so is a locked or unbooked
+    leg. Holds the sync lock, so no sync pairs or links rows meanwhile. None, with nothing
+    changed, if a sync holds it.
+    """
+    with job_lock(SYNC_LOCK) as got:
+        if not got:
+            return None
+        with transaction.atomic():
+            pairs = list(TransferPair.objects.values_list("out_txn_id", "in_txn_id"))
+            linked = _linked({i for pair in pairs for i in pair})
+            # A pair with a leg Eddie linked by hand is his to settle, as in the stage.
+            hand = _touched(legs.hand_links(linked))
+            linked -= {i for pair in pairs if hand & set(pair) for i in pair}
+            stale, held = _hold([], also=[], kept=linked)[1:]
+            removed = _clear(stale, held)
+            left = _linked({i for pair in pairs for i in pair})
+    return PairLinks(
+        pairs=sum(1 for pair in pairs if stale & set(pair)),
+        links_removed=removed,
+        skipped=sum(1 for pair in pairs if left & set(pair)),
+    )

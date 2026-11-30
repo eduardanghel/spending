@@ -2,13 +2,18 @@
 
 Before #299 the transfers stage paired legs without dropping their auto refund links, so
 an older pair can still carry them. The stage now clears them on the pairs it keeps in
-its window. It drops only auto links: a hand link, or a category Eddie set, is his call.
+its window, and `clear_pair_refund_links` does the same across all history. Both drop
+only auto links: a hand link, or a category Eddie set, is his call.
 """
 
+import io
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, timedelta
 from typing import Any
 
 import pytest
+from django.core.management import CommandError, call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
@@ -234,3 +239,93 @@ def test_a_leg_locked_after_the_read_keeps_its_links(monkeypatch: pytest.MonkeyP
 
     assert RefundLink.objects.filter(id=stale.debit_link.id).exists()
     assert not RefundLink.objects.filter(id=stale.credit_link.id).exists()
+
+
+# --- the management command ----------------------------------------------------------------
+
+
+def _command() -> list[str]:
+    out = io.StringIO()
+    call_command("clear_pair_refund_links", stdout=out)
+    return out.getvalue().splitlines()
+
+
+@pytest.mark.parametrize("pair_method", ["auto", "manual"])
+def test_the_command_clears_pairs_outside_any_window(pair_method: str) -> None:
+    stale = Stale(pair_method=pair_method)
+
+    lines = _command()
+
+    assert lines == ["pairs=1 links_removed=2 skipped=0"]
+    assert TransferPair.objects.filter(id=stale.pair.id).exists()
+    _assert_cleared(stale)
+
+
+def test_a_second_command_run_has_nothing_to_do() -> None:
+    Stale()
+    _command()
+    before = _state()
+
+    lines = _command()
+
+    assert lines == ["pairs=0 links_removed=0 skipped=0", "nothing to clear"]
+    assert _state() == before
+
+
+def test_the_command_prints_counts_only() -> None:
+    Stale()
+
+    out = "\n".join(_command())
+
+    assert MERCHANT not in out
+    assert "Transfer" not in out
+    assert "5000" not in out and "50.00" not in out
+
+
+def test_the_command_leaves_a_pair_with_a_hand_link_alone() -> None:
+    stale = Stale(link_method="manual")
+    before = _state()
+
+    lines = _command()
+
+    assert lines[0] == "pairs=0 links_removed=0 skipped=1"
+    assert _state() == before
+    assert RefundLink.objects.filter(id=stale.debit_link.id, method="manual").exists()
+
+
+def test_the_command_leaves_a_locked_leg_alone() -> None:
+    stale = Stale()
+    Transaction.objects.filter(id=stale.debit.id).update(flow_kind_locked=True)
+
+    lines = _command()
+
+    assert lines == ["pairs=1 links_removed=1 skipped=1"]
+    assert RefundLink.objects.filter(id=stale.debit_link.id).exists()
+    assert not RefundLink.objects.filter(id=stale.credit_link.id).exists()
+
+
+def test_the_command_leaves_unpaired_rows_alone() -> None:
+    stale = Stale()
+    TransferPair.objects.all().delete()
+    before = _state()
+
+    lines = _command()
+
+    assert lines[0] == "pairs=0 links_removed=0 skipped=0"
+    assert _state() == before
+    assert RefundLink.objects.count() == 2
+    assert _fresh(stale.refund).category_source == "refund"
+
+
+def test_the_command_refuses_while_a_sync_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    Stale()
+
+    @contextmanager
+    def held(name: str, **kw: Any) -> Iterator[bool]:
+        yield False
+
+    monkeypatch.setattr("ledger.services.transfers.job_lock", held)
+
+    with pytest.raises(CommandError, match=r"^a sync holds the sync lock"):
+        _command()
+    assert RefundLink.objects.count() == 2
