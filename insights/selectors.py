@@ -129,12 +129,22 @@ class DebtLine:
     monthly_payment: int | None
     projection: Projection | None
     promo_warning: bool
+    # Each amount above in `reporting_currency` at the current rate: None when the amount
+    # is unknown or there is no rate. `unconverted` counts the ones missing for want of a rate.
+    reporting_currency: str
+    owed_reporting: int | None
+    monthly_payment_reporting: int | None
+    min_payment_reporting: int | None
+    balance_at_promo_end_reporting: int | None
+    total_interest_reporting: int | None
+    unconverted: int
 
 
 def debts(today: date, *, account_ids: Collection[int] | None = None) -> list[DebtLine]:
     """Active cards and loans with a balance, with payoff projections where terms are known.
 
-    Amounts are in each account's own currency. The monthly payment is the average paydown
+    Amounts are in each account's own currency, and each is also converted once into the
+    reporting currency at the current rate. The monthly payment is the average paydown
     over the last three complete months, or the minimum payment when there is no history.
     """
     accounts = Account.objects.filter(
@@ -149,8 +159,11 @@ def debts(today: date, *, account_ids: Collection[int] | None = None) -> list[De
     ).values_list("account_id", "as_of", "amount"):
         by_account.setdefault(account_id, []).append((as_of, amount))
     ends = debt.month_ends(today)
+    listed = list(accounts)
+    reporting = settings.REPORTING_CURRENCY
+    rates = ledger_selectors.current_rates({a.currency for a in listed}, today)
     lines: list[DebtLine] = []
-    for account in accounts:
+    for account in listed:
         points = by_account.get(account.id)
         latest = debt.carried(points, today) if points else None
         if latest is None:
@@ -160,6 +173,15 @@ def debts(today: date, *, account_ids: Collection[int] | None = None) -> list[De
         row = getattr(account, "debt_terms", None)
         terms = row.as_terms() if row else None
         payment = debt.repayment(month_end_owed, terms.min_payment if terms else None)
+        projection = debt.project(owed, terms, payment, today=today) if terms else None
+        originals = (
+            owed,
+            payment,
+            terms.min_payment if terms else None,
+            projection.balance_at_promo_end if projection else None,
+            projection.total_interest if projection else None,
+        )
+        converted = [to_reporting(v, account.currency, rates, reporting) for v in originals]
         lines.append(
             DebtLine(
                 account_id=account.id,
@@ -168,8 +190,15 @@ def debts(today: date, *, account_ids: Collection[int] | None = None) -> list[De
                 owed=owed,
                 terms=terms,
                 monthly_payment=payment,
-                projection=debt.project(owed, terms, payment, today=today) if terms else None,
+                projection=projection,
                 promo_warning=terms is not None and debt.promo_warning(terms, today),
+                reporting_currency=reporting,
+                owed_reporting=converted[0],
+                monthly_payment_reporting=converted[1],
+                min_payment_reporting=converted[2],
+                balance_at_promo_end_reporting=converted[3],
+                total_interest_reporting=converted[4],
+                unconverted=_unconverted(*zip(originals, converted, strict=True)),
             )
         )
     return lines

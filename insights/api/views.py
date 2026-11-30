@@ -206,7 +206,9 @@ class DebtsView(APIView):
         description=(
             "Each active card or loan with a balance: what is owed, its terms and promo end "
             "date, and a payoff "
-            "projection. `promo_warning` is set when a promo rate ends within 60 days."
+            "projection. `promo_warning` is set when a promo rate ends within 60 days. Each "
+            "amount also comes in the reporting currency at the current rate (null when "
+            "there is no rate, which `unconverted` counts)."
         ),
     )
     def get(self, request: Request) -> Response:
