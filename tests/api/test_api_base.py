@@ -267,3 +267,10 @@ def test_keyset_schema_describes_the_envelope_and_params() -> None:
     params = {p["name"]: p for p in paginator.get_schema_operation_parameters(None)}  # type: ignore[arg-type]
     assert params["limit"]["schema"]["maximum"] == 100
     assert "cursor" in params
+
+
+@pytest.mark.django_db
+def test_keyset_refuses_a_queryset_the_caller_already_ordered() -> None:
+    # Paging always orders by (booked_on, id), so a caller's own order would be dropped.
+    with pytest.raises(ValueError, match="unordered"):
+        _page(Transaction.objects.order_by("amount"))

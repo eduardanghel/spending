@@ -67,7 +67,11 @@ class MoneyMapField(serializers.DictField):
 
 class KeysetPagination(BasePagination):
     """Pages newest first by (booked_on, id), as the spec says. The cursor is the last row's
-    pair, so rows that share a date never repeat or drop out between pages."""
+    pair, so rows that share a date never repeat or drop out between pages.
+
+    The paginator owns the order, so the queryset must arrive without an `order_by`; one
+    that has one is refused rather than silently reordered. A malformed cursor is a 404,
+    while a bad `limit` or filter is a 400."""
 
     page_size = 50
     max_page_size = 100
@@ -108,6 +112,8 @@ class KeysetPagination(BasePagination):
     def paginate_queryset(  # type: ignore[override]
         self, queryset: QuerySet[Any], request: Request, view: APIView | None = None
     ) -> list[Any]:
+        if queryset.query.order_by:
+            raise ValueError("KeysetPagination orders by (booked_on, id); pass it unordered.")
         self.request = request
         limit = self.get_limit(request)
         cursor = request.query_params.get(self.cursor_query_param)
