@@ -74,8 +74,7 @@ def test_api_answers_only_on_its_own_hosts(api_url: str, django_settings: None) 
     own = urlparse(api_url).hostname or ""
     assert validate_host(own, hosts), f"the api's own host {own} is not in {hosts}"
     assert not validate_host(FORGED_HOST, hosts), f"{FORGED_HOST} is allowed by {hosts}"
-    # Django logs a refused host at ERROR; this one is on purpose, so keep it out of
-    # Error Reporting.
+    # Django's warning for a refused host would be noise here, since this one is on purpose.
     security_log = logging.getLogger("django.security.DisallowedHost")
     with override_settings(ALLOWED_HOSTS=hosts), _silenced(security_log):
         refused = Client().get("/api/v1/auth/me", HTTP_HOST=FORGED_HOST)

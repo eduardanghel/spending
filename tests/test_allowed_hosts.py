@@ -1,8 +1,12 @@
 """The deployed api answers only on its own hosts, and /health answers on any."""
 
+import json
+import logging
+
 import pytest
 from django.test import Client, override_settings
 
+from spending.logging import JsonFormatter
 from spending.settings import resolve_allowed_hosts
 
 API = "api-123.europe-west2.run.app"
@@ -47,3 +51,27 @@ def test_a_forged_host_is_refused_but_health_still_answers(client: Client) -> No
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
     assert client.get("/api/v1/summary", HTTP_HOST=API).status_code == 401
+
+
+@override_settings(ALLOWED_HOSTS=[API], ROOT_URLCONF="tests.urlconfs.api")
+def test_a_forged_host_is_logged_as_a_warning_without_a_stack(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Every probe with a made-up Host would otherwise open an Error Reporting event: Django
+    # logs it at ERROR with the exception attached, which the formatter turns into one.
+    with caplog.at_level(logging.DEBUG, logger="django.security"):
+        assert client.get("/api/v1/summary", HTTP_HOST="evil.example").status_code == 400
+    (record,) = [r for r in caplog.records if r.name == "django.security.DisallowedHost"]
+    assert (record.levelno, record.levelname) == (logging.WARNING, "WARNING")
+    assert record.exc_info is None
+    payload = json.loads(JsonFormatter().format(record))
+    assert payload["severity"] == "WARNING"
+    assert "stack_trace" not in payload and "@type" not in payload
+    assert "evil.example" in payload["message"]
+
+
+def test_other_security_loggers_keep_their_level(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG, logger="django.security"):
+        logging.getLogger("django.security.SuspiciousSession").error("tampered session")
+    (record,) = [r for r in caplog.records if r.name == "django.security.SuspiciousSession"]
+    assert record.levelno == logging.ERROR
