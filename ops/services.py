@@ -81,7 +81,9 @@ RUNS_PER_DAY = 8
 # were, its late save sets the row back to `started`, which is the truth.
 PENDING_CUTOFF = dt.timedelta(minutes=10)
 # Fixed key for pg_advisory_xact_lock. job_lock's keys come from hashtext(), which is a
-# 32-bit int, so a key above 2**31 can never collide with them.
+# 32-bit int, so a key above 2**31 can't collide with them. The import lock's keys are
+# 64-bit hashtextextended() values, so a clash with those is astronomically unlikely but
+# not impossible. It would only make one wait for the other.
 SYNC_REQUEST_LOCK = 0x73796E635F726571  # "sync_req"
 
 

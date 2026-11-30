@@ -12,7 +12,9 @@ from insights.models import Budget
 from ledger.models import Category
 
 # Fixed key for pg_advisory_xact_lock, held by every budget edit. job_lock's keys come from
-# hashtext(), a 32-bit int, so a key above 2**31 can never collide with them.
+# hashtext(), a 32-bit int, so a key above 2**31 can't collide with them. The import lock's
+# keys are 64-bit hashtextextended() values, so a clash with those is astronomically
+# unlikely but not impossible. It would only make one wait for the other.
 BUDGET_EDIT_LOCK = 0x6275646765747321  # "budgets!"
 
 

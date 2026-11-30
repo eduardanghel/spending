@@ -114,3 +114,16 @@ def test_api_schema_lists_resolve_parameters_and_error_answers(
     answers = {name: set(ops[name]["responses"]) for name in DECLARED_ANSWERS}
     assert answers == DECLARED_ANSWERS
     assert "malformed or unknown id" in ops["review_resolve"]["description"]
+
+
+def test_api_schema_names_the_settable_kind_enum(fetch: Fetch, api_token: str) -> None:
+    # The Swift client takes its type names from the schema, so no generic KindEnum (#262).
+    resp = fetch("/api/v1/schema", headers={"Authorization": f"Bearer {api_token}"})
+    assert resp.status == 200, f"/api/v1/schema got {resp.status}"
+    assert isinstance(resp.body, dict), "the schema didn't come back as JSON"
+    schemas = resp.body["components"]["schemas"]
+    assert "KindEnum" not in schemas, "the staging schema still has KindEnum"
+    assert "SettableFlowKindEnum" in schemas, "the staging schema lacks SettableFlowKindEnum"
+    assert "transfer" not in schemas["SettableFlowKindEnum"]["enum"]
+    kind = schemas["ReviewResolve"]["properties"]["kind"]
+    assert "#/components/schemas/SettableFlowKindEnum" in str(kind), kind
