@@ -147,7 +147,8 @@ class ReviewView(APIView):
         description=(
             "Things to confirm or correct: transactions flagged for review "
             "(`kind` says why), new subscriptions and subscription price rises. `count` is "
-            "the whole inbox, for the badge."
+            "the whole inbox, for the badge. A malformed `cursor` or `limit` answers 400; "
+            "start the list again without a cursor."
         ),
     )
     def get(self, request: Request) -> Response:
@@ -182,7 +183,8 @@ class NetWorthView(APIView):
         description=(
             "A series ending today, daily up to a year and weekly (Sundays plus today) "
             "beyond, plus the latest breakdown by account type and by country, in the "
-            "reporting currency."
+            "reporting currency. Only `range=all` can run past a year, and then its series "
+            "starts on the first Sunday on or after the first snapshot."
         ),
     )
     def get(self, request: Request) -> Response:

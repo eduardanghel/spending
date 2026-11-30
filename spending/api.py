@@ -156,7 +156,10 @@ class KeysetPagination(BasePagination):
                 "name": self.cursor_query_param,
                 "required": False,
                 "in": "query",
-                "description": "Opaque cursor from the previous page's `next` link.",
+                "description": (
+                    "Opaque cursor from the previous page's `next` link. A malformed one "
+                    "answers 404."
+                ),
                 "schema": {"type": "string"},
             },
         ]

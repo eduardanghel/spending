@@ -1,4 +1,7 @@
+import yaml
 from django.db.backends.base.base import BaseDatabaseWrapper
+
+from tests.acceptance.conftest import Fetch
 
 EXPECTED_CONSTRAINTS = {
     # None of these names a currency: the reporting currency is a setting (#101).
@@ -46,3 +49,20 @@ def test_new_constraints_exist_on_staging(db_connection: BaseDatabaseWrapper) ->
         present = {row[0] for row in cursor.fetchall()}
     missing = sorted(EXPECTED_CONSTRAINTS - present)
     assert not missing, f"constraints missing from the database: {missing}"
+
+
+def test_openapi_tells_the_client_about_cursors_and_net_worth_range(
+    fetch: Fetch, api_token: str
+) -> None:
+    # The schema the staging API serves, which the Swift client is generated from.
+    resp = fetch("/api/v1/schema", headers={"Authorization": f"Bearer {api_token}"})
+    assert resp.status == 200, f"/api/v1/schema got {resp.status}"
+    doc = resp.body if isinstance(resp.body, dict) else yaml.safe_load(resp.body)
+    ops = {op["operationId"]: op for item in doc["paths"].values() for op in item.values()}
+    transactions = ops["transactions"]["description"]
+    assert "malformed `cursor` answers 404" in transactions, transactions
+    assert "bad `limit` or filter answers 400" in transactions, transactions
+    review = ops["review"]["description"]
+    assert "malformed `cursor` or `limit` answers 400" in review, review
+    net_worth = ops["net_worth"]["description"]
+    assert "first Sunday on or after the first snapshot" in net_worth, net_worth
