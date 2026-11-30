@@ -28,6 +28,7 @@ from ledger.services import imports as imports_module
 from ledger.services import normalise as normalise_module
 from ledger.services.imports import ImportResult, import_statement
 from ledger.services.normalise import normalise
+from tests.factories import ConnectionFactory, InstitutionFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -225,7 +226,7 @@ def test_connection_and_institution_together_refused() -> None:
 
 
 def test_existing_institution_name_refused() -> None:
-    Institution.objects.create(name="Taken", connector_type="file")
+    InstitutionFactory.create(name="Taken", connector_type="file")
     before = _stored()
     with pytest.raises(StatementError) as exc:
         import_statement(filename="a.sta", data=STATEMENT, new_institution="Taken", now=NOW)
@@ -234,8 +235,7 @@ def test_existing_institution_name_refused() -> None:
 
 
 def test_non_file_connection_refused() -> None:
-    institution = Institution.objects.create(name="Synthetic Bank", connector_type="banksync")
-    banksync = Connection.objects.create(institution=institution, status="active")
+    banksync = ConnectionFactory.create(institution__connector_type="banksync")
     before = _stored()
 
     with pytest.raises(StatementError) as exc:
@@ -253,8 +253,9 @@ def test_unknown_connection_id_refused() -> None:
 
 
 def test_empty_file_connection_chosen() -> None:
-    institution = Institution.objects.create(name="Statements", connector_type="file")
-    home = Connection.objects.create(institution=institution, status="active")
+    home = ConnectionFactory.create(
+        institution__name="Statements", institution__connector_type="file"
+    )
 
     result = import_statement(
         filename="october.sta", data=STATEMENT, connection_id=home.id, now=NOW
@@ -566,7 +567,7 @@ def test_refusal_logged_with_code_format_and_size(caplog: pytest.LogCaptureFixtu
 
 
 def test_conflict_refusal_logs_its_reason(caplog: pytest.LogCaptureFixture) -> None:
-    Institution.objects.create(name="Taken", connector_type="file")
+    InstitutionFactory.create(name="Taken", connector_type="file")
     with (
         caplog.at_level(logging.INFO, logger="ledger.services.imports"),
         pytest.raises(StatementError),
@@ -925,8 +926,7 @@ def _race(monkeypatch: pytest.MonkeyPatch, **targets: dict[str, Any]) -> dict[st
 
 
 def _file_connection(name: str) -> Connection:
-    institution = Institution.objects.create(name=name, connector_type="file")
-    return Connection.objects.create(institution=institution, status="active")
+    return ConnectionFactory.create(institution__name=name, institution__connector_type="file")
 
 
 @pytest.mark.django_db(transaction=True)

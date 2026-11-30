@@ -1,47 +1,35 @@
 from datetime import date
 from decimal import Decimal
-from itertools import count
 from typing import Any
 
 import pytest
 from django.test import override_settings
 
-from connections.models import Account, BalanceSnapshot, Connection, Institution
+from connections.models import Account
 from ledger.models import Transaction
 from ledger.selectors import reconcile
+from tests.factories import AccountFactory, BalanceSnapshotFactory, TransactionFactory
 
 pytestmark = pytest.mark.django_db
 
 START = date(2010, 3, 1)
 END = date(2010, 3, 31)
-_seq = count()
 
 
 def _account(
     *, currency: str = "GBP", active: bool = True, status: str = "active", name: str = "Main"
 ) -> Account:
-    n = next(_seq)
-    institution = Institution.objects.create(
-        name=f"Synthetic Bank {n:03d}", country="GB", connector_type="manual"
-    )
-    connection = Connection.objects.create(institution=institution, status=status)
-    return Account.objects.create(
-        connection=connection,
-        external_id=f"acc-{n}",
-        name=name,
-        type="current",
-        currency=currency,
-        is_active=active,
+    return AccountFactory.create(
+        connection__status=status, name=name, currency=currency, is_active=active
     )
 
 
 def _txn(account: Account, on: date, amount: int, **extra: Any) -> Transaction:
     fields: dict[str, Any] = {
         "account": account,
-        "dedupe_hash": f"h-{next(_seq)}",
         "booked_on": on,
-        "amount": amount,
         "currency": account.currency,
+        "amount": amount,
         "amount_reporting": amount,
         "reporting_currency": "GBP",
         "flow_kind": "spend" if amount < 0 else "income",
@@ -53,11 +41,11 @@ def _txn(account: Account, on: date, amount: int, **extra: Any) -> Transaction:
         and fields["currency"] != fields["reporting_currency"]
     ):
         fields.update(fx_rate=Decimal(1), fx_source="ecb")
-    return Transaction.objects.create(**fields)
+    return TransactionFactory.create(**fields)
 
 
 def _snap(account: Account, as_of: date, amount: int) -> None:
-    BalanceSnapshot.objects.create(
+    BalanceSnapshotFactory.create(
         account=account, as_of=as_of, amount=amount, currency=account.currency
     )
 

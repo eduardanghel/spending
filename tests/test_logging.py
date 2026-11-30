@@ -1,4 +1,3 @@
-import datetime as dt
 import io
 import json
 import logging
@@ -9,9 +8,9 @@ import pytest
 from django.db import IntegrityError, transaction
 
 from connections.models import Account
-from ledger.models import Transaction
 from spending.errors import SafeError
 from spending.logging import JsonFormatter, TraceContext, current_trace, logging_config
+from tests.factories import TransactionFactory
 
 # Built at runtime so the canary never appears in the source lines a traceback prints.
 CANARY = "CANARY" + "-7f3a"
@@ -321,14 +320,7 @@ def test_db_error_message_is_redacted(
 ) -> None:
     try:
         with transaction.atomic():
-            Transaction.objects.create(
-                account=account,
-                dedupe_hash="h",
-                booked_on=dt.date(2026, 11, 1),
-                amount=-100,
-                currency="gbp",
-                merchant=CANARY,
-            )
+            TransactionFactory.create(account=account, currency="gbp", merchant=CANARY)
     except IntegrityError:
         logging.getLogger("tests.redact").exception("boom")
     record = logged()

@@ -12,7 +12,7 @@ from django.db import connection as db_connection
 
 from insights.models import Budget
 from insights.services import budgets as budgets_module
-from ledger.models import Category
+from tests.factories import BudgetFactory, CategoryFactory
 
 OCTOBER = dt.date(2026, 10, 1)
 NOVEMBER = dt.date(2026, 11, 1)
@@ -40,11 +40,9 @@ def _other_session() -> psycopg.Connection:
 def test_two_first_edits_of_an_inheriting_month_both_succeed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    food = Category.objects.create(name="Synthetic food")
-    travel = Category.objects.create(name="Synthetic travel")
-    fun = Category.objects.create(name="Synthetic fun")
+    food, travel, fun = CategoryFactory.create_batch(3)
     for category in (food, travel, fun):
-        Budget.objects.create(category=category, month=OCTOBER, limit=1000, currency="GBP")
+        BudgetFactory.create(category=category, month=OCTOBER, limit=1000, currency="GBP")
 
     # The first edit stops after its copy-in, before it commits, until the second edit is
     # blocked on a database lock (or 3 seconds pass). Without serialising first edits, the

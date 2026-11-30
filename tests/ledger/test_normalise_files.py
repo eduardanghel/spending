@@ -1,8 +1,6 @@
-import hashlib
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from itertools import count
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +15,13 @@ from connections.domain.statements import (
     StatementRow,
     statement_account_id,
 )
-from connections.models import Account, BalanceSnapshot, Connection, Institution, RawRecord
+from connections.models import Account, BalanceSnapshot, Connection, RawRecord
 from ledger.models import Transaction
 from ledger.pipeline import NormaliseError, StageContext
 from ledger.services import failures
 from ledger.services import normalise as normalise_module
 from ledger.services.normalise import normalise
+from tests.factories import AccountFactory, ConnectionFactory, RawRecordFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -30,7 +29,6 @@ TODAY = date(2026, 11, 28)
 NOW = datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
 STATEMENT = (Path(__file__).parents[1] / "fixtures" / "mt940" / "statement.mt940").read_bytes()
 ACCOUNT_ID = statement_account_id("mt940", "CH9300762011623852957")
-_seq = count()
 
 # Two identical fees on one day and no bank references, so only `occurrence` tells
 # them apart.
@@ -48,15 +46,13 @@ NO_REFERENCES = (
 
 
 def _connection(connector_type: str = "file") -> Connection:
-    n = next(_seq)
-    institution = Institution.objects.create(
-        name=f"Synthetic Statements {n}", country="CH", connector_type=connector_type
+    return ConnectionFactory.create(
+        institution__country="CH", institution__connector_type=connector_type
     )
-    return Connection.objects.create(institution=institution, status="active")
 
 
 def _account(connection: Connection, type_: str = "current") -> Account:
-    return Account.objects.create(
+    return AccountFactory.create(
         connection=connection,
         external_id=ACCOUNT_ID,
         name="Account …2957",
@@ -77,14 +73,13 @@ def _record(
     payload = file_payload(
         format=format, filename="october.sta", data=data, since=since, until=until
     )
-    return RawRecord.objects.create(
+    return RawRecordFactory.create(
         connection=connection,
         kind=RawRecord.Kind.FILE,
         payload=payload,
         fetched_at=fetched_at,
         account_external_id="",
         content_hash=payload["sha256"],
-        hash=hashlib.sha256(f"file{next(_seq)}".encode()).hexdigest(),
     )
 
 
@@ -284,14 +279,13 @@ def test_rejected_file_rows_mark_the_connection(monkeypatch: pytest.MonkeyPatch)
 
 def test_transactions_dispatch_by_connector_type() -> None:
     conn = _connection("file")
-    rec = RawRecord.objects.create(
+    rec = RawRecordFactory.create(
         connection=conn,
         kind=RawRecord.Kind.TRANSACTIONS,
         payload={"account_id": "acc_1", "from": "2026-11-01", "to": "2026-11-14", "pages": []},
         fetched_at=NOW,
         account_external_id="acc_1",
         content_hash="c",
-        hash=hashlib.sha256(b"window").hexdigest(),
     )
     with pytest.raises(NormaliseError, match=str(rec.id)):
         _run()

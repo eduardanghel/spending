@@ -4,21 +4,19 @@ import re
 import sys
 from datetime import date
 from decimal import Decimal
-from itertools import count
 from typing import Any
 from unittest.mock import patch
 
 import pytest
-from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
-from connections.models import Account, Connection, Institution
+from connections.models import Account
 from insights.selectors import totals_between
-from ledger.models import Category, RefundLink, Rule, Transaction, TransferPair
+from ledger.models import Category, Rule, Transaction, TransferPair
 from ledger.pipeline import StageContext
 from ledger.services import review
 from ledger.services.categorise import categorise_window
@@ -31,19 +29,20 @@ from ledger.services.review import (
     set_kind,
 )
 from spending.errors import SafeError
+from tests.factories import (
+    AccountFactory,
+    RefundLinkFactory,
+    RuleFactory,
+    TransactionFactory,
+    TransferPairFactory,
+    UserFactory,
+)
 
 pytestmark = pytest.mark.django_db
 
-_seq = count()
-
 
 def _account() -> Account:
-    n = next(_seq)
-    inst = Institution.objects.create(name=f"Synthetic Bank {n}", country="GB", connector_type="x")
-    conn = Connection.objects.create(institution=inst, status="active")
-    return Account.objects.create(
-        connection=conn, external_id=f"acc_{n}", name="Synthetic", type="current", currency="GBP"
-    )
+    return AccountFactory.create()
 
 
 @pytest.fixture
@@ -53,16 +52,12 @@ def acc() -> Account:
 
 def _txn(account: Account, amount: int = -500, **kw: Any) -> Transaction:
     fields: dict[str, Any] = {
-        "account": account,
-        "dedupe_hash": f"h-{next(_seq)}",
         "booked_on": "2026-11-10",
-        "amount": amount,
-        "currency": "GBP",
         "merchant": "Corner Grocer",
         "flow_kind": "spend",
     }
     fields.update(kw)
-    return Transaction.objects.create(**fields)
+    return TransactionFactory.create(account=account, amount=amount, **fields)
 
 
 def _waiting(account: Account, **kw: Any) -> Transaction:
@@ -168,7 +163,7 @@ def test_set_category_interrupted_switch_keeps_rule(acc: Account) -> None:
 
 def test_set_category_never_edits_manual_rule(acc: Account) -> None:
     groceries, dining = _cat("Groceries"), _cat("Dining")
-    manual = Rule.objects.create(
+    manual = RuleFactory.create(
         match_merchant_exact="corner grocer", set_category=groceries, priority=5
     )
     before = Rule.objects.filter(id=manual.id).values().get()
@@ -185,7 +180,7 @@ def test_set_category_never_edits_manual_rule(acc: Account) -> None:
 
 def test_set_category_does_not_reactivate_disabled_learned_rule(acc: Account) -> None:
     groceries = _cat("Groceries")
-    rule = Rule.objects.create(
+    rule = RuleFactory.create(
         source="learned",
         match_merchant_exact="corner grocer",
         set_category=groceries,
@@ -202,7 +197,7 @@ def test_apply_to_similar_reactivates_disabled_learned_rule(acc: Account) -> Non
     # The stage loads only active rules. If the rule stayed off, the next categorise run
     # would clear every row it was just applied to, silently undoing Eddie's bulk choice.
     groceries = _cat("Groceries")
-    rule = Rule.objects.create(
+    rule = RuleFactory.create(
         source="learned",
         match_merchant_exact="corner grocer",
         set_category=groceries,
@@ -252,7 +247,7 @@ def test_learning_ignores_description(acc: Account) -> None:
 
 def test_apply_to_similar_skips_manual_rows(acc: Account) -> None:
     groceries, other_cat, guess = _cat("Groceries"), _cat("Other"), _cat("Guess")
-    old_rule = Rule.objects.create(match_merchant_regex="nothing-like-it", set_category=other_cat)
+    old_rule = RuleFactory.create(match_merchant_regex="nothing-like-it", set_category=other_cat)
     row = _waiting(acc)
     by_rule = _txn(
         acc,
@@ -417,7 +412,7 @@ def test_pair_with_refuses_leg_already_paired(acc: Account) -> None:
     out = _txn(acc, -2500, review_reason="transfer_ambiguous", needs_review=True)
     taken = _txn(other_acc, 2500)
     spare_out = _txn(acc, -2500)
-    TransferPair.objects.create(
+    TransferPairFactory.create(
         out_txn=spare_out, in_txn=taken, method="auto", confidence=Decimal("0.9")
     )
 
@@ -579,13 +574,13 @@ def test_set_kind_missing_row_is_stale() -> None:
 
 def test_one_learned_rule_per_merchant() -> None:
     groceries = _cat("Groceries")
-    Rule.objects.create(
+    RuleFactory.create(
         source="learned", match_merchant_exact="corner grocer", set_category=groceries
     )
     # Manual rules may share the merchant.
-    Rule.objects.create(match_merchant_exact="corner grocer", set_category=groceries)
+    RuleFactory.create(match_merchant_exact="corner grocer", set_category=groceries)
     with pytest.raises(IntegrityError), transaction.atomic():
-        Rule.objects.create(
+        RuleFactory.create(
             source="learned", match_merchant_exact="corner grocer", set_category=groceries
         )
 
@@ -597,7 +592,7 @@ def test_apply_to_similar_leaves_rows_a_manual_rule_categorises(acc: Account) ->
     # A manual rule beats the learned rule in the stage. Pointing its rows at the learned
     # rule would only have the next categorise run move them back, rewriting each row.
     groceries, coffee = _cat("Groceries"), _cat("Coffee")
-    manual = Rule.objects.create(match_merchant_regex=r"^corner", set_category=coffee)
+    manual = RuleFactory.create(match_merchant_regex=r"^corner", set_category=coffee)
     by_manual = _txn(acc, category=coffee, category_source="rule", category_rule=manual)
     # Not categorised yet, but the manual rule would claim it on the next run.
     by_model = _txn(acc, category=groceries, category_source="model")
@@ -624,7 +619,7 @@ def test_apply_to_similar_leaves_rows_a_manual_rule_categorises(acc: Account) ->
 def test_apply_to_similar_then_a_sync_changes_nothing(acc: Account) -> None:
     # A manual rule that doesn't match these rows (wrong account) must not hold them back.
     groceries, coffee = _cat("Groceries"), _cat("Coffee")
-    Rule.objects.create(
+    RuleFactory.create(
         match_merchant_regex=r"^corner", match_account=_account(), set_category=coffee
     )
     similar = _txn(acc, category=coffee, category_source="model")
@@ -665,7 +660,7 @@ def test_learned_rule_saved_unfolded_is_stored_folded_and_reused(acc: Account) -
 
 def test_learned_rule_fold_reports_a_clash_as_a_form_error() -> None:
     groceries = _cat("Groceries")
-    Rule.objects.create(
+    RuleFactory.create(
         source="learned", match_merchant_exact="corner grocer", set_category=groceries
     )
     clash = Rule(source="learned", match_merchant_exact="Corner Grocer", set_category=groceries)
@@ -675,17 +670,17 @@ def test_learned_rule_fold_reports_a_clash_as_a_form_error() -> None:
 
 def test_manual_rule_merchant_is_kept_as_typed() -> None:
     groceries = _cat("Groceries")
-    rule = Rule.objects.create(match_merchant_exact="Corner  Grocer", set_category=groceries)
+    rule = RuleFactory.create(match_merchant_exact="Corner  Grocer", set_category=groceries)
     rule.refresh_from_db()
     assert rule.match_merchant_exact == "Corner  Grocer"
 
 
 def test_admin_add_form_stores_a_learned_rule_folded(client: Client) -> None:
     groceries = _cat("Groceries")
-    Rule.objects.create(
+    RuleFactory.create(
         source="learned", match_merchant_exact="corner grocer", set_category=groceries
     )
-    user = get_user_model().objects.create_superuser("staff", "staff@example.com", "pw")
+    user = UserFactory.create(is_staff=True, is_superuser=True)
     client.force_login(user)
     form = {
         "match_merchant_regex": "",
@@ -724,7 +719,7 @@ def _refund_of(purchase: Transaction, method: str, **kw: Any) -> Transaction:
     }
     fields.update(kw)
     row = _txn(purchase.account, **fields)
-    RefundLink.objects.create(refund_txn=row, original_txn=purchase, method=method)
+    RefundLinkFactory.create(refund_txn=row, original_txn=purchase, method=method)
     return row
 
 

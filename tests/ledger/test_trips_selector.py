@@ -5,44 +5,32 @@
 
 from datetime import date, timedelta
 from decimal import Decimal
-from itertools import count
 from typing import Any
 
 import pytest
 
-from connections.models import Account, Connection, Institution
-from ledger.models import RefundLink, Transaction, Trip
+from connections.models import Account
+from ledger.models import Transaction, Trip
 from ledger.selectors import TripLine, transactions, trips
+from tests.factories import AccountFactory, RefundLinkFactory, TransactionFactory, TripFactory
 
 pytestmark = pytest.mark.django_db
 
 START = date(2026, 9, 1)
 END = date(2026, 9, 7)
-_seq = count()
 
 
 def _account() -> Account:
-    n = next(_seq)
-    inst = Institution.objects.create(
-        name=f"Synthetic Bank {n}", country="GB", connector_type="file"
-    )
-    connection = Connection.objects.create(institution=inst, status="active")
-    return Account.objects.create(
-        connection=connection, external_id=f"acc_{n}", name="Synthetic", type="card", currency="GBP"
-    )
+    return AccountFactory.create(type=Account.Type.CARD)
 
 
 def _trip(name: str = "Japan, Sep 2026", start: date = START, end: date = END) -> Trip:
-    return Trip.objects.create(name=name, start=start, end=end, countries=["JP"], source="manual")
+    return TripFactory.create(name=name, start=start, end=end, countries=["JP"], source="manual")
 
 
 def _txn(account: Account, amount: int, day: date, **kw: Any) -> Transaction:
     fields: dict[str, Any] = {
-        "account": account,
-        "dedupe_hash": f"h-{next(_seq)}",
         "booked_on": day,
-        "amount": amount,
-        "currency": "GBP",
         "amount_reporting": amount,
         "reporting_currency": "GBP",
         "fx_source": "none",
@@ -51,12 +39,12 @@ def _txn(account: Account, amount: int, day: date, **kw: Any) -> Transaction:
         "flow_kind": "spend" if amount < 0 else "refund",
     }
     fields.update(kw)
-    return Transaction.objects.create(**fields)
+    return TransactionFactory.create(account=account, amount=amount, **fields)
 
 
 def _refund(purchase: Transaction, amount: int, day: date, **kw: Any) -> Transaction:
     row = _txn(purchase.account, amount, day, **kw)
-    RefundLink.objects.create(refund_txn=row, original_txn=purchase, method="auto")
+    RefundLinkFactory.create(refund_txn=row, original_txn=purchase, method="auto")
     return row
 
 
@@ -85,7 +73,7 @@ def test_manual_link_nets_like_an_auto_one() -> None:
     card, trip = _account(), _trip()
     hotel = _txn(card, -50000, START, trip=trip)
     row = _txn(card, 5000, END + timedelta(days=3), merchant="Synth Ryokan Refunds")
-    RefundLink.objects.create(refund_txn=row, original_txn=hotel, method="manual")
+    RefundLinkFactory.create(refund_txn=row, original_txn=hotel, method="manual")
     assert _line(trip).spend == 45000
 
 
@@ -181,7 +169,7 @@ def test_list_includes_a_manually_linked_refund() -> None:
     card, trip = _account(), _trip()
     hotel = _txn(card, -50000, START, trip=trip)
     row = _txn(card, 5000, END + timedelta(days=3), merchant="Synth Ryokan Refunds")
-    RefundLink.objects.create(refund_txn=row, original_txn=hotel, method="manual")
+    RefundLinkFactory.create(refund_txn=row, original_txn=hotel, method="manual")
     assert _listed(trip) == {hotel.pk, row.pk}
 
 

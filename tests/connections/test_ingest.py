@@ -10,6 +10,7 @@ from connections.connectors.base import AccountInfo, ConnectorError, RawPayload,
 from connections.domain.raw import content_hash
 from connections.models import Account, Connection, Institution, RawRecord
 from connections.services.ingest import ingest_connection, store_raw
+from tests.factories import AccountFactory, ConnectionFactory, InstitutionFactory
 from tests.fakes.connector import FakeConnector
 
 pytestmark = pytest.mark.django_db
@@ -21,12 +22,12 @@ FETCHED = datetime(2026, 11, 28, 10, 0, tzinfo=UTC)
 
 
 def _institution(name: str) -> Institution:
-    return Institution.objects.create(name=name, country="GB", connector_type="banksync")
+    return InstitutionFactory.create(name=name, connector_type="banksync")
 
 
 @pytest.fixture
 def connection() -> Connection:
-    return Connection.objects.create(institution=_institution("Synthetic Bank A"), status="active")
+    return ConnectionFactory.create(institution=_institution("Synthetic Bank A"))
 
 
 def _txns(
@@ -231,7 +232,7 @@ def test_same_content_for_another_account_or_kind_is_stored(connection: Connecti
 
 
 def test_same_content_for_another_connection_is_stored(connection: Connection) -> None:
-    other = Connection.objects.create(institution=_institution("Synthetic Bank B"), status="active")
+    other = ConnectionFactory.create(institution=_institution("Synthetic Bank B"))
     payload: dict[str, Any] = {"balances": []}
     assert store_raw(connection, _raw(payload, FETCHED))
     assert store_raw(other, _raw(payload, FETCHED))
@@ -279,12 +280,10 @@ def test_ingest_passes_window_dates_to_the_connector(connection: Connection) -> 
 
 
 def test_since_fetches_one_window_and_leaves_history_start(connection: Connection) -> None:
-    Account.objects.create(
+    AccountFactory.create(
         connection=connection,
         external_id="acc-1",
         name="Synthetic current",
-        type="current",
-        currency="GBP",
         history_start=date(2026, 6, 1),
     )
     fake = FakeConnector(accounts=[_current()], windows={"acc-1": _one_row_per_window})
@@ -314,12 +313,11 @@ def test_unknown_account_type_is_inactive(
 
 
 def test_existing_account_type_is_never_overwritten(connection: Connection) -> None:
-    Account.objects.create(
+    AccountFactory.create(
         connection=connection,
         external_id="acc-1",
         name="Old name",
         type="savings",
-        currency="GBP",
         is_active=False,
     )
     info = AccountInfo("acc-1", "New name", "EUR", type="card")
@@ -332,12 +330,11 @@ def test_existing_account_type_is_never_overwritten(connection: Connection) -> N
 def test_reactivated_unknown_account_is_fetched_and_keeps_admin_type(
     connection: Connection,
 ) -> None:
-    Account.objects.create(
+    AccountFactory.create(
         connection=connection,
         external_id="acc-1",
         name="Synthetic",
         type="broker",
-        currency="GBP",
         is_active=True,
     )
     info = AccountInfo("acc-1", "Synthetic", "GBP", type=None, raw_type="joint_pot")
@@ -349,9 +346,7 @@ def test_reactivated_unknown_account_is_fetched_and_keeps_admin_type(
 
 
 def test_account_missing_from_listing_is_not_fetched(connection: Connection) -> None:
-    Account.objects.create(
-        connection=connection, external_id="gone", name="Gone", type="current", currency="GBP"
-    )
+    AccountFactory.create(connection=connection, external_id="gone", name="Gone")
     fake = FakeConnector(accounts=[_current()], windows={"acc-1": _one_row_per_window})
     ingest_connection(connection, fake, today=TODAY, since=None)
     assert {c[1][0] for c in fake.calls if c[0] == "fetch_transactions"} == {"acc-1"}

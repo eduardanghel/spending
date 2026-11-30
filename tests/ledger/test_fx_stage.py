@@ -7,7 +7,6 @@ import re
 from collections.abc import Iterable
 from datetime import date, timedelta
 from decimal import Decimal
-from itertools import count
 from pathlib import Path
 from typing import Any
 
@@ -18,12 +17,18 @@ from django.utils import timezone
 from iso4217 import Currency
 
 from connections.connectors.frankfurter import BASE_URL
-from connections.models import Account, BalanceSnapshot, Connection, Institution
+from connections.models import Account, BalanceSnapshot
 from ledger.models import FxRate, Transaction
 from ledger.pipeline import StageContext
 from ledger.services.fx import convert_to_reporting, ensure_rates
 from ledger.stages import FxRatesTask, FxStage
 from ops import stages
+from tests.factories import (
+    AccountFactory,
+    BalanceSnapshotFactory,
+    FxRateFactory,
+    TransactionFactory,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -31,28 +36,18 @@ ROOT = Path(__file__).resolve().parents[2]
 FRI = date(2026, 11, 20)
 SAT = date(2026, 11, 21)
 MON = date(2026, 11, 23)
-_seq = count()
 
 
 # --- fixtures ---------------------------------------------------------------------------
 
 
 def _account(currency: str = "GBP") -> Account:
-    n = next(_seq)
-    institution = Institution.objects.create(
-        name=f"Synthetic Bank {n}", country="GB", connector_type="banksync"
-    )
-    connection = Connection.objects.create(institution=institution, status="active")
-    return Account.objects.create(
-        connection=connection, external_id=f"acc_{n}", name="Synthetic", type="current",
-        currency=currency,
-    )  # fmt: skip
+    return AccountFactory.create(currency=currency)
 
 
 def _txn(account: Account, amount: int, currency: str, booked_on: date, **kw: Any) -> Transaction:
-    return Transaction.objects.create(
+    return TransactionFactory.create(
         account=account,
-        dedupe_hash=f"hash-{next(_seq)}",
         booked_on=booked_on,
         amount=amount,
         currency=currency,
@@ -182,7 +177,7 @@ def test_changing_the_reporting_currency_reconverts() -> None:
     )  # fmt: skip
     gbp = _txn(acc, -1001, "GBP", FRI, amount_reporting=-1001, reporting_currency="GBP",
                fx_source="none")  # fmt: skip
-    snap = BalanceSnapshot.objects.create(
+    snap = BalanceSnapshotFactory.create(
         account=acc, as_of=FRI, amount=1001, currency="GBP", amount_reporting=1001,
         reporting_currency="GBP",
     )  # fmt: skip
@@ -390,7 +385,7 @@ def test_a_windowed_rerun_counts_only_the_rows_it_changes() -> None:
     ecb = [_txn(acc, -1250, "EUR", FRI), _txn(acc, -2500, "EUR", FRI)]
     same = [_txn(acc, -999, "GBP", FRI), _txn(acc, -500, "GBP", FRI)]
     snaps = [
-        BalanceSnapshot.objects.create(account=a, as_of=FRI, amount=100000, currency=a.currency)
+        BalanceSnapshotFactory.create(account=a, as_of=FRI, amount=100000, currency=a.currency)
         for a in (_account("EUR"), _account("GBP"))
     ]
     _seed("EUR", "GBP", "0.8341500000", FRI - timedelta(days=7), MON)
@@ -414,7 +409,7 @@ def test_fetch_only_missing_days() -> None:
     row = _txn(acc, 1000, "EUR", thu)
     # Cached: Thu 19th, Fri 20th and Thu 26th. Missing: Mon 23rd to Wed 25th.
     for day in (date(2026, 11, 19), FRI, thu):
-        FxRate.objects.create(date=day, currency="EUR", quote_currency="GBP", rate=Decimal("0.83"))
+        FxRateFactory.create(date=day, currency="EUR", quote_currency="GBP", rate=Decimal("0.83"))
     days = [MON, date(2026, 11, 24), date(2026, 11, 25)]
     frankfurter = Frankfurter(
         [q for d in days for q in (_quote(d, "GBP", "0.84"), _quote(d, "USD", "1.05"))]
@@ -474,9 +469,9 @@ def test_frankfurter_down_fails_stage_but_converts_same_currency_rows(
 
 def test_snapshots_converted_too() -> None:
     acc = _account("EUR")
-    eur = BalanceSnapshot.objects.create(account=acc, as_of=FRI, amount=100000, currency="EUR")
-    gbp = BalanceSnapshot.objects.create(account=acc, as_of=SAT, amount=5000, currency="GBP")
-    sat = BalanceSnapshot.objects.create(
+    eur = BalanceSnapshotFactory.create(account=acc, as_of=FRI, amount=100000, currency="EUR")
+    gbp = BalanceSnapshotFactory.create(account=acc, as_of=SAT, amount=5000, currency="GBP")
+    sat = BalanceSnapshotFactory.create(
         account=_account("EUR"), as_of=SAT, amount=-2000, currency="EUR"
     )
     _seed("EUR", "GBP", "0.83415", FRI - timedelta(days=7), FRI)
@@ -495,9 +490,7 @@ def test_only_the_named_connections_are_converted() -> None:
     mine, other = _account(), _account()
     mine_rows = [_txn(mine, -100, "GBP", FRI), _txn(mine, -1250, "EUR", FRI)]
     other_rows = [_txn(other, -100, "GBP", FRI), _txn(other, -1250, "EUR", FRI)]
-    other_snap = BalanceSnapshot.objects.create(
-        account=other, as_of=FRI, amount=100, currency="GBP"
-    )
+    other_snap = BalanceSnapshotFactory.create(account=other, as_of=FRI, amount=100, currency="GBP")
     _seed("EUR", "GBP", "0.83415", FRI - timedelta(days=7), MON)
     ok, counts = _run(_no_fetch(), MON, connection_ids=(mine.connection_id,))
     assert ok
@@ -515,7 +508,7 @@ def test_a_windowed_run_still_converts_unconverted_rows_before_the_window() -> N
     in_window = _txn(mine, -1250, "EUR", FRI)
     done = _txn(mine, -100, "GBP", old, amount_reporting=-100, reporting_currency="GBP")
     foreign_before = _txn(other, -1250, "EUR", old)
-    snap = BalanceSnapshot.objects.create(account=mine, as_of=old, amount=100000, currency="EUR")
+    snap = BalanceSnapshotFactory.create(account=mine, as_of=old, amount=100000, currency="EUR")
     _seed("EUR", "GBP", "0.83415", old - timedelta(days=7), MON)
     ok, counts = _run(_no_fetch(), MON, connection_ids=(mine.connection_id,), since=FRI, until=MON)
     assert ok

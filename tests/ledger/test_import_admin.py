@@ -3,7 +3,6 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import InMemoryUploadedFile, SimpleUploadedFile
 from django.test import Client, override_settings
 from django.utils.html import escape
@@ -13,6 +12,7 @@ from connections.models import Connection, ConnectorType, Institution, RawRecord
 from ledger.forms import GENERIC_IMPORT_ERROR, IMPORT_ERRORS
 from ledger.models import Transaction
 from ledger.services.imports import ImportResult
+from tests.factories import ConnectionFactory, UserFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -22,7 +22,7 @@ FIXTURES = Path(__file__).parent.parent / "fixtures" / "mt940"
 
 @pytest.fixture
 def staff(client: Client) -> Client:
-    user = get_user_model().objects.create_superuser("staff", "staff@example.com", "pw")
+    user = UserFactory.create(is_staff=True, is_superuser=True)
     client.force_login(user)
     return client
 
@@ -32,8 +32,11 @@ def _upload(name: str) -> SimpleUploadedFile:
 
 
 def _connection(name: str, connector_type: str = ConnectorType.FILE) -> Connection:
-    institution = Institution.objects.create(name=name, country="CH", connector_type=connector_type)
-    return Connection.objects.create(institution=institution, status="active")
+    return ConnectionFactory.create(
+        institution__name=name,
+        institution__country="CH",
+        institution__connector_type=connector_type,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -205,7 +208,7 @@ def test_a_card_file_of_only_pending_rows_says_so(staff: Client) -> None:
 
 
 def test_staff_without_add_permission_is_403(client: Client) -> None:
-    user = get_user_model().objects.create_user("viewer", "v@example.com", "pw", is_staff=True)
+    user = UserFactory.create(is_staff=True)
     client.force_login(user)
     assert client.get(URL).status_code == 403
 

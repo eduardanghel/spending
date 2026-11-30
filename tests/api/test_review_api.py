@@ -11,6 +11,7 @@ from insights.models import Subscription
 from insights.selectors import review_count, review_items
 from ledger.models import Transaction
 from tests.api.conftest import CheckedClient
+from tests.factories import FxRateFactory, SubscriptionFactory
 
 pytestmark = [pytest.mark.django_db, pytest.mark.urls("tests.urlconfs.api")]
 
@@ -18,13 +19,8 @@ MakeTxn = Callable[..., Transaction]
 
 
 def _sub(merchant: str, last_seen: dt.date) -> Subscription:
-    return Subscription.objects.create(
-        merchant=merchant,
-        interval_days=30,
-        typical_amount=999,
-        currency="GBP",
-        last_seen=last_seen,
-        status=Subscription.Status.NEW,
+    return SubscriptionFactory.create(
+        merchant=merchant, last_seen=last_seen, status=Subscription.Status.NEW
     )
 
 
@@ -79,17 +75,7 @@ def test_review_bad_limit_is_400(limit: str, api_client: CheckedClient) -> None:
 
 
 def test_review_limit_is_capped(api_client: CheckedClient) -> None:
-    Subscription.objects.bulk_create(
-        Subscription(
-            merchant=f"cap{n}",
-            interval_days=30,
-            typical_amount=100,
-            currency="GBP",
-            last_seen=dt.date(2026, 11, 1),
-            status=Subscription.Status.NEW,
-        )
-        for n in range(105)
-    )
+    SubscriptionFactory.create_batch(105, typical_amount=100, status=Subscription.Status.NEW)
     body: dict[str, Any] = api_client.get("/api/v1/review", {"limit": 1000}).json()
     assert len(body["results"]) == 100
     assert body["next"] is not None and body["count"] == 105
@@ -100,10 +86,8 @@ def test_review_items_carry_reporting_amounts(make_txn: MakeTxn, api_client: Che
 
     from django.utils import timezone
 
-    from ledger.models import FxRate
-
     today = timezone.localdate()
-    FxRate.objects.create(date=today, currency="EUR", quote_currency="GBP", rate=Decimal("0.85"))
+    FxRateFactory.create(date=today, rate=Decimal("0.85"))
     make_txn(
         booked_on=dt.date(2026, 11, 8),
         amount=-1000,
@@ -116,17 +100,15 @@ def test_review_items_carry_reporting_amounts(make_txn: MakeTxn, api_client: Che
         needs_review=True,
         flow_kind="spend",
     )
-    Subscription.objects.create(
+    SubscriptionFactory.create(
         merchant="away",
-        interval_days=30,
         typical_amount=1250,
         currency="EUR",
         last_seen=dt.date(2026, 11, 7),
         status=Subscription.Status.NEW,
     )
-    Subscription.objects.create(
+    SubscriptionFactory.create(
         merchant="francs",
-        interval_days=30,
         typical_amount=900,
         currency="CHF",
         last_seen=dt.date(2026, 11, 6),

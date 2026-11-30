@@ -9,8 +9,13 @@ from django.http import HttpRequest
 from django.test import Client, RequestFactory
 
 from connections.admin import AccountAdmin, InstitutionAdmin
-from connections.models import Account, Connection, ConnectorType, Institution
-from insights.models import ManualValuation
+from connections.models import Account, ConnectorType, Institution
+from tests.factories import (
+    AccountFactory,
+    ConnectionFactory,
+    InstitutionFactory,
+    ManualValuationFactory,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -20,15 +25,12 @@ def _request() -> HttpRequest:
 
 
 def _institution(connector_type: str = ConnectorType.MANUAL) -> Institution:
-    return Institution.objects.create(
-        name="Synthetic Pension Co", country="GB", connector_type=connector_type
-    )
+    return InstitutionFactory.create(name="Synthetic Pension Co", connector_type=connector_type)
 
 
 def _account(institution: Institution) -> Account:
-    connection = Connection.objects.create(institution=institution, status="active")
-    return Account.objects.create(
-        connection=connection, external_id="ext-1", name="Pot", type="pension", currency="GBP"
+    return AccountFactory.create(
+        connection__institution=institution, external_id="ext-1", name="Pot", type="pension"
     )
 
 
@@ -44,7 +46,7 @@ def test_connector_type_is_editable_on_an_institution_without_connections() -> N
 
 def test_connector_type_is_read_only_once_the_institution_has_a_connection() -> None:
     institution = _institution()
-    Connection.objects.create(institution=institution, status="active")
+    ConnectionFactory.create(institution=institution)
     model_admin = InstitutionAdmin(Institution, admin.site)
     assert "connector_type" in model_admin.get_readonly_fields(_request(), institution)
 
@@ -53,7 +55,7 @@ def test_connector_type_change_is_ignored_through_the_admin_once_connected(clien
     user = get_user_model().objects.create_superuser("staff", "staff@example.com", "pw")
     client.force_login(user)
     institution = _institution()
-    Connection.objects.create(institution=institution, status="active")
+    ConnectionFactory.create(institution=institution)
     response = client.post(
         f"/admin/connections/institution/{institution.pk}/change/",
         {
@@ -79,7 +81,7 @@ def test_currency_is_editable_on_an_account_without_valuations() -> None:
 
 def test_currency_is_read_only_on_an_account_with_valuations() -> None:
     account = _account(_institution())
-    ManualValuation.objects.create(
+    ManualValuationFactory.create(
         account=account, as_of=dt.date(2026, 10, 31), amount=100, currency="GBP"
     )
     model_admin = AccountAdmin(Account, admin.site)

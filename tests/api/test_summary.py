@@ -3,17 +3,16 @@ from typing import Any
 
 import pytest
 
-from connections.models import Account, Connection, Institution
-from insights.models import Budget, Subscription
+from connections.models import Account
 from insights.selectors import month_summary, review_count
-from ledger.models import Category, Transaction
+from ledger.models import Category
 from tests.api.conftest import CheckedClient
+from tests.factories import BudgetFactory, CategoryFactory, SubscriptionFactory, TransactionFactory
 
 pytestmark = [pytest.mark.django_db, pytest.mark.urls("tests.urlconfs.api")]
 
 TODAY = dt.date(2026, 11, 20)
 MONTH = dt.date(2026, 11, 1)
-_n = 0
 
 
 @pytest.fixture(autouse=True)
@@ -21,37 +20,22 @@ def _today(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("insights.api.views.timezone.localdate", lambda: TODAY)
 
 
-@pytest.fixture
-def account() -> Account:
-    inst = Institution.objects.create(name="Bank", country="GB", connector_type="file")
-    conn = Connection.objects.create(institution=inst, status="active")
-    return Account.objects.create(
-        connection=conn, external_id="a", name="Main", type="current", currency="GBP"
-    )
-
-
 def _txn(
     account: Account, amount: int, cat: Category | None, kind: str = "spend", **kw: Any
 ) -> None:
-    global _n
-    _n += 1
-    Transaction.objects.create(
+    TransactionFactory.create(
         account=account,
-        dedupe_hash=f"s{_n}",
         booked_on=kw.pop("on", dt.date(2026, 11, 5)),
         amount=amount,
-        currency="GBP",
-        amount_reporting=amount,
-        reporting_currency="GBP",
+        converted=True,
         flow_kind=kind,
-        status="booked",
         category=cat,
         **kw,
     )
 
 
 def _cat(name: str, parent: Category | None = None) -> Category:
-    return Category.objects.create(name=name, parent=parent)
+    return CategoryFactory.create(name=name, parent=parent)
 
 
 def _money(amount: int) -> dict[str, Any]:
@@ -67,10 +51,8 @@ def test_summary_equals_selector(account: Account, api_client: CheckedClient) ->
     _txn(account, -9000, None, kind="transfer")
     _txn(account, -100, food, category_review=True)
     _txn(account, -100, food, on=dt.date(2026, 10, 3))
-    Budget.objects.create(category=food, month=MONTH, limit=10000, currency="GBP")
-    Subscription.objects.create(
-        merchant="M", interval_days=30, typical_amount=500, currency="GBP", last_seen=TODAY
-    )
+    BudgetFactory.create(category=food, month=MONTH, limit=10000)
+    SubscriptionFactory.create(merchant="M", typical_amount=500, last_seen=TODAY)
 
     body = api_client.get("/api/v1/summary", {"month": "2026-11"}).json()
 
@@ -108,14 +90,7 @@ def test_summary_equals_selector(account: Account, api_client: CheckedClient) ->
 
 def test_review_count_ignores_dismissed(account: Account, db: None) -> None:
     def sub(**kw: Any) -> None:
-        Subscription.objects.create(
-            merchant=f"M{Subscription.objects.count()}",
-            interval_days=30,
-            typical_amount=1,
-            currency="GBP",
-            last_seen=TODAY,
-            **kw,
-        )
+        SubscriptionFactory.create(last_seen=TODAY, **kw)
 
     sub(status="new")
     sub(status="active", price_rise_pending=True)
@@ -159,7 +134,7 @@ def test_widget_top_three(account: Account, api_client: CheckedClient) -> None:
 
 def test_widget_budget_percent_rounds_down(account: Account, api_client: CheckedClient) -> None:
     cats = _spend_in(account, [("P1", 7999)])
-    Budget.objects.create(category=cats["P1"], month=MONTH, limit=10000, currency="GBP")
+    BudgetFactory.create(category=cats["P1"], month=MONTH, limit=10000)
     assert api_client.get("/api/v1/widget").json()["budget_percent"] == 79
 
 
@@ -172,7 +147,7 @@ def test_widget_parent_and_child_budget_not_double_counted(
     _txn(account, -3000, child)
     _txn(account, -1000, other)
     for cat, limit in ((parent, 6000), (child, 5000), (other, 2000)):
-        Budget.objects.create(category=cat, month=MONTH, limit=limit, currency="GBP")
+        BudgetFactory.create(category=cat, month=MONTH, limit=limit)
     # Spend 4000 over parent 6000 + other 2000; the child's 5000 sits inside the parent's.
     assert api_client.get("/api/v1/widget").json()["budget_percent"] == 50
 
@@ -181,7 +156,7 @@ def test_widget_foreign_currency_budget_is_ignored(
     account: Account, api_client: CheckedClient
 ) -> None:
     cats = _spend_in(account, [("F1", 1000)])
-    Budget.objects.create(category=cats["F1"], month=MONTH, limit=500, currency="EUR")
+    BudgetFactory.create(category=cats["F1"], month=MONTH, limit=500, currency="EUR")
     assert api_client.get("/api/v1/widget").json()["budget_percent"] is None
 
 
@@ -191,8 +166,8 @@ def test_widget_mismatched_parent_does_not_hide_child(
     parent = _cat("Mp")
     child = _cat("Mc", parent)
     _txn(account, -2500, child)
-    Budget.objects.create(category=parent, month=MONTH, limit=9000, currency="EUR")
-    Budget.objects.create(category=child, month=MONTH, limit=5000, currency="GBP")
+    BudgetFactory.create(category=parent, month=MONTH, limit=9000, currency="EUR")
+    BudgetFactory.create(category=child, month=MONTH, limit=5000)
     assert api_client.get("/api/v1/widget").json()["budget_percent"] == 50
 
 

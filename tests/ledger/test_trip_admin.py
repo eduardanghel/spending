@@ -4,15 +4,14 @@ from datetime import date, timedelta
 from typing import Any
 
 import pytest
-from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import Client
 
-from connections.models import Account, Connection, Institution
-from ledger.models import Residence, Transaction, Trip
+from ledger.models import Transaction, Trip
 from ledger.pipeline import StageContext
 from ledger.services.trips import tag_trips
 from tests.acceptance.admin_forms import form_values
+from tests.factories import AccountFactory, ResidenceFactory, TransactionFactory, UserFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -22,7 +21,7 @@ SEP = date(2026, 9, 1)
 
 @pytest.fixture
 def staff(client: Client) -> Client:
-    user = get_user_model().objects.create_superuser("staff", "staff@example.com", "pw")
+    user = UserFactory.create(is_staff=True, is_superuser=True)
     client.force_login(user)
     return client
 
@@ -39,24 +38,16 @@ def _open(client: Client, trip: Trip) -> dict[str, str]:
 
 
 def _japan() -> list[Transaction]:
-    Residence.objects.create(country="GB", since=date(2000, 1, 1))
-    institution = Institution.objects.create(
-        name="Synthetic Bank", country="GB", connector_type="banksync"
-    )
-    conn = Connection.objects.create(institution=institution, status="active")
-    account = Account.objects.create(
-        connection=conn, external_id="acc_1", name="Synthetic", type="current", currency="GBP"
-    )
+    ResidenceFactory.create(country="GB", since=date(2000, 1, 1))
+    account = AccountFactory.create()
     return [
-        Transaction.objects.create(
+        TransactionFactory.create(
             account=account,
-            dedupe_hash=f"h-trip-admin-{i}",
             booked_on=SEP + timedelta(days=i),
             amount=-1000,
             currency="GBP",
             country="JP" if i < 3 else "GB",
             flow_kind="spend",
-            status="booked",
         )
         for i in range(5)
     ]

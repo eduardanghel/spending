@@ -9,11 +9,16 @@ from django.contrib.auth import get_user_model
 from django.forms.models import model_to_dict
 from django.test import Client, RequestFactory
 
-from connections.models import Account, Connection, Institution
 from ledger.admin import TransactionAdmin
-from ledger.models import Category, FlowKind, Transaction, Trip
+from ledger.models import FlowKind, Transaction, Trip
 from ledger.services import review
 from tests.acceptance.admin_forms import form_values, page_messages
+from tests.factories import (
+    CategoryFactory,
+    TransactionFactory,
+    TripFactory,
+    UserFactory,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -22,23 +27,13 @@ SEP = date(2026, 9, 1)
 
 @pytest.fixture
 def row() -> Transaction:
-    institution = Institution.objects.create(
-        name="Synthetic Bank", country="GB", connector_type="banksync"
-    )
-    conn = Connection.objects.create(institution=institution, status="active")
-    account = Account.objects.create(
-        connection=conn, external_id="acc_1", name="Synthetic", type="current", currency="GBP"
-    )
-    return Transaction.objects.create(
-        account=account,
-        dedupe_hash="h-admin",
+    return TransactionFactory.create(
         booked_on=SEP,
         amount=-1000,
         currency="GBP",
         merchant="Synthetic Shop",
         country="JP",
         flow_kind=FlowKind.SPEND,
-        status="booked",
     )
 
 
@@ -60,13 +55,13 @@ def _save(row: Transaction, **changes: Any) -> Transaction:
 
 
 def test_changing_trip_locks_it(row: Transaction) -> None:
-    trip = Trip.objects.create(name="By hand", start=SEP, source="manual")
+    trip = TripFactory.create(name="By hand", start=SEP, source="manual")
     saved = _save(row, trip=trip.id)
     assert (saved.trip_id, saved.trip_locked, saved.flow_kind_locked) == (trip.id, True, False)
 
 
 def test_clearing_trip_locks_it(row: Transaction) -> None:
-    trip = Trip.objects.create(name="Auto", start=SEP, source="auto")
+    trip = TripFactory.create(name="Auto", start=SEP, source="auto")
     Transaction.objects.filter(id=row.id).update(trip=trip)
     row.refresh_from_db()
     saved = _save(row, trip="")
@@ -94,7 +89,7 @@ def test_other_edits_leave_locks_alone(row: Transaction) -> None:
 def test_unticking_the_lock_in_the_same_save_wins(row: Transaction) -> None:
     Transaction.objects.filter(id=row.id).update(trip_locked=True, flow_kind_locked=True)
     row.refresh_from_db()
-    trip = Trip.objects.create(name="By hand", start=SEP, source="manual")
+    trip = TripFactory.create(name="By hand", start=SEP, source="manual")
     saved = _save(
         row, trip=trip.id, flow_kind=FlowKind.INCOME, trip_locked=False, flow_kind_locked=False
     )
@@ -118,7 +113,7 @@ def test_trip_and_kind_edits_go_through_the_review_services(
 
     monkeypatch.setattr(review, "set_trip", set_trip)
     monkeypatch.setattr(review, "set_kind", set_kind)
-    trip = Trip.objects.create(name="By hand", start=SEP, source="manual")
+    trip = TripFactory.create(name="By hand", start=SEP, source="manual")
     saved = _save(row, trip=trip.id, flow_kind=FlowKind.FEE)
     assert calls == [("set_trip", trip.id), ("set_kind", (FlowKind.FEE, False))]
     assert (saved.trip_id, saved.trip_locked) == (trip.id, True)
@@ -160,7 +155,7 @@ def test_choosing_transfer_by_hand_is_refused(row: Transaction) -> None:
 
 @pytest.fixture
 def staff(client: Client) -> Client:
-    user = get_user_model().objects.create_superuser("staff", "staff@example.com", "pw")
+    user = UserFactory.create(is_staff=True, is_superuser=True)
     client.force_login(user)
     return client
 
@@ -177,8 +172,8 @@ def _open(client: Client, row: Transaction) -> dict[str, str]:
 
 
 def test_stale_form_keeps_what_a_sync_wrote(staff: Client, row: Transaction) -> None:
-    groceries = Category.objects.create(name="Synthetic Groceries")
-    trip = Trip.objects.create(name="By hand", start=SEP, source="manual")
+    groceries = CategoryFactory.create(name="Synthetic Groceries")
+    trip = TripFactory.create(name="By hand", start=SEP, source="manual")
     form = _open(staff, row)
     # A sync categorises the row while the form is open.
     review.set_category(row.id, groceries.id, require_pending=False)
@@ -219,7 +214,7 @@ def test_a_field_eddie_changed_on_a_stale_form_is_saved(staff: Client, row: Tran
 def test_a_trip_deleted_before_the_save_saves_nothing(
     staff: Client, row: Transaction, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    trip = Trip.objects.create(name="Auto", start=SEP, source="auto")
+    trip = TripFactory.create(name="Auto", start=SEP, source="auto")
     form = _open(staff, row)
     real = TransactionAdmin.save_form
 

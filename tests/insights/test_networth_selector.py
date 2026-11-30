@@ -4,9 +4,10 @@ import pytest
 from django.db import connection as db_connection
 from django.test.utils import CaptureQueriesContext
 
-from connections.models import Account, BalanceSnapshot, Connection, Institution
+from connections.models import Account
 from insights.domain.networth import AccountMeta, SnapshotPoint, series
 from insights.selectors import RANGES, net_worth
+from tests.factories import AccountFactory, BalanceSnapshotFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -15,21 +16,19 @@ END = dt.date(2026, 10, 20)
 
 
 def _account(name: str, type_: str, country: str, *, active: bool = True) -> Account:
-    institution = Institution.objects.create(name=name, country=country, connector_type="file")
-    connection = Connection.objects.create(institution=institution, status="active")
-    return Account.objects.create(
-        connection=connection,
-        external_id=f"ext-{name}",
+    return AccountFactory.create(
+        connection__institution__name=name,
+        connection__institution__country=country,
+        connection__institution__connector_type="file",
         name=name,
         type=type_,
-        currency="GBP",
         is_active=active,
     )
 
 
 def _snap(account: Account, as_of: dt.date, amount: int, *, converted: bool = True) -> None:
     if converted:
-        BalanceSnapshot.objects.create(
+        BalanceSnapshotFactory.create(
             account=account,
             as_of=as_of,
             amount=amount,
@@ -38,7 +37,7 @@ def _snap(account: Account, as_of: dt.date, amount: int, *, converted: bool = Tr
             reporting_currency="GBP",
         )
     else:
-        BalanceSnapshot.objects.create(
+        BalanceSnapshotFactory.create(
             account=account, as_of=as_of, amount=amount, currency="EUR", amount_reporting=None
         )
 

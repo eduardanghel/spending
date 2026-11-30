@@ -5,7 +5,7 @@ import pytest
 from django.core.exceptions import ValidationError
 from pytest_django.fixtures import DjangoAssertNumQueries
 
-from connections.models import Account, BalanceSnapshot, Connection, Institution
+from connections.models import Account
 from insights.domain import debt
 from insights.domain.debt import Terms
 from insights.models import DebtTerms
@@ -15,6 +15,12 @@ from insights.stages import PromoWarningsTask
 from ledger.pipeline import StageContext
 from notify.models import Notification
 from ops.stages import DAILY_TASKS
+from tests.factories import (
+    AccountFactory,
+    BalanceSnapshotFactory,
+    DebtTermsFactory,
+    FxRateFactory,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -30,13 +36,7 @@ MONTH_ENDS = [
 def _account(
     name: str = "Synthetic Card", type_: str = "card", currency: str = "GBP", active: bool = True
 ) -> Account:
-    institution = Institution.objects.create(
-        name=f"{name} Bank", country="GB", connector_type="manual"
-    )
-    connection = Connection.objects.create(institution=institution, status="active")
-    return Account.objects.create(
-        connection=connection,
-        external_id=f"ext-{name}",
+    return AccountFactory.create(
         name=name,
         type=type_,
         currency=currency,
@@ -45,13 +45,11 @@ def _account(
 
 
 def _snap(account: Account, as_of: dt.date, amount: int) -> None:
-    BalanceSnapshot.objects.create(
-        account=account, as_of=as_of, amount=amount, currency=account.currency
-    )
+    BalanceSnapshotFactory.create(account=account, as_of=as_of, amount=amount)
 
 
 def _terms(account: Account, **kw: object) -> DebtTerms:
-    return DebtTerms.objects.create(account=account, currency=account.currency, **kw)
+    return DebtTermsFactory.create(account=account, **kw)
 
 
 def test_debt_line_for_card_with_terms() -> None:
@@ -250,9 +248,7 @@ def test_daily_order_has_promo_warnings_after_subscriptions() -> None:
 
 
 def _eur_rate(rate: str, day: dt.date = dt.date(2026, 11, 27)) -> None:
-    from ledger.models import FxRate
-
-    FxRate.objects.create(date=day, currency="EUR", quote_currency="GBP", rate=Decimal(rate))
+    FxRateFactory.create(date=day, currency="EUR", rate=Decimal(rate))
 
 
 def _card_in(currency: str) -> Account:

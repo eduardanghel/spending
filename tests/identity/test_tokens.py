@@ -18,13 +18,14 @@ from django.test import override_settings
 from identity import services
 from identity.models import RefreshToken
 from identity.services import ACCESS_TTL, REFRESH_TTL, TokenRefused
+from tests.factories import UserFactory
 
 NOW = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
 
 
 @pytest.fixture
 def user(db: None) -> User:
-    return User.objects.create_user("apple:someone")
+    return UserFactory.create(username="apple:someone")
 
 
 def _row(token: str) -> RefreshToken:
@@ -165,7 +166,7 @@ def test_reused_refresh_revokes_family(user: User) -> None:
 def test_reuse_revocation_survives_without_test_transaction() -> None:
     # The test above runs inside a transaction the test owns; this one proves the
     # revocation really commits when the service owns the transaction.
-    user = User.objects.create_user("apple:committed")
+    user = UserFactory.create(username="apple:committed")
     first = services.issue_tokens(user, now=NOW)
     second = services.refresh(first.refresh, now=NOW)
     assert _refused(services.refresh, first.refresh, now=NOW) == "reused"
@@ -268,7 +269,7 @@ def _concurrent_with_rotation(
 def test_replay_during_rotation_revokes_the_token_it_rotates_in() -> None:
     # The thief rotates B -> C while the victim replays the spent A. The replay must wait
     # for the rotation to commit and then revoke C too, or the thief keeps a live token.
-    user = User.objects.create_user("apple:raced")
+    user = UserFactory.create(username="apple:raced")
     a = services.issue_tokens(user, now=NOW)
     b = services.refresh(a.refresh, now=NOW)
 
@@ -284,7 +285,7 @@ def test_replay_during_rotation_revokes_the_token_it_rotates_in() -> None:
 
 @pytest.mark.django_db(transaction=True)
 def test_logout_during_rotation_revokes_the_token_it_rotates_in() -> None:
-    user = User.objects.create_user("apple:raced-logout")
+    user = UserFactory.create(username="apple:raced-logout")
     a = services.issue_tokens(user, now=NOW)
 
     c, errors = _concurrent_with_rotation(a.refresh, lambda: services.logout(a.refresh))

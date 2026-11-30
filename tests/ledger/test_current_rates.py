@@ -7,8 +7,8 @@ import pytest
 from django.test import override_settings
 from pytest_django.fixtures import DjangoAssertNumQueries
 
-from ledger.models import FxRate
 from ledger.selectors import current_rates
+from tests.factories import FxRateFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -16,7 +16,7 @@ TODAY = date(2026, 11, 30)  # a Monday
 
 
 def _rate(day: date, currency: str, rate: str, quote: str = "GBP") -> None:
-    FxRate.objects.create(date=day, currency=currency, quote_currency=quote, rate=Decimal(rate))
+    FxRateFactory.create(date=day, currency=currency, quote_currency=quote, rate=Decimal(rate))
 
 
 def test_newest_rate_on_or_before_today() -> None:

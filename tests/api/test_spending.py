@@ -4,16 +4,15 @@ from typing import Any
 
 import pytest
 
-from connections.models import Account, Connection, Institution
-from ledger.models import Transaction
+from connections.models import Account
 from ledger.selectors import spend_breakdown
 from tests.api.conftest import CheckedClient
+from tests.factories import TransactionFactory
 
 pytestmark = [pytest.mark.django_db, pytest.mark.urls("tests.urlconfs.api")]
 
 TODAY = dt.date(2026, 11, 20)
 MONTH = dt.date(2026, 11, 1)
-_n = 0
 
 
 @pytest.fixture(autouse=True)
@@ -21,28 +20,14 @@ def _today(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("insights.api.views.timezone.localdate", lambda: TODAY)
 
 
-@pytest.fixture
-def account() -> Account:
-    inst = Institution.objects.create(name="Bank", country="GB", connector_type="file")
-    conn = Connection.objects.create(institution=inst, status="active")
-    return Account.objects.create(
-        connection=conn, external_id="a", name="Main", type="current", currency="GBP"
-    )
-
-
 def _txn(account: Account, amount: int, merchant: str = "", **kw: Any) -> None:
-    global _n
-    _n += 1
-    Transaction.objects.create(
+    TransactionFactory.create(
         account=account,
-        dedupe_hash=f"sp{_n}",
         booked_on=kw.pop("on", dt.date(2026, 11, 5)),
         amount=amount,
-        currency="GBP",
         amount_reporting=(reporting := kw.pop("reporting", amount)),
         reporting_currency="GBP" if reporting is not None else "",
         flow_kind=kw.pop("kind", "spend"),
-        status="booked",
         merchant=merchant,
         **kw,
     )

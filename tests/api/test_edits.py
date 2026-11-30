@@ -4,19 +4,21 @@ from typing import Any
 
 import pytest
 
-from connections.models import (
-    Account,
-    BalanceSnapshot,
-    Connection,
-    ConnectorType,
-    Institution,
-)
+from connections.models import Account, BalanceSnapshot, ConnectorType
 from insights.models import Budget, ManualValuation, Subscription
-from ledger.models import Category, Rule, Transaction, TransferPair, Trip
+from ledger.models import Rule, Transaction, TransferPair, Trip
 from ledger.pipeline import StageContext
 from ledger.services.trips import tag_trips
 from notify.models import Device
 from tests.api.conftest import CheckedClient
+from tests.factories import (
+    AccountFactory,
+    BudgetFactory,
+    CategoryFactory,
+    ResidenceFactory,
+    SubscriptionFactory,
+    TripFactory,
+)
 
 pytestmark = [pytest.mark.django_db, pytest.mark.urls("tests.urlconfs.api")]
 
@@ -28,7 +30,7 @@ def _patch(client: CheckedClient, txn_id: int, body: dict[str, Any]) -> Any:
 
 
 def test_patch_category_learns_rule(make_txn: MakeTxn, api_client: CheckedClient) -> None:
-    groceries = Category.objects.create(name="Synthetic groceries")
+    groceries = CategoryFactory.create(name="Synthetic groceries")
     row = make_txn(merchant="Synthetic Mart", category_review=True)
     other = make_txn(merchant="synthetic mart", category_source="rule", flow_kind="spend")
 
@@ -52,7 +54,7 @@ def test_patch_missing_row_is_404(api_client: CheckedClient) -> None:
 
 
 def test_patch_trip_locks(make_txn: MakeTxn, api_client: CheckedClient) -> None:
-    trip = Trip.objects.create(name="Synthetic trip", start=dt.date(2026, 11, 1))
+    trip = TripFactory.create(name="Synthetic trip")
     row = make_txn()
 
     response = _patch(api_client, row.id, {"trip": trip.id})
@@ -72,13 +74,7 @@ def test_patch_trip_locks(make_txn: MakeTxn, api_client: CheckedClient) -> None:
 def test_patch_kind_transfer_requires_pair_with(
     make_txn: MakeTxn, account: Account, api_client: CheckedClient
 ) -> None:
-    second = Account.objects.create(
-        connection=account.connection,
-        external_id="acc-2",
-        name="Synthetic second current",
-        type="current",
-        currency="GBP",
-    )
+    second = AccountFactory.create(connection=account.connection, name="Synthetic second current")
     row = make_txn(amount=-5000)
     other = make_txn(amount=5000, account=second)
 
@@ -109,7 +105,7 @@ def test_patch_kind_sets_and_locks(make_txn: MakeTxn, api_client: CheckedClient)
 
 
 def test_patch_is_all_or_nothing(make_txn: MakeTxn, api_client: CheckedClient) -> None:
-    groceries = Category.objects.create(name="Synthetic groceries")
+    groceries = CategoryFactory.create(name="Synthetic groceries")
     row = make_txn(merchant="Synthetic Mart")
     response = _patch(api_client, row.id, {"category": groceries.id, "kind": "nonsense"})
     assert response.status_code == 400
@@ -122,7 +118,7 @@ def test_patch_needs_auth(make_txn: MakeTxn, anon_client: CheckedClient) -> None
 
 
 def test_resolve_set_category_204(make_txn: MakeTxn, api_client: CheckedClient) -> None:
-    groceries = Category.objects.create(name="Synthetic groceries")
+    groceries = CategoryFactory.create(name="Synthetic groceries")
     row = make_txn(merchant="Synthetic Mart", category_review=True)
     response = api_client.post(
         f"/api/v1/review/txn:{row.id}/resolve",
@@ -159,7 +155,7 @@ def test_resolve_body_fields_stay_strict(
     # The schema lists the action parameters, but listing them mustn't loosen the checks:
     # a string id, a "true" string or a key the action doesn't take is still refused.
     # "CAT" stands for a real category: its id as an int, or as a string for the first case.
-    groceries = Category.objects.create(name="Synthetic groceries")
+    groceries = CategoryFactory.create(name="Synthetic groceries")
     body: dict[str, Any] = {"action": "set_category", **extra}
     if body["category_id"] == "CAT":
         body["category_id"] = groceries.id if len(extra) > 1 else str(groceries.id)
@@ -188,7 +184,7 @@ def test_resolve_reserved_body_keys_are_400(make_txn: MakeTxn, api_client: Check
 
 
 def test_resolve_stale_409(make_txn: MakeTxn, api_client: CheckedClient) -> None:
-    groceries = Category.objects.create(name="Synthetic groceries")
+    groceries = CategoryFactory.create(name="Synthetic groceries")
     row = make_txn(merchant="Synthetic Mart")  # not waiting for a category
     response = api_client.post(
         f"/api/v1/review/txn:{row.id}/resolve",
@@ -211,8 +207,8 @@ def _budgets(client: CheckedClient, body: dict[str, Any], month: str = "2026-11"
 
 
 def test_put_budgets_upsert_and_delete(api_client: CheckedClient) -> None:
-    groceries = Category.objects.create(name="Synthetic groceries")
-    eating = Category.objects.create(name="Synthetic eating out")
+    groceries = CategoryFactory.create(name="Synthetic groceries")
+    eating = CategoryFactory.create(name="Synthetic eating out")
     month = dt.date(2026, 11, 1)
 
     response = _budgets(api_client, {"limits": {str(groceries.id): 40000, str(eating.id): 10000}})
@@ -228,10 +224,10 @@ def test_put_budgets_upsert_and_delete(api_client: CheckedClient) -> None:
 
 
 def test_put_budgets_keeps_rolled_forward_limits(api_client: CheckedClient) -> None:
-    groceries = Category.objects.create(name="Synthetic groceries")
-    eating = Category.objects.create(name="Synthetic eating out")
-    Budget.objects.create(category=groceries, month=dt.date(2026, 10, 1), limit=100, currency="GBP")
-    Budget.objects.create(category=eating, month=dt.date(2026, 10, 1), limit=200, currency="GBP")
+    groceries = CategoryFactory.create(name="Synthetic groceries")
+    eating = CategoryFactory.create(name="Synthetic eating out")
+    BudgetFactory.create(category=groceries, month=dt.date(2026, 10, 1), limit=100)
+    BudgetFactory.create(category=eating, month=dt.date(2026, 10, 1), limit=200)
 
     assert _budgets(api_client, {"limits": {str(eating.id): 250}}).status_code == 200
     rows = {b.category_id: b.limit for b in Budget.objects.filter(month=dt.date(2026, 11, 1))}
@@ -239,8 +235,8 @@ def test_put_budgets_keeps_rolled_forward_limits(api_client: CheckedClient) -> N
 
 
 def test_removing_a_months_last_budget_sticks(api_client: CheckedClient) -> None:
-    groceries = Category.objects.create(name="Synthetic groceries")
-    Budget.objects.create(category=groceries, month=dt.date(2026, 10, 1), limit=100, currency="GBP")
+    groceries = CategoryFactory.create(name="Synthetic groceries")
+    BudgetFactory.create(category=groceries, month=dt.date(2026, 10, 1), limit=100)
 
     assert _budgets(api_client, {"limits": {str(groceries.id): None}}).status_code == 200
 
@@ -255,7 +251,7 @@ def test_removing_a_months_last_budget_sticks(api_client: CheckedClient) -> None
 
 
 def test_put_budgets_bad_input_is_400_and_writes_nothing(api_client: CheckedClient) -> None:
-    groceries = Category.objects.create(name="Synthetic groceries")
+    groceries = CategoryFactory.create(name="Synthetic groceries")
     ok = str(groceries.id)
     for limits in ({ok: 100, "999999": 5}, {ok: -1}, {"abc": 5}, {ok: 1.5}, {ok: "x"}):
         assert _budgets(api_client, {"limits": limits}).status_code == 400
@@ -265,9 +261,7 @@ def test_put_budgets_bad_input_is_400_and_writes_nothing(api_client: CheckedClie
 
 
 def _trips_setup(make_txn: MakeTxn) -> None:
-    from ledger.models import Residence
-
-    Residence.objects.create(country="GB", since=dt.date(2020, 1, 1))
+    ResidenceFactory.create(country="GB", since=dt.date(2020, 1, 1))
     for day in range(3):
         make_txn(booked_on=dt.date(2026, 10, 1 + day), country="JP", flow_kind="spend")
 
@@ -291,7 +285,7 @@ def test_rename_trip_survives_trips_stage(make_txn: MakeTxn, api_client: Checked
 
 
 def test_rename_trip_bad_input(make_txn: MakeTxn, api_client: CheckedClient) -> None:
-    trip = Trip.objects.create(name="Synthetic trip", start=dt.date(2026, 11, 1))
+    trip = TripFactory.create(name="Synthetic trip")
     url = f"/api/v1/trips/{trip.id}"
     for body in ({"name": ""}, {"name": "   "}, {}, {"name": "x" * 101}):
         assert api_client.patch(url, body, format="json").status_code == 400
@@ -301,14 +295,7 @@ def test_rename_trip_bad_input(make_txn: MakeTxn, api_client: CheckedClient) -> 
 
 
 def _subscription(**kw: Any) -> Subscription:
-    return Subscription.objects.create(
-        merchant="Synthetic Stream",
-        interval_days=30,
-        typical_amount=999,
-        currency="GBP",
-        last_seen=dt.date(2026, 11, 1),
-        **kw,
-    )
+    return SubscriptionFactory.create(merchant="Synthetic Stream", **kw)
 
 
 def test_patch_subscription_status(api_client: CheckedClient) -> None:
@@ -331,10 +318,11 @@ def test_patch_subscription_status(api_client: CheckedClient) -> None:
 
 
 def _account(connector_type: str, name: str) -> Account:
-    institution = Institution.objects.create(name=name, country="GB", connector_type=connector_type)
-    connection = Connection.objects.create(institution=institution, status="active")
-    return Account.objects.create(
-        connection=connection, external_id=f"ext-{name}", name=name, type="pension", currency="GBP"
+    return AccountFactory.create(
+        connection__institution__name=name,
+        connection__institution__connector_type=connector_type,
+        name=name,
+        type="pension",
     )
 
 

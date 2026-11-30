@@ -13,20 +13,16 @@ from django.utils import timezone
 
 from identity.admin import RefreshTokenAdmin
 from identity.models import RefreshToken
+from tests.factories import RefreshTokenFactory, UserFactory
 
 
 def _token(user: User, family: uuid.UUID, token_hash: str) -> RefreshToken:
-    return RefreshToken.objects.create(
-        user=user,
-        family=family,
-        token_hash=token_hash,
-        expires_at=timezone.now() + timedelta(days=30),
-    )
+    return RefreshTokenFactory.create(user=user, family=family, token_hash=token_hash)
 
 
 @pytest.fixture
 def user(db: None) -> User:
-    return User.objects.create_user("eddie")
+    return UserFactory.create(username="eddie")
 
 
 @pytest.mark.django_db

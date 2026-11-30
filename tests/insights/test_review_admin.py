@@ -11,9 +11,10 @@ from django.contrib.auth.models import Permission
 from django.test import Client, override_settings
 from django.urls import Resolver404, resolve
 
-from connections.models import Account, Connection, Institution
+from connections.models import Account
 from insights.models import Subscription
 from ledger.models import Category, Rule, Transaction, TransferPair
+from tests.factories import AccountFactory, SubscriptionFactory
 
 pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("admin_urls")]
 
@@ -62,16 +63,16 @@ def _sub(**kw: Any) -> Subscription:
         "status": Subscription.Status.NEW,
     }
     fields.update(kw)
-    return Subscription.objects.create(**fields)
+    return SubscriptionFactory.create(**fields)
 
 
 def _other_account() -> Account:
-    inst = Institution.objects.create(name="Other Bank", country="GB", connector_type="manual")
-    conn = Connection.objects.create(institution=inst, status="active")
-    return Account.objects.create(
-        connection=conn, external_id="acc-2", name="Synthetic savings", type="savings",
-        currency="GBP",
-    )  # fmt: skip
+    return AccountFactory.create(
+        connection__institution__name="Other Bank",
+        external_id="acc-2",
+        name="Synthetic savings",
+        type="savings",
+    )
 
 
 def _messages(response: Any) -> list[str]:

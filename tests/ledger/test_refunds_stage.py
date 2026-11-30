@@ -3,49 +3,45 @@
 import re
 from datetime import date, timedelta
 from decimal import Decimal
-from itertools import count
 from typing import Any
 
 import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
-from connections.models import Account, Connection, Institution
+from connections.models import Account, Connection
 from ledger.domain.totals import TotalRow, totals
-from ledger.models import Category, RefundLink, Rule, Transaction, TransferPair
+from ledger.models import Category, RefundLink, Transaction
 from ledger.pipeline import StageContext
 from ledger.services.categorise import categorise_window
 from ledger.services.flow import classify_window
 from ledger.services.refunds import link_window
 from ledger.stages import RefundsStage
 from ops.stages import SYNC_STAGES
+from tests.factories import (
+    AccountFactory,
+    ConnectionFactory,
+    RefundLinkFactory,
+    RuleFactory,
+    TransactionFactory,
+    TransferPairFactory,
+)
 
 pytestmark = pytest.mark.django_db
 
 DAY = date(2026, 11, 10)
 MERCHANT = "Synth Grocer"
-_seq = count()
 
 
 def _account(type: str = "card", connection: Connection | None = None) -> Account:
-    n = next(_seq)
     if connection is None:
-        inst = Institution.objects.create(
-            name=f"Synthetic Bank {n}", country="GB", connector_type="banksync"
-        )
-        connection = Connection.objects.create(institution=inst, status="active")
-    return Account.objects.create(
-        connection=connection, external_id=f"acc_{n}", name="Synthetic", type=type, currency="GBP"
-    )
+        connection = ConnectionFactory.create()
+    return AccountFactory.create(connection=connection, type=type)
 
 
 def _txn(account: Account, amount: int, booked_on: date = DAY, **kw: Any) -> Transaction:
     fields: dict[str, Any] = {
-        "account": account,
-        "dedupe_hash": f"h-{next(_seq)}",
         "booked_on": booked_on,
-        "amount": amount,
-        "currency": "GBP",
         "amount_reporting": amount,
         "reporting_currency": "GBP",
         "fx_source": "none",
@@ -53,7 +49,7 @@ def _txn(account: Account, amount: int, booked_on: date = DAY, **kw: Any) -> Tra
         "flow_kind": "spend" if amount < 0 else "income",
     }
     fields.update(kw)
-    return Transaction.objects.create(**fields)
+    return TransactionFactory.create(account=account, amount=amount, **fields)
 
 
 def _category(name: str = "Groceries") -> Category:
@@ -139,7 +135,7 @@ def test_whole_sync_order_is_stable() -> None:
     """Flow kind, categorise and refunds, run twice in the sync's order, settle at once."""
     card = _account()
     category = _category()
-    Rule.objects.create(match_merchant_exact=MERCHANT, set_category=category, priority=1)
+    RuleFactory.create(match_merchant_exact=MERCHANT, set_category=category, priority=1)
     purchase = _txn(card, -5000, flow_kind="")
     credit = _txn(card, 2000, DAY + timedelta(days=3), flow_kind="")
     ctx = StageContext()
@@ -228,7 +224,7 @@ def test_manual_link_never_touched() -> None:
     card = _account()
     purchase = _purchase(card)
     credit = _card_credit(card, merchant="Something Else", flow_kind="refund")
-    link = RefundLink.objects.create(refund_txn=credit, original_txn=purchase)
+    link = RefundLinkFactory.create(refund_txn=credit, original_txn=purchase)
     assert link.method == "manual"
     _purchase(card, merchant="Something Else")  # a better auto match the stage must ignore
     assert _run().counts == {"linked": 0, "kept": 0, "removed": 0, "cleared": 0}
@@ -246,7 +242,7 @@ def test_manual_link_uses_up_room() -> None:
     card = _account()
     purchase = _purchase(card)
     manual = _card_credit(card, 4000, flow_kind="refund", review_reason="", needs_review=False)
-    RefundLink.objects.create(refund_txn=manual, original_txn=purchase, method="manual")
+    RefundLinkFactory.create(refund_txn=manual, original_txn=purchase, method="manual")
     late = _card_credit(card, 2000, days_after=6)
     assert _run().counts["linked"] == 0
     assert not RefundLink.objects.filter(refund_txn=late).exists()
@@ -282,7 +278,7 @@ def test_rows_that_are_not_candidates() -> None:
     pending = _card_credit(card, 100, status="pending")
     blank = _card_credit(card, 100, merchant="")
     paired = _card_credit(card, 100)
-    TransferPair.objects.create(
+    TransferPairFactory.create(
         out_txn=_txn(_account("current"), -100, merchant=""),
         in_txn=paired,
         confidence="0.9",
@@ -385,7 +381,7 @@ def test_cross_currency_manual_link_leaves_the_room_alone() -> None:
     euros = _refund_row(
         card, 4500, days_after=1, currency="EUR", amount_reporting=3900, **_EUR_RATE
     )
-    RefundLink.objects.create(refund_txn=euros, original_txn=purchase, method="manual")
+    RefundLinkFactory.create(refund_txn=euros, original_txn=purchase, method="manual")
     first = _card_credit(card, 3000, days_after=2)
     second = _card_credit(card, 2000, days_after=3)
     too_many = _card_credit(card, 1, days_after=4)
@@ -400,7 +396,7 @@ def test_same_currency_manual_link_still_uses_room_next_to_partial_refunds() -> 
     card = _account()
     purchase = _purchase(card, -5000)
     manual = _refund_row(card, 2000, days_after=1)
-    RefundLink.objects.create(refund_txn=manual, original_txn=purchase, method="manual")
+    RefundLinkFactory.create(refund_txn=manual, original_txn=purchase, method="manual")
     fits = _card_credit(card, 3000, days_after=2)
     over = _card_credit(card, 1, days_after=3)
     assert _run().counts["linked"] == 1
@@ -477,7 +473,7 @@ def test_manual_link_copies_the_purchase_category() -> None:
     Transaction.objects.filter(id=credit.id).update(
         category=_category("Other"), category_source="model", category_review=True
     )
-    RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="manual")
+    RefundLinkFactory.create(refund_txn=credit, original_txn=purchase, method="manual")
     assert _run().counts == {"linked": 0, "kept": 0, "removed": 0, "cleared": 0}
     got = _fresh(credit)
     assert (got.category, got.category_source, got.category_review) == (
@@ -500,7 +496,7 @@ def test_manual_link_keeps_a_manual_category() -> None:
     purchase = _purchase(card)
     mine = _category("Gifts")
     credit = _refund_row(card, 2000, category=mine, category_source="manual")
-    RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="manual")
+    RefundLinkFactory.create(refund_txn=credit, original_txn=purchase, method="manual")
     before = _fresh(credit)
     _run()
     got = _fresh(credit)
@@ -512,7 +508,7 @@ def test_manual_link_follows_the_purchase_even_outside_the_window() -> None:
     card = _account()
     purchase = _purchase(card, booked_on=DAY - timedelta(days=300))
     credit = _refund_row(card, 2000, days_after=30)
-    RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="manual")
+    RefundLinkFactory.create(refund_txn=credit, original_txn=purchase, method="manual")
     _run(since=DAY + timedelta(days=20))
     got = _fresh(credit)
     assert (got.category, got.category_source) == (purchase.category, "refund")
@@ -522,7 +518,7 @@ def test_manual_link_to_an_uncategorised_purchase_drops_a_stale_copy() -> None:
     card = _account()
     purchase = _purchase(card)
     credit = _refund_row(card, 2000)
-    RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="manual")
+    RefundLinkFactory.create(refund_txn=credit, original_txn=purchase, method="manual")
     _run()
     Transaction.objects.filter(id=purchase.id).update(category=None, category_source="")
     _run()
@@ -534,7 +530,7 @@ def test_deleting_a_manual_link_clears_the_copied_category() -> None:
     card = _account()
     purchase = _purchase(card)
     credit = _refund_row(card, 2000, merchant="Something Else")
-    link = RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="manual")
+    link = RefundLinkFactory.create(refund_txn=credit, original_txn=purchase, method="manual")
     _run()
     link.delete()
     assert _run().counts["cleared"] == 1
@@ -547,7 +543,7 @@ def test_manual_link_nets_its_purchase_category() -> None:
     groceries = _category()
     purchase = _purchase(card, -5000, category=groceries)
     credit = _refund_row(card, 1500, merchant="Synth Grocer Returns")
-    RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="manual")
+    RefundLinkFactory.create(refund_txn=credit, original_txn=purchase, method="manual")
     _run()
     rows = Transaction.objects.filter(category=groceries)
     got = totals(
