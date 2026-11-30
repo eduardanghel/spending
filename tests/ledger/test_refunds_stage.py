@@ -1,11 +1,14 @@
 """The refunds stage (spec S4.5): linking, re-runs, stale links, manual wins, netting."""
 
+import re
 from datetime import date, timedelta
 from decimal import Decimal
 from itertools import count
 from typing import Any
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 
 from connections.models import Account, Connection, Institution
 from ledger.domain.totals import TotalRow, totals
@@ -562,3 +565,59 @@ def test_manual_link_nets_its_purchase_category() -> None:
         currency="GBP",
     )
     assert got.spend == 3500
+
+
+# --- lock order (#245) ----------------------------------------------------------------------
+
+
+def _locks(queries: list[dict[str, str]]) -> list[str]:
+    return [q["sql"] for q in queries if "FOR UPDATE" in q["sql"]]
+
+
+def test_every_lock_in_the_stage_is_taken_in_id_order() -> None:
+    """Rows locked in no fixed order can deadlock against an edit locking the same rows.
+
+    The scene reaches every lock the stage takes: a new link, a link gone stale because
+    its row was locked as income, a manual link and an orphaned copy.
+    """
+    card = _account()
+    linked = _purchase(card)
+    _card_credit(card)
+    _purchase(card, -3000, merchant="Synth Chemist")
+    gone = _card_credit(card, 1000, merchant="Synth Chemist")
+    _run()
+    Transaction.objects.filter(id=gone.id).update(flow_kind="income", flow_kind_locked=True)
+    hand = _refund_row(card, 500, merchant="Something Else")
+    RefundLink.objects.create(refund_txn=hand, original_txn=linked, method="manual")
+    _refund_row(card, 700, merchant="Orphan", category=_category(), category_source="refund")
+
+    with CaptureQueriesContext(connection) as ctx:
+        counts = _run().counts
+    assert counts == {"linked": 0, "kept": 1, "removed": 1, "cleared": 1}
+
+    locks = _locks(ctx.captured_queries)
+    # candidates, auto links, purchases, stale rows, hand-linked rows, orphans
+    assert len(locks) == 6, locks
+    for sql in locks:
+        assert re.search(r'ORDER BY "ledger_\w+"\."id" ASC FOR UPDATE', sql), sql
+
+
+def test_the_purchases_whose_category_is_copied_are_locked() -> None:
+    """A purchase recategorised while the stage copies from it can't leave a stale copy."""
+    card = _account()
+    auto = _purchase(card)
+    _card_credit(card)
+    hand_bought = _purchase(card, -3000, merchant="Synth Chemist")
+    hand = _refund_row(card, 500, merchant="Something Else")
+    RefundLink.objects.create(refund_txn=hand, original_txn=hand_bought, method="manual")
+
+    with CaptureQueriesContext(connection) as ctx:
+        _run()
+    locked = [
+        sql
+        for sql in _locks(ctx.captured_queries)
+        if re.search(rf"\b{auto.id}\b", sql) and re.search(rf"\b{hand_bought.id}\b", sql)
+    ]
+    assert len(locked) == 1, _locks(ctx.captured_queries)
+    assert 'FROM "ledger_transaction"' in locked[0]
+
