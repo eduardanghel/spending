@@ -621,21 +621,48 @@ class SubscriptionLine:
     status: str
     price_rise_pending: bool
     monthly_equivalent: int
+    # The two amounts in `reporting_currency` at the current rate; None with no rate.
+    typical_reporting: int | None
+    monthly_equivalent_reporting: int | None
+    reporting_currency: str
+    unconverted: int  # how many of the line's amounts have no reporting value
 
 
-def subscriptions_list() -> list[SubscriptionLine]:
-    """Every subscription, by merchant then id."""
-    return [
-        SubscriptionLine(
-            id=s.id,
-            merchant=s.merchant,
-            interval_days=s.interval_days,
-            typical_amount=s.typical_amount,
-            currency=s.currency,
-            last_seen=s.last_seen,
-            status=s.status,
-            price_rise_pending=s.price_rise_pending,
-            monthly_equivalent=subscriptions.monthly_equivalent(s.typical_amount, s.interval_days),
+def _unconverted(*pairs: tuple[int | None, int | None]) -> int:
+    """How many (original, reporting) pairs have an original but no reporting value."""
+    return sum(1 for original, reporting in pairs if original is not None and reporting is None)
+
+
+def subscriptions_list(*, today: date | None = None) -> list[SubscriptionLine]:
+    """Every subscription, by merchant then id. `today` (default: the local date) picks the
+    rate the reporting amounts convert at."""
+    subs = list(Subscription.objects.order_by("merchant", "id"))
+    reporting = settings.REPORTING_CURRENCY
+    rates = ledger_selectors.current_rates(
+        {s.currency for s in subs}, today or timezone.localdate()
+    )
+    lines = []
+    for s in subs:
+        monthly = subscriptions.monthly_equivalent(s.typical_amount, s.interval_days)
+        typical_reporting = to_reporting(s.typical_amount, s.currency, rates, reporting)
+        monthly_reporting = to_reporting(monthly, s.currency, rates, reporting)
+        lines.append(
+            SubscriptionLine(
+                id=s.id,
+                merchant=s.merchant,
+                interval_days=s.interval_days,
+                typical_amount=s.typical_amount,
+                currency=s.currency,
+                last_seen=s.last_seen,
+                status=s.status,
+                price_rise_pending=s.price_rise_pending,
+                monthly_equivalent=monthly,
+                typical_reporting=typical_reporting,
+                monthly_equivalent_reporting=monthly_reporting,
+                reporting_currency=reporting,
+                unconverted=_unconverted(
+                    (s.typical_amount, typical_reporting), (monthly, monthly_reporting)
+                ),
+            )
         )
-        for s in Subscription.objects.order_by("merchant", "id")
-    ]
+    return lines

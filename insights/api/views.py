@@ -220,7 +220,8 @@ class SubscriptionsView(APIView):
         summary="Subscriptions",
         description=(
             "Detected recurring payments with their typical amount, interval, status and "
-            "monthly equivalent."
+            "monthly equivalent, each also in the reporting currency at the current rate "
+            "(null when there is no rate, which `unconverted` counts)."
         ),
     )
     def get(self, request: Request) -> Response:

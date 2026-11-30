@@ -184,6 +184,21 @@ class SubscriptionSerializer(serializers.Serializer[Any]):
         "currency",
         help_text="Approximate: typical amount x 30 / interval_days, rounded down (30-day month).",
     )
+    typical_reporting = MoneyField(
+        "typical_reporting",
+        "reporting_currency",
+        help_text="The typical amount in the reporting currency at the current rate; null "
+        "when there is no rate.",
+    )
+    monthly_equivalent_reporting = MoneyField(
+        "monthly_equivalent_reporting",
+        "reporting_currency",
+        help_text="The monthly equivalent in the reporting currency at the current rate; null "
+        "when there is no rate.",
+    )
+    unconverted = serializers.IntegerField(
+        help_text="How many of this line's amounts have no reporting-currency value yet."
+    )
 
 
 class SpendGroupSerializer(serializers.Serializer[Any]):
