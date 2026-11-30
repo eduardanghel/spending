@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.conf import settings
-from django.db.models import Q, QuerySet
+from django.db.models import F, Q, QuerySet
 
 from connections.models import Account, BalanceSnapshot
 from ledger.domain.country import country_name
@@ -28,7 +28,7 @@ from ledger.domain.totals import (
     spend_by_key,
     totals,
 )
-from ledger.models import FlowKind, FxRate, Transaction, Trip
+from ledger.models import Category, FlowKind, FxRate, Transaction, Trip
 
 
 @dataclass(frozen=True, slots=True)
@@ -352,3 +352,30 @@ def trips() -> list[TripLine]:
         )
         for t in Trip.objects.order_by("-start", "-id")
     ]
+
+
+# --- category tree ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class CategoryTreeProblems:
+    third_level: int
+    is_spend_mismatch: int
+
+    @property
+    def any(self) -> bool:
+        return bool(self.third_level or self.is_spend_mismatch)
+
+
+def category_tree_problems() -> CategoryTreeProblems:
+    """Count categories that break the tree rules spend totals rely on.
+
+    The database refuses new breaks (migrations 0012 and 0014) but never re-checked rows
+    written before them. A third-level category is one whose parent has a parent; a
+    mismatch is a child whose is_spend differs from its parent's.
+    """
+    children = Category.objects.filter(parent__isnull=False)
+    return CategoryTreeProblems(
+        third_level=children.filter(parent__parent__isnull=False).count(),
+        is_spend_mismatch=children.exclude(is_spend=F("parent__is_spend")).count(),
+    )

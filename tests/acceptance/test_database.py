@@ -131,3 +131,14 @@ def test_a_half_flipped_branch_is_refused_but_the_admin_flip_works(
         assert response.status_code == 302, response.status_code
         flipped = Category.objects.filter(pk__in=[top.pk, child.pk])
         assert set(flipped.values_list("is_spend", flat=True)) == {False}
+
+
+def test_the_category_tree_check_finds_nothing(db_connection: BaseDatabaseWrapper) -> None:
+    """Issue #246: no third-level category or half-flipped branch survives from before."""
+    from io import StringIO
+
+    from django.core.management import call_command
+
+    out = StringIO()
+    call_command("category_check", stdout=out)
+    assert out.getvalue().strip() == "third_level=0 is_spend_mismatch=0"
