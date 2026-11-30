@@ -325,3 +325,44 @@ def test_deleting_a_pair_gives_its_legs_their_kinds_at_once(
         Transaction.objects.get(id=into.id).flow_kind,
     )
     assert kinds == ("spend", "income"), f"the legs were left as {kinds} until a sync"
+
+
+def test_the_pair_form_refuses_a_pending_leg(
+    staff: "Client", legs: tuple["Transaction", "Transaction"]
+) -> None:
+    from ledger.models import Transaction, TransferPair
+
+    out, into = legs
+    Transaction.objects.filter(id=into.id).update(status=Transaction.Status.PENDING)
+
+    response = staff.post(
+        "/admin/ledger/transferpair/add/",
+        {"out_txn": str(out.id), "in_txn": str(into.id), "confidence": "1", "method": "manual"},
+    )
+
+    assert response.status_code == 200, f"the save answered {response.status_code}"
+    assert b"Only booked transactions can be paired." in response.content, "no form error"
+    assert not TransferPair.objects.filter(in_txn=into).exists(), "the pending leg was paired"
+    assert Transaction.objects.get(id=into.id).flow_kind == "income"
+
+
+def test_a_confidence_edit_leaves_the_legs_review_state_alone(
+    staff: "Client", legs: tuple["Transaction", "Transaction"]
+) -> None:
+    from ledger.models import Transaction
+
+    out, into = legs
+    pair = _paired(out, into)
+    # Eddie locks a leg and a review item lands on it after the pairing.
+    Transaction.objects.filter(id=out.id).update(
+        flow_kind_locked=True, needs_review=True, review_reason="transfer_unmatched"
+    )
+    url = f"/admin/ledger/transferpair/{pair.id}/change/"
+    form = open_form(staff, url)
+
+    response = staff.post(url, {**form, "confidence": "0.5"})
+
+    assert response.status_code == 302, f"the save answered {response.status_code}"
+    saved = Transaction.objects.get(id=out.id)
+    got = (saved.flow_kind_locked, saved.needs_review, saved.review_reason)
+    assert got == (True, True, "transfer_unmatched"), f"the edit changed the leg to {got}"

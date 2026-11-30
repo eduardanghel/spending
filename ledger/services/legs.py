@@ -44,7 +44,7 @@ def links_moved(leg_ids: Collection[int], held: Collection[int]) -> set[int]:
     Read again under the legs' locks: the refunds stage may have linked a leg as a refund
     since the first read, or linked a refund to a leg. The row on the other end isn't held,
     and locking it now would break the order. Leaving the link in place could outlast every
-    later run, so the caller refuses or skips the leg instead.
+    later run, so the caller refuses the pairing or skips the leg instead.
     """
     ids, rows = list(leg_ids), list(held)
     as_refund = (

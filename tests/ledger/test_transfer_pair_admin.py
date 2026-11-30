@@ -5,6 +5,7 @@ refund room, and a link Eddie made by hand makes the save refuse, naming the lin
 """
 
 from datetime import date
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -205,3 +206,39 @@ def test_deleting_a_pair_locks_its_legs_debits_first() -> None:
     with connection.cursor() as cursor:
         cursor.execute(locks[0].replace(" FOR UPDATE", "").replace("%", "%%"))
         assert {r[0] for r in cursor.fetchall()} == {out.id, into.id}
+
+
+def test_saving_a_pair_with_a_pending_leg_is_refused() -> None:
+    out, into = _other_leg(-2500), _other_leg(2500)
+    Transaction.objects.filter(id=into.id).update(status="pending")
+
+    response = _save_pair(out, into)
+
+    assert response.status_code == 200
+    errors = response.context["adminform"].form.errors
+    assert "Only booked transactions can be paired." in str(errors["in_txn"])
+    assert not TransferPair.objects.exists()
+    assert _fresh(into).flow_kind != "transfer"
+
+
+def test_changing_only_the_confidence_leaves_the_legs_review_state_alone() -> None:
+    # A lock or review item Eddie set on a leg after pairing it stays: only a new pair, or
+    # a new leg, is a fresh decision about the legs.
+    pair, out, into = _paired(
+        flow_kind_locked=True, needs_review=True, review_reason="transfer_unmatched"
+    )
+
+    response = _client().post(
+        reverse("admin:ledger_transferpair_change", args=[pair.id]),
+        {"out_txn": out.id, "in_txn": into.id, "confidence": "0.5", "method": "manual"},
+    )
+
+    assert response.status_code == 302, response.content
+    assert TransferPair.objects.get().confidence == Decimal("0.5")
+    for row in (out, into):
+        got = _fresh(row)
+        assert (got.flow_kind_locked, got.needs_review, got.review_reason) == (
+            True,
+            True,
+            "transfer_unmatched",
+        )
