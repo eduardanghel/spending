@@ -14,7 +14,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -442,6 +442,7 @@ def scenario(
         sc: Scenario | None = None
         residence_id: int | None = None
         trip_ids: set[int] = set()
+        error: BaseException | None = None
         try:
             # Left by a run that died before its cleanup. No real rate is dated 2010.
             _delete_stale_runs(data)
@@ -488,20 +489,61 @@ def scenario(
                 _residence_id=residence_id,
             )
             yield sc
+        except BaseException as exc:
+            error = exc
+            raise
         finally:
-            trip_ids.update(
-                Transaction.objects.filter(
-                    account__connection_id__in=connection_ids, trip__isnull=False
-                ).values_list("trip_id", flat=True)
-            )
-            if sc is not None:
-                sc._trip_ids.update(trip_ids)
-            for rows in _scenario_rows(connection_ids, institution_ids, rates).values():
-                rows.delete()
+
+            def held_trips() -> None:
+                trip_ids.update(
+                    Transaction.objects.filter(
+                        account__connection_id__in=connection_ids, trip__isnull=False
+                    ).values_list("trip_id", flat=True)
+                )
+                if sc is not None:
+                    sc._trip_ids.update(trip_ids)
+
+            steps: list[tuple[str, Callable[[], object]]] = [("find held trips", held_trips)]
+            steps += [
+                (f"delete {kind}", rows.delete)
+                for kind, rows in _scenario_rows(connection_ids, institution_ids, rates).items()
+            ]
             if residence_id is not None:
-                Residence.objects.filter(id=residence_id).delete()
+                rid = residence_id
+                steps.append(
+                    ("delete residence", lambda: Residence.objects.filter(id=rid).delete())
+                )
             # After the Residence goes, so the trips are judged as the next sync will judge them.
-            _settle_shared_trips(trip_ids)
+            steps.append(("settle shared trips", lambda: _settle_shared_trips(trip_ids)))
+            _report_cleanup(_run_each(steps), error)
+
+
+def _run_each(steps: Sequence[tuple[str, Callable[[], object]]]) -> list[tuple[str, Exception]]:
+    """Run every step, even after one fails, and return each failure with its step's name."""
+    failures: list[tuple[str, Exception]] = []
+    for name, step in steps:
+        try:
+            step()
+        except Exception as exc:
+            failures.append((name, exc))
+    return failures
+
+
+def _report_cleanup(failures: Sequence[tuple[str, Exception]], error: BaseException | None) -> None:
+    """Fail on the cleanup's errors, after the test's own error if it had one.
+
+    When the test already failed, its error is the one raised, with each cleanup failure
+    added to it as a note, so a teardown problem never hides the real cause.
+    """
+    for name, exc in failures:
+        exc.add_note(f"in the scenario's cleanup step: {name}")
+        if error is not None:
+            error.add_note(
+                f"The scenario's cleanup also failed at {name}: {type(exc).__name__}: {exc}"
+            )
+    # A skip shows no notes, so a cleanup that failed under one fails the test instead.
+    if failures and (error is None or isinstance(error, pytest.skip.Exception)):
+        raise ExceptionGroup("the scenario's cleanup failed", [exc for _, exc in failures])
 
 
 def leftovers(sc: Scenario) -> dict[str, int]:

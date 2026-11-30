@@ -3,6 +3,7 @@
 import logging
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
@@ -338,3 +339,82 @@ def test_a_killed_runs_trips_are_deleted_first() -> None:
     with scenario(SCENARIO):
         assert not Trip.objects.filter(id=stale_trip.id).exists()
         assert Trip.objects.filter(id=kept_trip.id).exists()
+
+
+# --- teardown runs every step, and never hides the test's own error ------------------------
+
+
+class _FailingDelete:
+    def delete(self) -> None:
+        from django.db import DatabaseError
+
+        raise DatabaseError("synthetic delete failure")
+
+
+@pytest.fixture
+def transaction_delete_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cleanup's delete of the scenario's transactions raises. The stages' own deletes,
+    and the cleanup's other steps, still work."""
+    import tests.acceptance.scenario as module
+
+    real = module._scenario_rows
+
+    def rows(*args: Any) -> dict[str, Any]:
+        found: dict[str, Any] = real(*args)
+        found["transactions"] = _FailingDelete()
+        return found
+
+    monkeypatch.setattr(module, "_scenario_rows", rows)
+
+
+@pytest.mark.usefixtures("transaction_delete_fails")
+def test_a_failed_row_delete_still_removes_the_residence_and_keeps_the_tests_error() -> None:
+    with (
+        pytest.raises(RuntimeError, match="the test's own failure") as raised,
+        scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc,
+    ):
+        sc.run_round(1)
+        raise RuntimeError("the test's own failure")
+    assert not Residence.objects.exists()
+    # The cleanup's failure is reported after the test's own error, not instead of it.
+    notes = "\n".join(getattr(raised.value, "__notes__", []))
+    assert "delete transactions" in notes and "synthetic delete failure" in notes
+
+
+@pytest.mark.usefixtures("transaction_delete_fails")
+def test_a_failed_row_delete_fails_a_passing_test_after_every_step_ran(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tests.acceptance.scenario as module
+
+    settled: list[set[int]] = []
+    monkeypatch.setattr(module, "_settle_shared_trips", settled.append)
+    with (
+        pytest.raises(ExceptionGroup, match="the scenario's cleanup failed") as raised,
+        scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc,
+    ):
+        trip = _scenario_trip(sc)
+    failed = raised.value.exceptions
+    # The first failure is ours. The ones after it are rows that can't go while it stays.
+    assert str(failed[0]) == "synthetic delete failure"
+    assert "delete transactions" in "\n".join(getattr(failed[0], "__notes__", []))
+    monkeypatch.undo()  # `leftovers` reads the real rows
+    # Every later step still ran: the rates, the Residence and the trip settling.
+    assert "fx_rates" not in leftovers(sc)
+    assert not Residence.objects.exists()
+    assert settled == [{trip.id}]
+
+
+@pytest.mark.usefixtures("transaction_delete_fails")
+def test_a_failed_cleanup_is_not_hidden_by_a_skip() -> None:
+    with (
+        pytest.raises(ExceptionGroup, match="the scenario's cleanup failed"),
+        scenario(SCENARIO),
+    ):
+        pytest.skip("nothing to check here")
+
+
+def test_a_clean_run_reports_no_cleanup_failure() -> None:
+    with scenario(SCENARIO) as sc:
+        pass
+    assert leftovers(sc) == {}
