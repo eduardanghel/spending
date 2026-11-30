@@ -24,13 +24,16 @@ os.execv({real!r}, [{real!r}, *args])
 """
 
 
-def make_flaky(bin_dir: Path, verb: str, times: int) -> Path:
-    """Wrap bin_dir/gh. Returns the file holding how many failures are left."""
+def make_flaky(bin_dir: Path, verb: str, times: int, error: str = ERROR) -> Path:
+    """Wrap bin_dir/gh. Returns the file holding how many failures are left.
+
+    `error` is what the failing calls print, a 502 unless the test wants another answer.
+    """
     real = bin_dir / "gh-real"
     (bin_dir / "gh").rename(real)
     counter = bin_dir / "gh-failures-left"
     counter.write_text(str(times))
-    wrapper = WRAPPER.format(counter=str(counter), verb=verb, error=ERROR, real=str(real))
+    wrapper = WRAPPER.format(counter=str(counter), verb=verb, error=error, real=str(real))
     (bin_dir / "gh").write_text(wrapper)
     (bin_dir / "gh").chmod(0o755)
     return counter
