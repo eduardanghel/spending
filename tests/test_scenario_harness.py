@@ -24,9 +24,11 @@ from tests.acceptance.scenario import (
     pending_rule_problems,
     round_1_problems,
     scenario,
+    scenario_trips,
     snapshot_mismatches,
     state,
     transaction_mismatches,
+    trip_mismatches,
 )
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -47,6 +49,9 @@ def test_both_rounds_match_expected_and_rerun_changes_nothing() -> None:
         assert pending_rule_problems(sc) == []
         assert pair_mismatches(sc, EXPECTED) == []
         assert pairs_touching(sc, [13, 14], EXPECTED) == []
+        assert trip_mismatches(sc, EXPECTED) == []
+        trip_ids = set(scenario_trips(sc).values_list("id", flat=True))
+        assert len(trip_ids) == 1
         # Account A's window is long enough to be served over two pages.
         window = RawRecord.objects.filter(
             connection_id=sc.connection_ids[0], kind="transactions"
@@ -59,6 +64,9 @@ def test_both_rounds_match_expected_and_rerun_changes_nothing() -> None:
         assert failed_stages(sc.rerun_stages()) == []
         assert state(sc) == before
     assert leftovers(sc) == {}
+    assert not Trip.objects.filter(id__in=trip_ids).exists()
+    # The Residence the scenario made for its days went with it.
+    assert not Residence.objects.exists()
 
 
 def test_mismatches_are_reported() -> None:
@@ -81,6 +89,12 @@ def test_mismatches_are_reported() -> None:
         assert any(
             "r13-out" in p and "review_reason" in p for p in transaction_mismatches(sc, EXPECTED)
         )
+        # A trip with the wrong end, or none at all, is reported too.
+        assert trip_mismatches(sc, EXPECTED) == []
+        scenario_trips(sc).update(end=date(2010, 3, 7))
+        assert any("r10, r11" in p and "end" in p for p in trip_mismatches(sc, EXPECTED))
+        scenario_trips(sc).delete()
+        assert any("r10, r11" in p and "missing" in p for p in trip_mismatches(sc, EXPECTED))
     assert leftovers(sc) == {}
 
 
@@ -158,6 +172,22 @@ def test_leftovers_of_a_killed_run_are_deleted_first() -> None:
     assert Institution.objects.count() == 2
 
 
+def test_a_killed_runs_residence_is_deleted_first() -> None:
+    _bank("Acceptance A deadbeef", "acceptance-deadbeef-A")
+    Residence.objects.create(country="GB", since=date(2010, 3, 1))  # what the run made
+    with scenario(SCENARIO) as sc:
+        # The run made its own again, rather than take the stale one for Eddie's.
+        assert sc._residence_id == Residence.objects.get().id
+    assert not Residence.objects.exists()
+
+
+def test_a_residence_is_kept_when_no_run_was_killed() -> None:
+    kept = Residence.objects.create(country="GB", since=date(2010, 3, 1))
+    with scenario(SCENARIO) as sc:
+        assert sc._residence_id is None
+    assert list(Residence.objects.all()) == [kept]
+
+
 def test_httpx_request_logs_are_quiet_inside_the_scenario() -> None:
     httpx_logger = logging.getLogger("httpx")
     original = httpx_logger.level
@@ -170,30 +200,16 @@ def test_httpx_request_logs_are_quiet_inside_the_scenario() -> None:
         httpx_logger.setLevel(original)
 
 
-def _make_trip(sc: Scenario) -> Trip:
-    """Turn three days of the scenario's spend into a trip through the real trips stage.
-
-    The scenario's rows carry no country, so on their own they never make a trip.
-    """
-    Residence.objects.create(country="GB", since=date(2000, 1, 1))
-    Transaction.objects.filter(
-        account__connection_id__in=sc.connection_ids,
-        flow_kind="spend",
-        booked_on__range=(date(2010, 3, 4), date(2010, 3, 6)),
-    ).update(country="FR")
-    result = TripsStage().run(sc.ctx)
-    assert result.counts["trips_created"] == 1, result.counts
-    return (
-        Trip.objects.filter(transactions__account__connection_id__in=sc.connection_ids)
-        .distinct()
-        .get()
-    )
+def _scenario_trip(sc: Scenario) -> Trip:
+    """The one trip the scenario's foreign days make, through the real trips stage."""
+    assert failed_stages(sc.run_round(1)) == []
+    trip: Trip = scenario_trips(sc).get()
+    return trip
 
 
 def test_a_trip_that_held_only_scenario_rows_is_deleted() -> None:
     with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
-        assert failed_stages(sc.run_round(1)) == []
-        trip = _make_trip(sc)
+        trip = _scenario_trip(sc)
         assert trip.source == Trip.Source.AUTO
     assert not Trip.objects.filter(id=trip.id).exists()
     assert leftovers(sc) == {}
@@ -202,30 +218,113 @@ def test_a_trip_that_held_only_scenario_rows_is_deleted() -> None:
 def test_a_trip_that_also_holds_other_rows_is_kept() -> None:
     other = _bank("Synthetic Bank", "bid-1")
     with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
-        sc.run_round(1)
-        shared = _make_trip(sc)
+        shared = _scenario_trip(sc)
         Transaction.objects.filter(account__connection=other).update(trip=shared)
     assert Trip.objects.filter(id=shared.id).exists()
     assert Transaction.objects.get(account__connection=other).trip_id == shared.id
     assert leftovers(sc) == {}
 
 
+def _foreign_spend(connection: Connection, days: list[date]) -> list[int]:
+    account = Account.objects.get(connection=connection)
+    return [
+        Transaction.objects.create(
+            account=account,
+            dedupe_hash=f"foreign-{day}",
+            booked_on=day,
+            amount=-700,
+            currency="GBP",
+            country="FR",
+            flow_kind="spend",
+        ).id
+        for day in days
+    ]
+
+
+def test_a_shared_trip_is_left_as_the_next_sync_would_leave_it() -> None:
+    """Without the scenario's rows, the shared trip runs 03-06 to 03-07 in France only.
+
+    The cleanup puts it there, so the next unscoped trips run has nothing to update.
+    """
+    Residence.objects.create(country="GB", since=date(2000, 1, 1))
+    other = _bank("Synthetic Bank", "bid-1")
+    mine = _foreign_spend(other, [date(2010, 3, 6), date(2010, 3, 7)])
+    with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
+        shared = _scenario_trip(sc)
+        assert (shared.start, shared.end, shared.countries) == (
+            date(2010, 3, 5),
+            date(2010, 3, 6),
+            ["FR", "RO"],
+        )
+        Transaction.objects.filter(id__in=mine).update(trip=shared)
+    assert leftovers(sc) == {}
+    shared.refresh_from_db()
+    assert (shared.source, shared.start, shared.end, shared.countries) == (
+        Trip.Source.AUTO,
+        date(2010, 3, 6),
+        date(2010, 3, 7),
+        ["FR"],
+    )
+    after = TripsStage().run(StageContext())
+    assert after.counts["trips_updated"] == 0, after.counts
+    assert Residence.objects.count() == 1  # Eddie's, kept
+
+
+def test_a_residence_already_covering_the_days_is_kept() -> None:
+    kept = Residence.objects.create(country="GB", since=date(2005, 6, 1))
+    with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
+        assert Residence.objects.get() == kept
+        assert _scenario_trip(sc).countries == ["FR", "RO"]
+    assert list(Residence.objects.all()) == [kept]
+    assert leftovers(sc) == {}
+
+
+@pytest.mark.parametrize(
+    "residences",
+    [
+        [("FR", date(2005, 6, 1))],  # another home throughout
+        [("GB", date(2005, 6, 1)), ("FR", date(2010, 3, 8))],  # a move mid-scenario
+        [("GB", date(2010, 3, 8))],  # no home for the first days
+    ],
+)
+def test_a_residence_with_another_home_fails_the_scenario(
+    residences: list[tuple[str, date]],
+) -> None:
+    for country, since in residences:
+        Residence.objects.create(country=country, since=since)
+    with (
+        pytest.raises(pytest.fail.Exception, match="the scenario's trips need GB"),
+        scenario(SCENARIO),
+    ):
+        pass
+    assert Residence.objects.count() == len(residences)
+    assert not Institution.objects.exists()
+
+
 def test_a_manual_trip_is_never_deleted() -> None:
     with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
-        sc.run_round(1)
-        trip = _make_trip(sc)
+        trip = _scenario_trip(sc)
         Trip.objects.filter(id=trip.id).update(source=Trip.Source.MANUAL)
     assert Trip.objects.filter(id=trip.id).exists()
+    # Kept, but holding nothing now, so the teardown check fails on it.
+    assert leftovers(sc) == {"emptied_trips": 1}
 
 
 def test_leftovers_reports_a_trip_the_cleanup_emptied() -> None:
     """The teardown check isn't hollow: a scenario trip left holding nothing is reported."""
     with scenario(SCENARIO, stage_overrides={"fx": no_network_fx()}) as sc:
-        sc.run_round(1)
-        trip = _make_trip(sc)
+        trip = _scenario_trip(sc)
     # Put it back as if the cleanup had missed it. Its rows are gone, so it's empty.
     Trip.objects.create(id=trip.id, name="Left", start=date(2010, 3, 4), source="auto")
     assert leftovers(sc) == {"emptied_trips": 1}
+
+
+def test_leftovers_reports_a_residence_the_cleanup_left() -> None:
+    with scenario(SCENARIO) as sc:
+        made = Residence.objects.get()
+    assert sc._residence_id == made.id
+    Residence.objects.create(id=made.id, country="GB", since=made.since)
+    assert leftovers(sc) == {"residence": 1}
 
 
 def test_a_killed_runs_trips_are_deleted_first() -> None:

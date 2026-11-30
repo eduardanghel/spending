@@ -1,8 +1,9 @@
 {
-  "_comment": "Synthetic month (plan task 3.5). Invented descriptors, no real data. Amounts are BankSync's signed decimals; the mock derives debitAmount and creditAmount from the sign. A row without `rounds` is served in both ingest rounds. Rows carry BankSync's documented `type` where the scenario needs a hint (fee, transfer); a row without one is sent as debit or credit by sign, as BankSync always sends one. Descriptors decide nothing: they are only text.",
+  "_comment": "Synthetic month (plan task 3.5). Invented descriptors, no real data. Amounts are BankSync's signed decimals; the mock derives debitAmount and creditAmount from the sign. A row without `rounds` is served in both ingest rounds. Rows carry BankSync's documented `type` where the scenario needs a hint (fee, transfer); a row without one is sent as debit or credit by sign, as BankSync always sends one. Descriptors decide nothing: they are only text. BankSync sends no location, so a row's `country` is never put on the wire: the harness writes it onto the stored row after each normalise, standing in for a provider that does send one. Rows 10 and 11 make two foreign days in a row (France, then Romania) and rows 19, 18 and 15 two home days after them, so the trips stage opens a trip and closes it. `home` is the Residence those countries are judged against.",
   "since": "2010-03-01",
   "until": "2010-03-12",
   "history_start": "2010-03-01",
+  "home": "GB",
   "accounts": {
     "A": {"external_id": "acct-a", "name": "Scenario current", "accountType": "checking", "type": "current", "currency": "GBP", "country": "GB"},
     "B": {"external_id": "acct-b", "name": "Scenario card", "accountType": "credit", "type": "card", "currency": "GBP", "country": "GB"},
@@ -22,7 +23,7 @@
     },
     "2": {
       "as_of": "2010-03-12",
-      "amounts": {"A": 2424.14, "B": 256.90, "C": 532.50, "D": 80.00, "E": 1216.23}
+      "amounts": {"A": 2424.14, "B": 261.90, "C": 532.50, "D": 80.00, "E": 1216.23}
     }
   },
   "transactions": [
@@ -37,8 +38,8 @@
     {"id": "r08-in", "type": "transfer", "row": 8, "account": "B", "date": "2010-03-08", "amount": 300.00, "description": "PAYMENT RECEIVED THANK YOU"},
     {"id": "r09-out", "type": "transfer", "row": 9, "account": "A", "date": "2010-03-03", "amount": -500.00, "description": "TRANSFER TO EUR ACCOUNT"},
     {"id": "r09-in", "type": "transfer", "row": 9, "account": "C", "date": "2010-03-04", "amount": 562.50, "description": "VIREMENT RECU"},
-    {"id": "r10", "row": 10, "account": "C", "date": "2010-03-05", "amount": -30.00, "description": "PAIEMENT CB 0503 MARCHE SYNTH {canary}"},
-    {"id": "r11", "row": 11, "account": "D", "date": "2010-03-06", "amount": -15.00, "description": "PLATA LA MAGAZIN SYNTH 0123"},
+    {"id": "r10", "row": 10, "account": "C", "date": "2010-03-05", "amount": -30.00, "description": "PAIEMENT CB 0503 MARCHE SYNTH {canary}", "country": "FR"},
+    {"id": "r11", "row": 11, "account": "D", "date": "2010-03-06", "amount": -15.00, "description": "PLATA LA MAGAZIN SYNTH 0123", "country": "RO"},
     {"id": "r12-out-1", "type": "transfer", "row": 12, "account": "A", "date": "2010-03-09", "amount": -50.00, "description": "TRANSFER TO SAVINGS"},
     {"id": "r12-in-1", "type": "transfer", "row": 12, "account": "E", "date": "2010-03-09", "amount": 50.00, "description": "TRANSFER FROM CURRENT"},
     {"id": "r12-out-2", "type": "transfer", "row": 12, "account": "A", "date": "2010-03-09", "amount": -50.00, "description": "TRANSFER TO SAVINGS"},
@@ -49,9 +50,10 @@
     {"id": "r14-e", "row": 14, "account": "E", "date": "2010-03-10", "amount": 40.00, "description": "CREDIT"},
     {"id": "r14-b", "row": 14, "account": "B", "date": "2010-03-10", "amount": 40.00, "description": "PAYMENT RECEIVED"},
     {"id": "p1", "row": 15, "account": "A", "date": "2010-03-11", "amount": -9.99, "description": "STREAMBOX", "pending": true, "rounds": [1]},
-    {"id": "r15", "row": 15, "account": "A", "date": "2010-03-12", "amount": -9.99, "description": "STREAMBOX", "pendingTransactionId": "p1", "rounds": [2]},
+    {"id": "r15", "row": 15, "account": "A", "date": "2010-03-12", "amount": -9.99, "description": "STREAMBOX", "pendingTransactionId": "p1", "rounds": [2], "country": "GB"},
     {"id": "p2", "row": 16, "account": "A", "date": "2010-03-11", "amount": -15.00, "description": "RIDELY", "pending": true, "rounds": [1]},
     {"id": "r17", "row": 17, "account": "E", "date": "2010-03-12", "amount": 1.23, "description": "INTEREST PAID"},
-    {"id": "r18", "row": 18, "account": "B", "date": "2010-03-12", "amount": -4.56, "description": "INTEREST CHARGED"}
+    {"id": "r18", "row": 18, "account": "B", "date": "2010-03-12", "amount": -4.56, "description": "INTEREST CHARGED", "country": "GB"},
+    {"id": "r19", "row": 19, "account": "B", "date": "2010-03-11", "amount": -5.00, "description": "CORNER NEWSAGENT", "country": "GB"}
   ]
 }
