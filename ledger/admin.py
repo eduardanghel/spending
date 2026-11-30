@@ -17,6 +17,7 @@ from connections.models import RawRecord
 from ledger.forms import ImportForm, import_error_message, other_counts
 from ledger.models import (
     Category,
+    FlowKind,
     FxRate,
     RefundLink,
     Residence,
@@ -26,6 +27,7 @@ from ledger.models import (
     Trip,
 )
 from ledger.selectors import reconcile
+from ledger.services import review
 from ledger.services.trips import TripGone, edit_trip
 
 
@@ -157,8 +159,21 @@ class FxRateAdmin(admin.ModelAdmin[FxRate]):
     date_hierarchy = "date"
 
 
+class TransactionAdminForm(ModelForm[Transaction]):
+    def clean_flow_kind(self) -> str:
+        kind: str = self.cleaned_data["flow_kind"]
+        if "flow_kind" in self.changed_data and kind == FlowKind.TRANSFER:
+            # As in the API: only a pair is a transfer, so one leg can't be marked alone.
+            raise ValidationError(
+                "A transfer is made by pairing two rows. Pair them from the review inbox.",
+                code="invalid",
+            )
+        return kind
+
+
 @admin.register(Transaction)
 class TransactionAdmin(admin.ModelAdmin[Transaction]):
+    form = TransactionAdminForm
     list_display = (
         "booked_on",
         "account",
@@ -203,14 +218,19 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
     def save_model(
         self, request: HttpRequest, obj: Transaction, form: ModelForm[Transaction], change: bool
     ) -> None:
-        # A trip or kind Eddie sets by hand (clearing the trip included) is locked, as in the
-        # API, so the next sync keeps it. Unticking the lock in the same save still wins.
-        changed = form.changed_data
-        if "trip" in changed and "trip_locked" not in changed:
-            obj.trip_locked = True
-        if "flow_kind" in changed and "flow_kind_locked" not in changed:
-            obj.flow_kind_locked = True
+        # A trip or kind Eddie sets by hand (clearing the trip included) goes through the
+        # review services, as in the API, which lock it so the next sync keeps it. Unticking
+        # the lock in the same save still wins, so then the plain save stands.
         super().save_model(request, obj, form, change)
+        changed = form.changed_data
+        trip = "trip" in changed and "trip_locked" not in changed
+        kind = "flow_kind" in changed and "flow_kind_locked" not in changed
+        if trip:
+            review.set_trip(obj.pk, obj.trip_id)
+        if kind:
+            review.set_kind(obj.pk, obj.flow_kind, require_pending=False)
+        if trip or kind:
+            obj.refresh_from_db()  # the admin's log and message describe the row as saved
 
     def get_urls(self) -> list[URLPattern]:
         custom = path(
