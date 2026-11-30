@@ -18,7 +18,7 @@ from ledger.domain.learning import LearnedState, learn
 from ledger.domain.links import Leg, transfer_pair_errors
 from ledger.domain.rules import fold
 from ledger.models import Category, FlowKind, Rule, Transaction, TransferPair, Trip
-from ledger.services.categorise import _RULE_SOURCES, CATEGORISED_KINDS
+from ledger.services.categorise import CATEGORISED_KINDS, RULE_SOURCES
 from spending.errors import SafeError
 
 logger = logging.getLogger(__name__)
@@ -130,7 +130,7 @@ def _apply_to_similar(row: Transaction, merchant: str, rule: Rule) -> int:
         .filter(
             status=Transaction.Status.BOOKED,
             flow_kind__in=CATEGORISED_KINDS,
-            category_source__in=_RULE_SOURCES,
+            category_source__in=RULE_SOURCES,
         )
         .exclude(id=row.id)
         .exclude(merchant="")
