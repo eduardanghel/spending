@@ -181,7 +181,9 @@ def auto_refunds_of(purchase_ids: Collection[int]) -> list[int]:
     """The ids of the refunds auto-linked to these purchases, read without a lock.
 
     For a caller about to lock credits of its own with the purchases: it locks these with
-    them in one statement, debits first (`ledger.locking`), before `unlink_from`.
+    them in one statement, debits first (`ledger.locking`), before `unlink_from`. Read
+    again once the purchases are locked, it can't change until the caller commits, since
+    the stage links a refund only to a purchase it holds.
     """
     return list(
         RefundLink.objects.filter(original_txn_id__in=purchase_ids, method=_AUTO).values_list(
@@ -245,25 +247,28 @@ def hold_for_link(refund_id: int, original_id: int) -> set[int]:
     return {i for pair in paired.values_list("out_txn_id", "in_txn_id") for i in pair} & set(ids)
 
 
-def unlink_from(purchase_ids: Collection[int]) -> list[int]:
+def unlink_from(purchase_ids: Collection[int], *, among: Collection[int]) -> list[int]:
     """Drop the auto links of refunds to these purchases, and the categories they gave.
 
     For a caller that has just made the purchases something a refund can't reverse, such
     as a transfer leg, inside its transaction after the purchases are locked. This stage
     would drop the links itself, but only for refunds inside its window, so an older one
-    would stay linked for good. The refunds are locked in id order, so a caller holding
-    other credits locks them first with `auto_refunds_of`; one linked since that read is
-    still caught here. Returns their ids, so the caller can give them the kinds they have
-    now that they are no refund.
+    would stay linked for good. The caller locks the refunds with the purchases in one
+    statement, debits first (`ledger.locking`), from `auto_refunds_of`, and passes the ids
+    it holds as `among`. Only those are locked again here, which never waits, so the caller
+    must first refuse to go on if a refund outside them was linked since its read. Returns
+    their ids, so the caller can give them the kinds they have now that they are no refund.
     """
     if not purchase_ids:
         return []
     refunds = list(
         Transaction.objects.filter(
-            refund_of__original_txn_id__in=purchase_ids, refund_of__method=_AUTO
+            refund_of__original_txn_id__in=purchase_ids,
+            refund_of__method=_AUTO,
+            id__in=list(among),
         )
         .select_for_update(of=("self",))
-        .order_by("id")
+        .order_by(*DEBITS_FIRST)
     )
     if not refunds:
         return []
