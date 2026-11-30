@@ -29,6 +29,7 @@ NO_BANKS = (
     "no active BankSync connection with accounts: link one low-traffic account in the "
     "staging BankSync workspace (issue M2-H1)"
 )
+SETTLE_DAYS = 4  # newer live rows may still be waiting for their rate to be published
 
 
 class Headers(Mapping[str, str]):

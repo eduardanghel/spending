@@ -3,6 +3,7 @@
 import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
 
+from tests.acceptance.api_helpers import read, retry
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
     add_raw_transaction,
@@ -15,7 +16,6 @@ from tests.acceptance.insights_data import (
     synthetic_account,
     synthetic_subscription,
 )
-from tests.acceptance.test_api_insights import read, retry
 
 # A sync running mid-test could re-run stages over the synthetic rows and change them.
 pytestmark = pytest.mark.usefixtures("sync_lock")
