@@ -7,10 +7,10 @@ rule does since 0012.
 
 It is an AFTER row trigger, so it runs once the whole statement is done and sees every row
 the statement changed. A single UPDATE that flips a parent and its children together
-passes, which is how `Category.set_branch_is_spend` does it. The trigger is a deferrable
-constraint trigger, initially immediate, so a transaction that has to flip a branch in
-several statements can `SET CONSTRAINTS category_same_is_spend DEFERRED` and be checked at
-commit. Because a deferred check runs later, it reads the row as it is then, not `NEW`.
+passes, which is how `ledger.services.categories.set_branch_is_spend` does it. The trigger
+is a deferrable constraint trigger, initially immediate, so a transaction that has to flip
+a branch in several statements can `SET CONSTRAINTS category_same_is_spend DEFERRED` and be
+checked at commit. Because a deferred check runs later, it reads the row as it is then, not `NEW`.
 
 A child added while another transaction flips its branch mustn't pass against the old
 is_spend. So the check locks the parent `FOR SHARE` before reading it, which waits for the

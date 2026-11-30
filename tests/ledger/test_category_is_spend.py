@@ -10,6 +10,7 @@ import pytest
 from django.db import IntegrityError, OperationalError, connection, transaction
 
 from ledger.models import Category
+from ledger.services.categories import set_branch_is_spend
 
 pytestmark = pytest.mark.django_db
 
@@ -71,8 +72,42 @@ def test_agreeing_writes_still_work(tree: tuple[Category, Category]) -> None:
 def test_the_branch_flip_still_works(tree: tuple[Category, Category]) -> None:
     top, child = tree
     sibling = Category.objects.create(name="Spend Sibling", parent=top, is_spend=True)
-    top.set_branch_is_spend(False)
+    assert set_branch_is_spend([top.pk], is_spend=False) == 1
     flipped = Category.objects.filter(pk__in=[top.pk, child.pk, sibling.pk])
+    assert set(flipped.values_list("is_spend", flat=True)) == {False}
+
+
+def test_the_branch_flip_flips_a_seeded_branch() -> None:
+    parent = Category.objects.get(name="Transfers", parent=None)
+    assert parent.children.exists()
+    set_branch_is_spend([parent.pk], is_spend=True)
+    parent = Category.objects.get(pk=parent.pk)
+    assert parent.is_spend is True
+    children = list(parent.children.all())
+    assert children
+    for category in [parent, *children]:
+        assert category.is_spend is True
+        category.full_clean()
+
+
+def test_a_child_stands_for_its_whole_branch(tree: tuple[Category, Category]) -> None:
+    # Children inherit is_spend, so flipping one alone would break the rule. Picking a
+    # child flips its parent's branch instead, and counts it once alongside the parent.
+    top, child = tree
+    sibling = Category.objects.create(name="Spend Sibling", parent=top, is_spend=True)
+    other = Category.objects.create(name="Spend Other", is_spend=True)
+    assert set_branch_is_spend([child.pk, top.pk], is_spend=False) == 1
+    flipped = Category.objects.filter(pk__in=[top.pk, child.pk, sibling.pk])
+    assert set(flipped.values_list("is_spend", flat=True)) == {False}
+    assert Category.objects.get(pk=other.pk).is_spend is True
+
+
+def test_two_branches_flip_together(tree: tuple[Category, Category]) -> None:
+    top, child = tree
+    other = Category.objects.create(name="Spend Other", is_spend=True)
+    other_child = Category.objects.create(name="Spend Other Child", parent=other, is_spend=True)
+    assert set_branch_is_spend([child.pk, other.pk], is_spend=False) == 2
+    flipped = Category.objects.filter(pk__in=[top.pk, child.pk, other.pk, other_child.pk])
     assert set(flipped.values_list("is_spend", flat=True)) == {False}
 
 

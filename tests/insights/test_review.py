@@ -14,8 +14,8 @@ from insights.selectors import (
     ReviewItem,
     cursor,
     review_count,
+    review_inbox,
     review_items,
-    review_unconverted,
 )
 from insights.services.review import resolve
 from ledger.models import Category, Transaction, TransferPair
@@ -369,6 +369,11 @@ def _eur_rate(rate: str = "0.85", day: dt.date = dt.date(2026, 11, 27)) -> None:
     FxRateFactory.create(date=day, currency="EUR", rate=Decimal(rate))
 
 
+def _unconverted() -> int:
+    # One item per page, so the count has to come from the whole inbox, not the page.
+    return review_inbox(limit=1, before=None, today=TODAY).unconverted
+
+
 def _by_id(**kw: Any) -> dict[str, ReviewItem]:
     return {i.id: i for i in review_items(limit=1000, today=TODAY, **kw)}
 
@@ -412,7 +417,7 @@ def test_unconverted_transaction_item_has_no_reporting_amount(make_txn: MakeTxn)
     assert items[f"txn:{waiting.id}"].amount_reporting is None
     assert items[f"txn:{stale.id}"].amount_reporting is None
     assert items[f"txn:{stale.id}"].reporting_currency == "GBP"
-    assert review_unconverted(today=TODAY) == 2
+    assert _unconverted() == 2
 
 
 def test_subscription_item_converted_at_the_current_rate() -> None:
@@ -427,7 +432,7 @@ def test_subscription_item_converted_at_the_current_rate() -> None:
     item = items[f"sub:{away.id}"]
     assert (item.amount, item.currency) == (-1250, "EUR")
     assert (item.amount_reporting, item.reporting_currency) == (-1062, "GBP")
-    assert review_unconverted(today=TODAY) == 0
+    assert _unconverted() == 0
 
 
 def test_subscription_item_without_a_fresh_rate_is_unconverted() -> None:
@@ -436,7 +441,7 @@ def test_subscription_item_without_a_fresh_rate_is_unconverted() -> None:
     _sub(merchant="francs", typical_amount=900, currency="CHF")  # never quoted at all
 
     assert _by_id()[f"sub:{sub.id}"].amount_reporting is None
-    assert review_unconverted(today=TODAY) == 2
+    assert _unconverted() == 2
 
 
 def test_price_rise_item_converts_the_new_charge(make_txn: MakeTxn, account: Account) -> None:

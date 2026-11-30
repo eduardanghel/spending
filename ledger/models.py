@@ -68,19 +68,6 @@ class Category(models.Model):
                 {"is_spend": "Its children disagree; flip the whole branch with a branch action."}
             )
 
-    def set_branch_is_spend(self, is_spend: bool) -> None:
-        """Flip a top-level category and all its children together.
-
-        `clean()` and the database (migration 0014) refuse a half-flipped branch from either
-        side, so this is the one way to change it. It is one UPDATE because the database
-        checks once the statement is done, and only the whole branch agrees with itself.
-        Children inherit from the parent, so they can't be flipped on their own.
-        """
-        if self.parent_id is not None:
-            raise ValueError("Children inherit is_spend from their parent; flip the parent.")
-        Category.objects.filter(Q(pk=self.pk) | Q(parent_id=self.pk)).update(is_spend=is_spend)
-        self.is_spend = is_spend
-
 
 class Trip(models.Model):
     """Auto-created from foreign spend; editable in the app. `end` is null while open."""

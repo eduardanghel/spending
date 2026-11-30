@@ -4,8 +4,8 @@ from typing import Any
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError, transaction
-from django.db.models import Model, Q, QuerySet
+from django.db import IntegrityError
+from django.db.models import Model, QuerySet
 from django.forms import ModelForm
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.template.response import TemplateResponse
@@ -28,6 +28,7 @@ from ledger.models import (
 )
 from ledger.selectors import reconcile
 from ledger.services import review
+from ledger.services.categories import set_branch_is_spend
 from ledger.services.trips import TripEditRefused, TripGone, edit_trip
 
 
@@ -72,15 +73,7 @@ class CategoryAdmin(admin.ModelAdmin[Category]):
         self, request: HttpRequest, queryset: QuerySet[Category], *, is_spend: bool
     ) -> None:
         """A selected child stands for its parent, because a branch flips as one."""
-        top_ids = {parent or pk for pk, parent in queryset.values_list("id", "parent_id")}
-        with transaction.atomic():
-            branch = Category.objects.select_for_update().filter(
-                Q(id__in=top_ids) | Q(parent_id__in=top_ids)
-            )
-            locked = list(branch.order_by("id"))
-            for top in (c for c in locked if c.id in top_ids):
-                top.set_branch_is_spend(is_spend)
-        count = len(top_ids)
+        count = set_branch_is_spend(list(queryset.values_list("id", flat=True)), is_spend=is_spend)
         word = "spend" if is_spend else "not spend"
         self.message_user(request, f"Marked {count} branch{'es' if count != 1 else ''} as {word}.")
 
