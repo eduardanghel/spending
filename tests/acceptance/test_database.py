@@ -98,3 +98,47 @@ def test_a_third_level_category_is_refused_by_the_database(
             Category.objects.filter(name=grandchild).delete()
             raise AssertionError("the database accepted a third-level category")
         assert not Category.objects.filter(name=grandchild).exists()
+
+
+def test_a_half_flipped_branch_is_refused_but_the_admin_flip_works(
+    db_connection: BaseDatabaseWrapper,
+) -> None:
+    """Issue #246: a child's is_spend must match its parent's, even for raw updates."""
+    from django.db import IntegrityError, transaction
+
+    from ledger.models import Category
+    from tests.acceptance.admin_pages import admin_client
+    from tests.acceptance.insights_data import synthetic_category
+
+    with (
+        synthetic_category("Acceptance Branch") as top,
+        synthetic_category("Acceptance Leaf", parent=top) as child,
+    ):
+        try:
+            with transaction.atomic():
+                Category.objects.filter(pk=child.pk).update(is_spend=False)
+        except IntegrityError as exc:
+            assert "same is_spend" in str(exc), exc
+        else:
+            raise AssertionError("the database accepted a child that disagrees with its parent")
+        assert Category.objects.get(pk=child.pk).is_spend is True
+
+        with admin_client() as client:
+            response = client.post(
+                "/admin/ledger/category/",
+                {"action": "mark_branch_not_spend", "_selected_action": [child.pk]},
+            )
+        assert response.status_code == 302, response.status_code
+        flipped = Category.objects.filter(pk__in=[top.pk, child.pk])
+        assert set(flipped.values_list("is_spend", flat=True)) == {False}
+
+
+def test_the_category_tree_check_finds_nothing(db_connection: BaseDatabaseWrapper) -> None:
+    """Issue #246: no third-level category or half-flipped branch survives from before."""
+    from io import StringIO
+
+    from django.core.management import call_command
+
+    out = StringIO()
+    call_command("category_check", stdout=out)
+    assert out.getvalue().strip() == "third_level=0 is_spend_mismatch=0"
