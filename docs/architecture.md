@@ -14,7 +14,7 @@ One Django codebase, one container image, four ways to run it:
 | Workload | Cloud Run kind | `SERVICE_ROLE` | Serves / does |
 | --- | --- | --- | --- |
 | `api` | service, public | `api` | `/health`, `/ready`, `/api/v1/*`, `/callbacks/*`. Never `/admin`. |
-| `admin` | service, IAP-protected | `admin` | `/admin/*`, `/health`, `/ready`. Nothing else. |
+| `admin` | service, IAP-protected | `admin` | `/admin/*`, `/static/*`, `/health`, `/ready`. Nothing else. |
 | `sync`, `sync-push`, `daily`, `migrate` | jobs | `job` | Management commands. No HTTP. `sync-push` is `sync --push-only` (section 5a). |
 | `acceptance` | job, staging only | `job` | `pytest tests/acceptance` against the deployed services. |
 
@@ -314,6 +314,18 @@ fixtures or logs.
 - Every response that shows money shows both `amount_reporting` and `reporting_currency`
   and the original `amount` + `currency`, in minor units. Clients format it, the API never sends float money.
 - The OpenAPI schema comes from drf-spectacular and is the contract for the Swift client.
+- Every operation has a `summary` and a `description` in its `extend_schema`; a test fails
+  otherwise. Endpoints the spec plans but the code doesn't serve yet are described by hand in
+  `openapi.planned.yaml`. A test fails when a spec endpoint is in neither file, or when a
+  shipped endpoint is still in the planned one, so a PR that adds an endpoint deletes its
+  planned entry. Nothing generates code from the planned file.
+- The API docs page is Swagger UI at `/admin/api/docs/` on the `admin` service only, behind
+  IAP and the admin's staff check (`spending/api_docs.py`). It shows `openapi.yaml` merged
+  with the planned file, with "Try it out" off. Its assets come from
+  `drf-spectacular-sidecar`, served by WhiteNoise from the image on the deployed `admin`
+  service only, never from a CDN. WhiteNoise runs after the in-app IAP check, so `/static/*`
+  needs a verified IAP JWT like every other admin path (section 9). The `api` service keeps `/api/v1/schema` behind the
+  access token.
 - Auth is Apple-verified sign-in exchanged for our own short-lived JWT (milestone 4,
   `identity` app). `/api/v1` is mounted only for `SERVICE_ROLE=api`, never on `admin` or
   `job`; a developer sets `SERVICE_ROLE=api` locally to reach it. Every route needs a valid
