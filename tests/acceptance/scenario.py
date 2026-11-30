@@ -133,8 +133,9 @@ INSTITUTION_PREFIX = "Acceptance "
 def _delete_stale_runs(data: Mapping[str, Any]) -> None:
     """Delete what a killed earlier run left: only connections and banks matching both prefixes.
 
-    The Residence such a run may have made goes too, matched by its date and country.
-    Left behind, it would pass for Eddie's and give staging a home it never had.
+    The Residence such a run may have made goes too: by its marker, or for a run older
+    than the marker, by its date and country next to the stale banks. Left behind, it
+    would pass for Eddie's and give staging a home it never had.
     """
     from connections.models import Connection, Institution
     from ledger.models import Residence
@@ -146,6 +147,7 @@ def _delete_stale_runs(data: Mapping[str, Any]) -> None:
     )
     connection_ids = list(stale.values_list("id", flat=True))
     institution_ids = list(stale.values_list("institution_id", flat=True).distinct())
+    _delete_marked_residences(data)
     if not connection_ids:
         return
     # No institution ids and no rates: the banks go below, the stale rates in `scenario`.
@@ -162,19 +164,61 @@ def _fx_rows(rates: Mapping[tuple[date, str], Decimal]) -> QuerySet[Any]:
     return FxRate.objects.filter(date__in={d for d, _ in rates}, currency__in={c for _, c in rates})
 
 
-def _ensure_home(data: Mapping[str, Any]) -> int | None:
+# A Residence the scenario makes is marked by an institution of this name, created in the
+# same transaction, whose `notes` hold the Residence's id. A run killed before its banks
+# exist still leaves the marker, so the next run can tell its Residence from Eddie's.
+RESIDENCE_MARKER = "Scenario residence "
+
+
+def _residence_markers() -> QuerySet[Any]:
+    from connections.models import Institution
+
+    return Institution.objects.filter(
+        name__startswith=RESIDENCE_MARKER,
+        connector_type="manual",
+        connections__isnull=True,
+    )
+
+
+def _marked_residences(data: Mapping[str, Any]) -> QuerySet[Any]:
+    """The Residences the markers name, if they still have the date and home the scenario
+    gives them. One Eddie has since edited is never matched."""
+    from ledger.models import Residence
+
+    notes = _residence_markers().values_list("notes", flat=True)
+    ids = [int(n) for n in notes if n.isdigit()]
+    return Residence.objects.filter(id__in=ids, since=data["since"], country=data["home"])
+
+
+def _delete_marked_residences(data: Mapping[str, Any]) -> None:
+    from django.db import transaction
+
+    with transaction.atomic():
+        _marked_residences(data).delete()
+        _residence_markers().delete()
+
+
+def _ensure_home(data: Mapping[str, Any], run_id: str) -> int | None:
     """Make sure the home on every scenario day is `data["home"]`, without changing Eddie's.
 
-    When no Residence covers any of the days, one is made from the first day and its id
-    returned, for the cleanup to delete. When one does but says another country, the
+    When no Residence covers any of the days, one is made from the first day, marked, and
+    its id returned for the cleanup to delete. When one does but says another country, the
     scenario's expected trips can't hold, so it fails rather than guess.
     """
+    from django.db import transaction
+
+    from connections.models import Institution
     from ledger.models import Residence
 
     since, until = date.fromisoformat(data["since"]), date.fromisoformat(data["until"])
     found = list(Residence.objects.filter(since__lte=until).values_list("since", "country"))
     if not found:
-        return Residence.objects.create(country=data["home"], since=since).id
+        with transaction.atomic():
+            made = Residence.objects.create(country=data["home"], since=since)
+            Institution.objects.create(
+                name=f"{RESIDENCE_MARKER}{run_id}", connector_type="manual", notes=str(made.id)
+            )
+        return made.id
     on_first = max((r for r in found if r[0] <= since), default=None)
     homes = {country for day, country in found if day > since}
     homes.add(on_first[1] if on_first else "none")
@@ -420,7 +464,7 @@ def scenario(
     which sorts before `test_scenario.py`.
     """
     from connections.models import Account, Connection, Institution
-    from ledger.models import FxRate, Residence, Transaction
+    from ledger.models import FxRate, Transaction
     from ops.locks import job_lock
     from ops.stages import SYNC_STAGES
 
@@ -447,7 +491,7 @@ def scenario(
             # Left by a run that died before its cleanup. No real rate is dated 2010.
             _delete_stale_runs(data)
             _fx_rows(rates).delete()
-            residence_id = _ensure_home(data)
+            residence_id = _ensure_home(data, run_id)
             FxRate.objects.bulk_create(
                 FxRate(
                     date=day, currency=currency, quote_currency=data["fx_quote_currency"], rate=rate
@@ -510,12 +554,21 @@ def scenario(
             ]
             if residence_id is not None:
                 rid = residence_id
-                steps.append(
-                    ("delete residence", lambda: Residence.objects.filter(id=rid).delete())
-                )
+                steps.append(("delete residence", lambda: _delete_home(rid)))
             # After the Residence goes, so the trips are judged as the next sync will judge them.
             steps.append(("settle shared trips", lambda: _settle_shared_trips(trip_ids)))
             _report_cleanup(_run_each(steps), error)
+
+
+def _delete_home(residence_id: int) -> None:
+    """Delete the Residence the run made, and its marker with it."""
+    from django.db import transaction
+
+    from ledger.models import Residence
+
+    with transaction.atomic():
+        Residence.objects.filter(id=residence_id).delete()
+        _residence_markers().filter(notes=str(residence_id)).delete()
 
 
 def _run_each(steps: Sequence[tuple[str, Callable[[], object]]]) -> list[tuple[str, Exception]]:
@@ -564,6 +617,8 @@ def leftovers(sc: Scenario) -> dict[str, int]:
     ).count()
     if sc._residence_id is not None:
         counts["residence"] = Residence.objects.filter(id=sc._residence_id).count()
+    # Any run's, including one killed before it made a bank: the next run would delete it.
+    counts["marked_residences"] = _marked_residences(sc._data).count()
     return {name: n for name, n in counts.items() if n}
 
 

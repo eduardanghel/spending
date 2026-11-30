@@ -418,3 +418,48 @@ def test_a_clean_run_reports_no_cleanup_failure() -> None:
     with scenario(SCENARIO) as sc:
         pass
     assert leftovers(sc) == {}
+
+
+# --- the temporary Residence is marked, so a killed run's is found without its banks --------
+
+
+def _killed_runs_home() -> Residence:
+    """What a run killed after `_ensure_home`, but before it made any bank, leaves."""
+    from tests.acceptance.scenario import _ensure_home
+
+    data = load_expected(SCENARIO)
+    made = _ensure_home(data, "deadbeef")
+    assert made is not None
+    return Residence.objects.get(id=made)
+
+
+def test_a_killed_runs_residence_with_no_banks_is_deleted_first() -> None:
+    stale = _killed_runs_home()
+    assert not Connection.objects.exists()
+    with scenario(SCENARIO) as sc:
+        # Not taken for Eddie's: the run made its own again.
+        assert sc._residence_id is not None and sc._residence_id != stale.id
+        assert list(Residence.objects.values_list("id", flat=True)) == [sc._residence_id]
+    assert not Residence.objects.exists()
+    assert leftovers(sc) == {}
+    assert not Institution.objects.exists()  # no marker left either
+
+
+def test_leftovers_reports_a_marked_residence() -> None:
+    with scenario(SCENARIO) as sc:
+        pass
+    _killed_runs_home()
+    assert leftovers(sc) == {"marked_residences": 1}
+
+
+def test_a_marker_never_deletes_a_residence_of_another_date() -> None:
+    from tests.acceptance.scenario import RESIDENCE_MARKER
+
+    kept = Residence.objects.create(country="GB", since=date(2005, 6, 1))
+    Institution.objects.create(
+        name=f"{RESIDENCE_MARKER}deadbeef", connector_type="manual", notes=str(kept.id)
+    )
+    with scenario(SCENARIO) as sc:
+        assert sc._residence_id is None
+    assert list(Residence.objects.all()) == [kept]
+    assert leftovers(sc) == {}
