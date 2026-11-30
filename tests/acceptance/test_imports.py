@@ -6,6 +6,7 @@ synthetic, so failures may print their values.
 """
 
 import hashlib
+import io
 import os
 from datetime import date
 from typing import Any
@@ -19,6 +20,7 @@ from tests.acceptance.statements import (
     NOW,
     STATEMENTS_DIR,
     Throwaway,
+    plant_pre_210_rows,
     statement_account_ids,
     throwaway_import,
 )
@@ -245,8 +247,9 @@ def test_mt940_overlapping_statements_on_staging(db_connection: BaseDatabaseWrap
         upload = SimpleUploadedFile("overlap_in_one.mt940", data)
         form = ImportForm({"new_institution": throwaway.institution}, {"file": upload})
         assert form.is_valid(), form.errors
-        # The form imports as of today; the fixture's October 2026 rows are kept for 12 months.
-        result = form.run()
+        # Pin the import time: as of today the fixture's October 2026 rows age out of the
+        # 12 months kept, and the test would fail from October 2027.
+        result = form.run(now=NOW)
         assert not result.already_imported, result
         assert result.counts.get("too_old", 0) == 0, result.counts
         assert (result.counts["rows"], result.counts["new"]) == (4, 4), result.counts
@@ -269,6 +272,55 @@ def test_mt940_overlapping_statements_on_staging(db_connection: BaseDatabaseWrap
         )
         assert failed_stages([rerun]) == []
         assert _state(throwaway) == before
+
+    assert throwaway.leftovers() == {}
+
+
+@pytest.mark.parametrize(
+    ("name", "copies", "rows", "total"),
+    [("overlap_in_one.mt940", 2, 4, 213650), ("overlap_shifted.mt940", 1, 3, 240900)],
+    ids=["overlap_copies", "shifted_occurrence"],
+)
+def test_mt940_copies_command_on_staging(
+    db_connection: BaseDatabaseWrapper, name: str, copies: int, rows: int, total: int
+) -> None:
+    """Rows a pre-#210 read booked are found without changing anything, and removed with
+    `--apply`, leaving what a single import of the file books."""
+    from django.core.management import call_command
+
+    from ledger.services.imports import import_statement
+
+    if os.environ.get("ENVIRONMENT") == "prod":
+        pytest.skip("the copies check writes and deletes rows, so it never runs on prod")
+    data = (STATEMENTS_DIR / name).read_bytes()
+    keys = statement_account_ids(name, data)
+
+    with throwaway_import(keys) as throwaway:
+        result = import_statement(
+            filename=name, data=data, new_institution=throwaway.institution, now=NOW
+        )
+        txns = throwaway.rows()["transactions"]
+        single = sorted(txns.values_list("id", "dedupe_hash"))
+        assert (len(single), _total(txns)) == (rows, total)
+        # Booked as the normaliser before #210 would have, for this same stored file.
+        planted = plant_pre_210_rows(result.record_id)
+        assert len(planted) == copies, planted
+        connection = str(result.connection_id)
+
+        before = _state(throwaway)
+        report = io.StringIO()
+        call_command("mt940_copies", "--connection", connection, stdout=report)
+        lines = report.getvalue().splitlines()
+        assert f"connection={connection} files=1 copies={copies} held=0 unreadable=False" in lines
+        assert lines[-1].startswith("report only: nothing was removed"), lines
+        assert _state(throwaway) == before
+
+        applied = io.StringIO()
+        call_command("mt940_copies", "--connection", connection, "--apply", stdout=applied)
+        lines = applied.getvalue().splitlines()
+        assert f"removed transactions={copies} transfer_pairs=0 refund_links=0" in lines, lines
+        assert sorted(txns.values_list("id", "dedupe_hash")) == single
+        assert (txns.count(), _total(txns)) == (rows, total)
 
     assert throwaway.leftovers() == {}
 

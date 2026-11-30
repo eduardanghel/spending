@@ -7,7 +7,12 @@ from mt940.models import Amount, Balance, Date
 
 from connections.connectors import files
 from connections.connectors.files import importer_for, importer_named
-from connections.connectors.files.mt940 import MT940_IMPORTER, _Bad, _Builder
+from connections.connectors.files.mt940 import (
+    MT940_IMPORTER,
+    _Bad,
+    _Builder,
+    parse_keeping_copies,
+)
 from connections.domain.statements import (
     StatementBalance,
     StatementError,
@@ -277,6 +282,33 @@ def test_overlapping_statements_keep_a_different_row_that_reuses_a_reference() -
     assert account.closing == StatementBalance(date(2026, 10, 12), 313650, "CHF")
 
 
+def test_parse_keeping_copies_reads_overlaps_as_before_210() -> None:
+    # The cleanup command needs the rows a file gave before overlaps were dropped: every
+    # copy, a reference keying a row only when no other row of the account shares it.
+    data = fixture("overlap_in_one.mt940")
+    [account] = parse_keeping_copies(data).accounts
+    assert [(r.booked_on.day, r.amount, r.external_id, r.reference) for r in account.rows] == [
+        (2, 250000, "REF0101", "REF0101"),
+        (5, -4550, None, "REF0102"),
+        (10, -30000, None, "REF0103"),
+        (5, -4550, None, "REF0102"),
+        (10, -30000, None, "REF0103"),
+        (12, -1800, None, "REF0102"),
+    ]
+    current = MT940_IMPORTER.parse(data).accounts[0]
+    assert account.closing == current.closing
+    assert (account.since, account.until) == (current.since, current.until)
+
+
+def test_parse_keeping_copies_refuses_what_parse_refuses() -> None:
+    with pytest.raises(StatementError) as caught:
+        parse_keeping_copies(fixture("bad_balance.mt940"))
+    assert caught.value.code == "balance_mismatch"
+    with pytest.raises(StatementError) as caught:
+        parse_keeping_copies(fixture("statement.mt940").split(b":62F:")[0])  # never closes
+    assert caught.value.code == "bad_file"
+
+
 def test_identical_rows_within_one_statement_stay_apart() -> None:
     # Only a repeat across statements is an overlap; inside one it is a second booking.
     entry = b":61:2610051005D45,50NMSC0002//REF0002\nCARD PAYMENT\n:86:Corner Bakery Sampleton\n"
@@ -309,6 +341,7 @@ def test_a_repeat_across_statements_matches_one_copy_each() -> None:
         "reused_monthly.mt940",
         "reused_export.mt940",
         "overlap_in_one.mt940",
+        "overlap_shifted.mt940",
     ],
 )
 def test_acceptance_copies_match(name: str) -> None:
