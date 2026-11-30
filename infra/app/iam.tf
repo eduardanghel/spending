@@ -43,3 +43,12 @@ resource "google_project_iam_member" "jobs_vertex" {
 
   depends_on = [google_project_service.app]
 }
+
+# POST /sync starts the sync job itself (spec 4.12). roles/run.invoker includes
+# run.jobs.run, and it is granted on this one job, so the API can't start any other.
+resource "google_cloud_run_v2_job_iam_member" "api_sync" {
+  name     = google_cloud_run_v2_job.sync.name
+  location = var.region
+  role     = "roles/run.invoker"
+  member   = google_service_account.api.member
+}

@@ -41,6 +41,9 @@ locals {
     CLOUD_SQL_PROXY = "1"
     SERVICE_ROLE    = "api"
 
+    # POST /sync starts the sync job through the Run Admin API in this region.
+    GOOGLE_CLOUD_REGION = var.region
+
     APPLE_AUDIENCES    = var.apple_audiences
     APPLE_ALLOWED_SUBS = var.apple_allowed_subs
   })

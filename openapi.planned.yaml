@@ -12,33 +12,6 @@ info:
   title: Spending API, planned endpoints
   version: '1'
 paths:
-  /api/v1/sync:
-    post:
-      operationId: start_sync
-      tags: [planned]
-      summary: Start a sync
-      description: |-
-        Starts a sync when the app opens. It runs at most once an hour, at most 4 times a
-        day on demand and 8 times a day in all. A refusal carries `Retry-After`.
-
-        Planned in M4, issue #143 (PR #204 is building it).
-      x-planned: {milestone: M4, issue: 143}
-      responses:
-        '202':
-          description: Started.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/SyncStarted'}
-        '429':
-          description: Too soon. `Retry-After` says how many seconds to wait.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/SyncError'}
-        '502':
-          description: The sync job couldn't be started.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/SyncError'}
   /api/v1/imports:
     post:
       operationId: import_statement
@@ -66,16 +39,6 @@ paths:
           description: The file couldn't be read, with a code saying why.
 components:
   schemas:
-    SyncStarted:
-      type: object
-      properties:
-        execution: {type: string}
-      required: [execution]
-    SyncError:
-      type: object
-      properties:
-        code: {type: string}
-      required: [code]
     StatementUpload:
       type: object
       properties:

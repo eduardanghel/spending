@@ -1,0 +1,13 @@
+{
+  "name": "projects/synthetic-project/locations/europe-west2/operations/00000000-0000-4000-8000-000000000001",
+  "metadata": {
+    "@type": "type.googleapis.com/google.cloud.run.v2.Execution",
+    "name": "projects/synthetic-project/locations/europe-west2/jobs/sync/executions/sync-abc12",
+    "uid": "00000000-0000-4000-8000-000000000002",
+    "job": "sync",
+    "createTime": "2026-11-30T15:00:00.000000Z",
+    "launchStage": "GA",
+    "taskCount": 1
+  },
+  "done": false
+}

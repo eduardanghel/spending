@@ -264,10 +264,11 @@ def parse_bounded_int(name: str, raw: str, low: int, high: int | None = None) ->
     return value
 
 
-def parse_location(raw: str) -> str:
-    """A Vertex AI location. It goes into the host name, so only a plain name is allowed."""
+def parse_location(raw: str, name: str = "CATEGORISER_LOCATION") -> str:
+    """A Google Cloud location. It goes into a host name or URL path, so only a plain name
+    is allowed."""
     if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", raw):
-        raise ImproperlyConfigured(f"CATEGORISER_LOCATION: {raw!r} is not a location name")
+        raise ImproperlyConfigured(f"{name}: {raw!r} is not a location name")
     return raw
 
 
@@ -283,6 +284,11 @@ CATEGORISER_BATCH = parse_bounded_int(
 )
 CATEGORISER_MAX_CALLS = parse_bounded_int(
     "CATEGORISER_MAX_CALLS", os.environ.get("CATEGORISER_MAX_CALLS", "25"), 1
+)
+
+# The region the Cloud Run jobs live in. POST /sync starts the sync job there.
+GCP_REGION = parse_location(
+    os.environ.get("GOOGLE_CLOUD_REGION", "europe-west2"), "GOOGLE_CLOUD_REGION"
 )
 
 # Statement files bigger than this are refused before anything reads them.
