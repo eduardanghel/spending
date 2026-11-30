@@ -4,6 +4,9 @@
 wrapper in its place. The first `times` calls whose first two arguments are "issue list"
 fail with a 502 on stderr, as GitHub's API does for a moment. Every other call goes
 straight to the fake.
+
+Wrappers stack: wrap twice and the second wrapper's failures come first, then the first's.
+That is how a test gets a 502 on one try and a different answer on the next.
 """
 
 from pathlib import Path
@@ -28,12 +31,20 @@ def make_flaky(bin_dir: Path, verb: str, times: int, error: str = ERROR) -> Path
     """Wrap bin_dir/gh. Returns the file holding how many failures are left.
 
     `error` is what the failing calls print, a 502 unless the test wants another answer.
+    The first wrapper's files are gh-real and gh-failures-left; a stacked one adds -2, -3.
     """
-    real = bin_dir / "gh-real"
+    layer = 1
+    while (bin_dir / f"gh-real{_suffix(layer)}").exists():
+        layer += 1
+    real = bin_dir / f"gh-real{_suffix(layer)}"
     (bin_dir / "gh").rename(real)
-    counter = bin_dir / "gh-failures-left"
+    counter = bin_dir / f"gh-failures-left{_suffix(layer)}"
     counter.write_text(str(times))
     wrapper = WRAPPER.format(counter=str(counter), verb=verb, error=error, real=str(real))
     (bin_dir / "gh").write_text(wrapper)
     (bin_dir / "gh").chmod(0o755)
     return counter
+
+
+def _suffix(layer: int) -> str:
+    return "" if layer == 1 else f"-{layer}"
