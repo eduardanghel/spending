@@ -2,58 +2,47 @@
 
 from collections.abc import Callable
 from datetime import date
-from itertools import count
+from decimal import Decimal
 from typing import Any
 
 import pytest
 from django.db import connection as db_connection
 from django.test.utils import CaptureQueriesContext
 
-from connections.models import Account, Connection, Institution
+from connections.models import Account, Institution
 from ledger.models import Category, Rule, Transaction, TransferPair
 from ledger.pipeline import StageContext
 from ledger.services.categorise import categorise_window
 from ledger.services.flow import classify_window
 from ledger.stages import FlowKindStage, TransfersStage
+from tests.factories import (
+    AccountFactory,
+    ConnectionFactory,
+    InstitutionFactory,
+    RuleFactory,
+    TransactionFactory,
+    TransferPairFactory,
+)
 
 pytestmark = pytest.mark.django_db
 
 DAY = date(2026, 11, 10)
-_seq = count()
 Make = Callable[..., Transaction]
 
 
 def _institution(name: str | None = None, **kw: Any) -> Institution:
-    n = next(_seq)
-    return Institution.objects.create(
-        name=name or f"Synthetic Bank {n}", country="GB", connector_type="banksync", **kw
-    )
+    if name is not None:
+        kw["name"] = name
+    return InstitutionFactory.create(**kw)
 
 
 def _account(institution: Institution | None = None, **kw: Any) -> Account:
-    n = next(_seq)
-    conn = Connection.objects.create(institution=institution or _institution(), status="active")
-    fields: dict[str, Any] = {
-        "connection": conn,
-        "external_id": f"acc_{n}",
-        "name": "Synthetic",
-        "type": "current",
-        "currency": "GBP",
-    }
-    fields.update(kw)
-    return Account.objects.create(**fields)
+    connection = ConnectionFactory.create(institution=institution or _institution())
+    return AccountFactory.create(connection=connection, **kw)
 
 
 def _txn(account: Account, amount: int, booked_on: date = DAY, **kw: Any) -> Transaction:
-    fields: dict[str, Any] = {
-        "account": account,
-        "dedupe_hash": f"h-{next(_seq)}",
-        "booked_on": booked_on,
-        "amount": amount,
-        "currency": "GBP",
-    }
-    fields.update(kw)
-    return Transaction.objects.create(**fields)
+    return TransactionFactory.create(account=account, amount=amount, booked_on=booked_on, **kw)
 
 
 def _fresh(row: Transaction) -> Transaction:
@@ -65,7 +54,7 @@ def _run(**kw: Any) -> Any:
 
 
 def _pair(out: Transaction, into: Transaction, method: str = "auto") -> None:
-    TransferPair.objects.create(out_txn=out, in_txn=into, method=method, confidence="0.9")
+    TransferPairFactory.create(out_txn=out, in_txn=into, method=method, confidence=Decimal("0.9"))
 
 
 def test_plain_rows_get_spend_and_income() -> None:
@@ -327,7 +316,7 @@ def test_row_locked_during_the_run_is_not_overwritten(monkeypatch: pytest.Monkey
 
 
 def _kind_rule(merchant: str, kind: str = "saving_investing") -> Rule:
-    return Rule.objects.create(match_merchant_exact=merchant, set_flow_kind=kind)
+    return RuleFactory.create(match_merchant_exact=merchant, set_flow_kind=kind)
 
 
 def test_flow_stage_applies_rule_kind() -> None:

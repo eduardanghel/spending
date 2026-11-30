@@ -3,51 +3,39 @@
 from collections.abc import Callable
 from datetime import date, timedelta
 from decimal import Decimal
-from itertools import count
 from typing import Any
 
 import pytest
 from django.db.models import F
 
-from connections.models import Account, Connection, Institution
+from connections.models import Account
 from ledger.categoriser import Categoriser
 from ledger.domain.categorise import CategoryAnswer, CategoryOption, CategoryQuery
 from ledger.models import Category, RefundLink, Rule, Transaction
 from ledger.pipeline import StageContext
 from ledger.services.categorise import CATEGORISED_KINDS, categorise_window, load_rules
 from ledger.stages import CategoriseStage, RefundsStage
+from tests.factories import AccountFactory, CategoryFactory, RuleFactory, TransactionFactory
 from tests.fakes.categoriser import FakeCategoriser
 
 pytestmark = pytest.mark.django_db
 
 DAY = date(2026, 11, 10)
-_seq = count()
 Make = Callable[..., Transaction]
 
 
 def _account() -> Account:
-    n = next(_seq)
-    inst = Institution.objects.create(
-        name=f"Synthetic Bank {n}", country="GB", connector_type="banksync"
-    )
-    conn = Connection.objects.create(institution=inst, status="active")
-    return Account.objects.create(
-        connection=conn, external_id=f"acc_{n}", name="Synthetic", type="current", currency="GBP"
-    )
+    return AccountFactory.create()
 
 
 def _txn(account: Account, amount: int = -500, **kw: Any) -> Transaction:
     fields: dict[str, Any] = {
-        "account": account,
-        "dedupe_hash": f"h-{next(_seq)}",
         "booked_on": DAY,
-        "amount": amount,
-        "currency": "GBP",
         "merchant": "Corner Grocer",
         "flow_kind": "spend",
     }
     fields.update(kw)
-    return Transaction.objects.create(**fields)
+    return TransactionFactory.create(account=account, amount=amount, **fields)
 
 
 def _category(name: str = "Groceries") -> Category:
@@ -57,7 +45,7 @@ def _category(name: str = "Groceries") -> Category:
 def _rule(category: Category | None = None, **kw: Any) -> Rule:
     fields: dict[str, Any] = {"match_merchant_regex": "grocer", "set_category": category}
     fields.update(kw)
-    return Rule.objects.create(**fields)
+    return RuleFactory.create(**fields)
 
 
 def _fresh(row: Transaction) -> Transaction:
@@ -648,7 +636,7 @@ def test_answer_for_a_ref_not_in_the_batch_is_dropped() -> None:
 
 
 def test_category_deleted_during_the_call_is_dropped() -> None:
-    gone = Category.objects.create(name="Synthetic Gone", parent=_category("Synthetic Parent"))
+    gone = CategoryFactory.create(name="Synthetic Gone", parent=_category("Synthetic Parent"))
     applied = _txn(_account(), merchant="Synthetic Mart")
     suggested = _txn(_account(), merchant="Synthetic Shop")
 

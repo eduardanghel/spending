@@ -1,13 +1,12 @@
 import logging
 from datetime import UTC, date, datetime
-from itertools import count
 from typing import Any
 
 import pytest
 from django.test import override_settings
 
 from connections.connectors.base import RawPayload
-from connections.models import Account, BalanceSnapshot, Connection, Institution, RawRecord
+from connections.models import Account, BalanceSnapshot, Connection, RawRecord
 from connections.services.ingest import store_raw
 from ledger.pipeline import StageContext
 from ledger.services import balances as balances_module
@@ -16,26 +15,22 @@ from ledger.services.balances import snapshot_balances
 from ledger.stages import BalancesStage
 from notify.models import Notification
 from ops import stages
+from tests.factories import AccountFactory, ConnectionFactory
 
 pytestmark = pytest.mark.django_db
 
 TODAY = date(2026, 11, 28)
-_seq = count()
 
 
 def _connection() -> Connection:
-    n = next(_seq)
-    institution = Institution.objects.create(
-        name=f"Synthetic Bank {n}", country="GB", connector_type="banksync"
-    )
-    return Connection.objects.create(institution=institution, status="active")
+    return ConnectionFactory.create(institution__connector_type="banksync")
 
 
 def _account(
     connection: Connection, ext: str = "acc_1", currency: str = "GBP", type_: str = "current"
 ) -> Account:
-    return Account.objects.create(
-        connection=connection, external_id=ext, name="Synthetic", type=type_, currency=currency
+    return AccountFactory.create(
+        connection=connection, external_id=ext, type=type_, currency=currency
     )
 
 

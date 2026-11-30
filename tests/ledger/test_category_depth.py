@@ -10,27 +10,28 @@ import pytest
 from django.db import IntegrityError, OperationalError, connection, transaction
 
 from ledger.models import Category
+from tests.factories import CategoryFactory
 
 pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture
 def tree() -> tuple[Category, Category]:
-    top = Category.objects.create(name="Depth Top")
-    child = Category.objects.create(name="Depth Child", parent=top)
+    top = CategoryFactory.create(name="Depth Top")
+    child = CategoryFactory.create(name="Depth Child", parent=top)
     return top, child
 
 
 def test_create_under_a_child_fails(tree: tuple[Category, Category]) -> None:
     _, child = tree
     with pytest.raises(IntegrityError, match="two levels"), transaction.atomic():
-        Category.objects.create(name="Depth Grandchild", parent=child)
+        CategoryFactory.create(name="Depth Grandchild", parent=child)
     assert not Category.objects.filter(name="Depth Grandchild").exists()
 
 
 def test_save_moving_a_category_under_a_child_fails(tree: tuple[Category, Category]) -> None:
     _, child = tree
-    other = Category.objects.create(name="Depth Other")
+    other = CategoryFactory.create(name="Depth Other")
     other.parent = child
     with pytest.raises(IntegrityError, match="two levels"), transaction.atomic():
         other.save()
@@ -39,7 +40,7 @@ def test_save_moving_a_category_under_a_child_fails(tree: tuple[Category, Catego
 
 def test_queryset_update_under_a_child_fails(tree: tuple[Category, Category]) -> None:
     _, child = tree
-    other = Category.objects.create(name="Depth Other")
+    other = CategoryFactory.create(name="Depth Other")
     with pytest.raises(IntegrityError, match="two levels"), transaction.atomic():
         Category.objects.filter(pk=other.pk).update(parent=child)
     assert Category.objects.get(pk=other.pk).parent_id is None
@@ -49,7 +50,7 @@ def test_giving_a_parent_to_a_category_with_children_fails(
     tree: tuple[Category, Category],
 ) -> None:
     top, _ = tree
-    other = Category.objects.create(name="Depth Living")
+    other = CategoryFactory.create(name="Depth Living")
     with pytest.raises(IntegrityError, match="two levels"), transaction.atomic():
         Category.objects.filter(pk=top.pk).update(parent=other)
     assert Category.objects.get(pk=top.pk).parent_id is None
@@ -57,8 +58,8 @@ def test_giving_a_parent_to_a_category_with_children_fails(
 
 def test_two_levels_still_allowed(tree: tuple[Category, Category]) -> None:
     top, child = tree
-    sibling = Category.objects.create(name="Depth Sibling", parent=top)
-    other = Category.objects.create(name="Depth Other")
+    sibling = CategoryFactory.create(name="Depth Sibling", parent=top)
+    other = CategoryFactory.create(name="Depth Other")
     # Moving a leaf to another top-level parent, renaming, and detaching are all fine.
     Category.objects.filter(pk=child.pk).update(parent=other)
     Category.objects.filter(pk=child.pk).update(name="Depth Renamed")
@@ -83,8 +84,8 @@ def test_a_concurrent_child_and_move_cannot_build_a_third_level() -> None:
     Neither sees the other's uncommitted row, so the move must wait for the child's
     transaction rather than pass its check and commit a three-level chain.
     """
-    a = Category.objects.create(name="Depth Race A")
-    b = Category.objects.create(name="Depth Race B")
+    a = CategoryFactory.create(name="Depth Race A")
+    b = CategoryFactory.create(name="Depth Race B")
     s = connection.settings_dict
     other = psycopg.connect(
         dbname=s["NAME"], user=s["USER"], password=s["PASSWORD"], host=s["HOST"], port=s["PORT"]
@@ -108,8 +109,8 @@ def test_a_concurrent_child_and_move_cannot_build_a_third_level() -> None:
 
 @pytest.mark.django_db(transaction=True)
 def test_a_child_added_while_its_parent_moves_waits_and_is_refused() -> None:
-    a = Category.objects.create(name="Depth Race A")
-    b = Category.objects.create(name="Depth Race B")
+    a = CategoryFactory.create(name="Depth Race A")
+    b = CategoryFactory.create(name="Depth Race B")
     s = connection.settings_dict
     other = psycopg.connect(
         dbname=s["NAME"], user=s["USER"], password=s["PASSWORD"], host=s["HOST"], port=s["PORT"]
@@ -119,10 +120,10 @@ def test_a_child_added_while_its_parent_moves_waits_and_is_refused() -> None:
         with pytest.raises(OperationalError, match="lock timeout"), transaction.atomic():
             with connection.cursor() as cur:
                 cur.execute("SET LOCAL lock_timeout = '300ms'")
-            Category.objects.create(name="Depth Race C", parent=b)
+            CategoryFactory.create(name="Depth Race C", parent=b)
         other.commit()
         with pytest.raises(IntegrityError, match="two levels"), transaction.atomic():
-            Category.objects.create(name="Depth Race C", parent=b)
+            CategoryFactory.create(name="Depth Race C", parent=b)
     finally:
         other.close()
     assert not Category.objects.filter(name="Depth Race C").exists()

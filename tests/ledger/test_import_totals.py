@@ -14,10 +14,11 @@ from django.utils import timezone
 
 from ledger.domain.flow import DEBT_REPAYMENT
 from ledger.domain.totals import TotalRow, totals
-from ledger.models import FxRate, Transaction, TransferPair
+from ledger.models import Transaction, TransferPair
 from ledger.pipeline import StageContext
 from ledger.services.imports import import_statement
 from ledger.stages import FlowKindStage, FxStage, NormaliseStage, TransfersStage
+from tests.factories import FxRateFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -53,7 +54,7 @@ def test_ubs_month_totals(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(timezone, "localdate", lambda: date(2026, 10, 31))
     day = date(2026, 9, 25)
     while day <= date(2026, 10, 31):
-        FxRate.objects.create(date=day, currency="CHF", quote_currency="GBP", rate=Decimal("0.9"))
+        FxRateFactory.create(date=day, currency="CHF", quote_currency="GBP", rate=Decimal("0.9"))
         day += timedelta(days=1)
 
     ctx = StageContext(connection_ids=(first.connection_id,))

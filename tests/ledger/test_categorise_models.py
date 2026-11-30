@@ -7,7 +7,8 @@ import pytest
 from django.db import IntegrityError, transaction
 
 from ledger.domain import rules
-from ledger.models import Rule, Transaction
+from ledger.models import Transaction
+from tests.factories import RuleFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -34,14 +35,14 @@ def test_new_transaction_columns_default_to_unset(make_txn: Callable[..., Transa
 
 
 def test_rule_with_only_exact_merchant_is_valid() -> None:
-    rule = Rule.objects.create(match_merchant_exact="synthetic shop", set_flow_kind="fee")
+    rule = RuleFactory.create(match_merchant_exact="synthetic shop", set_flow_kind="fee")
     rule.refresh_from_db()
     assert rule.confirmations == 0
 
 
 def test_rule_with_no_condition_is_still_rejected() -> None:
     with pytest.raises(IntegrityError), transaction.atomic():
-        Rule.objects.create(set_flow_kind="fee")
+        RuleFactory.create(set_flow_kind="fee")
 
 
 def test_category_source_choices_match_domain() -> None:

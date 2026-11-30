@@ -19,13 +19,20 @@ from django.db.models import F, Sum
 
 from connections.connectors.files.mt940 import Mt940Importer, parse_keeping_copies
 from connections.domain.statements import Statement
-from connections.models import Account, Connection, Institution, RawRecord
-from ledger.models import Category, FlowKind, RefundLink, Transaction, TransferPair
+from connections.models import Account, RawRecord
+from ledger.models import FlowKind, RefundLink, Transaction, TransferPair
 from ledger.pipeline import StageContext
 from ledger.services.copies import find_copies, remove_copies
 from ledger.services.imports import ImportResult, import_statement
 from ledger.services.normalise import normalise
 from tests.acceptance.statements import NOW, plant_pre_210_rows
+from tests.factories import (
+    AccountFactory,
+    CategoryFactory,
+    RefundLinkFactory,
+    TransactionFactory,
+    TransferPairFactory,
+)
 from tests.ledger.test_imports import held_sync_lock  # noqa: F401 (a fixture)
 
 pytestmark = pytest.mark.django_db
@@ -268,12 +275,11 @@ def test_find_is_limited_to_the_connections_named() -> None:
 
 def _savings() -> Account:
     """A GBP savings account on a BankSync connection, outside any file connection."""
-    institution = Institution.objects.create(
-        name="Synthetic Savings", country="GB", connector_type="banksync"
-    )
-    connection = Connection.objects.create(institution=institution, status="active")
-    return Account.objects.create(
-        connection=connection, external_id="sav", name="Savings", type="savings", currency="CHF"
+    return AccountFactory.create(
+        connection__institution__connector_type="banksync",
+        external_id="sav",
+        type=Account.Type.SAVINGS,
+        currency="CHF",
     )
 
 
@@ -290,16 +296,15 @@ def _convert_all() -> None:
 def test_a_transfer_pair_on_a_removed_copy_is_made_again_on_the_surviving_row() -> None:
     result = _import(IN_ONE)
     planted = plant_pre_210_rows(result.record_id)
-    savings_in = Transaction.objects.create(
+    savings_in = TransactionFactory.create(
         account=_savings(),
-        dedupe_hash="sav-1",
         booked_on=date(2026, 10, 10),
         amount=30000,
         currency="CHF",
     )
     _convert_all()
     copy = Transaction.objects.get(id__in=planted, amount=-30000)
-    TransferPair.objects.create(
+    TransferPairFactory.create(
         out_txn=copy, in_txn=savings_in, confidence=Decimal("0.9"), method=TransferPair.Method.AUTO
     )
 
@@ -320,9 +325,8 @@ def test_a_refund_of_a_removed_copy_is_linked_again_to_the_surviving_purchase() 
     result = _import(IN_ONE)
     planted = plant_pre_210_rows(result.record_id)
     copy = Transaction.objects.get(id__in=planted, amount=-4550)
-    refund = Transaction.objects.create(
+    refund = TransactionFactory.create(
         account=copy.account,
-        dedupe_hash="refund-1",
         # Weeks after the copy: the refunds stage must still reach it.
         booked_on=date(2026, 10, 30),
         amount=4550,
@@ -331,7 +335,7 @@ def test_a_refund_of_a_removed_copy_is_linked_again_to_the_surviving_purchase() 
         merchant=copy.merchant,
     )
     _convert_all()
-    RefundLink.objects.create(refund_txn=refund, original_txn=copy, method="auto")
+    RefundLinkFactory.create(refund_txn=refund, original_txn=copy, method="auto")
 
     removed = remove_copies(find_copies())
 
@@ -346,35 +350,33 @@ def test_a_refund_of_a_removed_copy_is_linked_again_to_the_surviving_purchase() 
 
 def _manual_pair(copy: Transaction) -> Transaction:
     """Pair `copy` by hand with a savings leg on another connection. Returns that leg."""
-    savings_in = Transaction.objects.create(
+    savings_in = TransactionFactory.create(
         account=_savings(),
-        dedupe_hash="sav-manual",
         booked_on=copy.booked_on,
         amount=-copy.amount,
         currency=copy.currency,
     )
-    TransferPair.objects.create(
+    TransferPairFactory.create(
         out_txn=copy, in_txn=savings_in, confidence=Decimal(1), method=TransferPair.Method.MANUAL
     )
     return savings_in
 
 
 def _manual_category(copy: Transaction) -> None:
-    category = Category.objects.create(name="Copies test manual")
+    category = CategoryFactory.create(name="Copies test manual")
     Transaction.objects.filter(id=copy.id).update(
         category=category, category_source=Transaction.CategorySource.MANUAL
     )
 
 
 def _manual_refund(copy: Transaction) -> None:
-    refund = Transaction.objects.create(
+    refund = TransactionFactory.create(
         account=copy.account,
-        dedupe_hash="refund-manual",
         booked_on=date(2026, 10, 30),
         amount=-copy.amount,
         currency=copy.currency,
     )
-    RefundLink.objects.create(refund_txn=refund, original_txn=copy, method="manual")
+    RefundLinkFactory.create(refund_txn=refund, original_txn=copy, method="manual")
 
 
 @pytest.mark.parametrize(
@@ -449,7 +451,7 @@ def test_a_copy_with_only_automatic_state_is_still_removed() -> None:
     result = _import(IN_ONE)
     planted = plant_pre_210_rows(result.record_id)
     copy = Transaction.objects.get(id__in=planted, amount=-4550)
-    category = Category.objects.create(name="Copies test model")
+    category = CategoryFactory.create(name="Copies test model")
     Transaction.objects.filter(id=copy.id).update(
         category=category,
         category_source=Transaction.CategorySource.MODEL,

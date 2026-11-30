@@ -7,12 +7,13 @@ from django.utils import timezone
 
 from connections.connectors import registry
 from connections.connectors.base import AccountInfo, Connector, ConnectorError
-from connections.models import Connection, Institution, RawRecord
+from connections.models import Connection, RawRecord
 from ledger.pipeline import StageContext
 from ledger.services.failures import record_connection_failure, record_connection_ok
 from ledger.stages import IngestStage, PlaceholderStage
 from notify.models import Notification
 from ops import stages
+from tests.factories import ConnectionFactory
 from tests.fakes.connector import FakeConnector
 
 pytestmark = pytest.mark.django_db
@@ -29,8 +30,9 @@ def _isolated_registry() -> Iterator[None]:
 
 
 def _connection(name: str, status: str = "active", connector_type: str = "banksync") -> Connection:
-    institution = Institution.objects.create(name=name, country="GB", connector_type=connector_type)
-    return Connection.objects.create(institution=institution, status=status)
+    return ConnectionFactory.create(
+        institution__name=name, institution__connector_type=connector_type, status=status
+    )
 
 
 def _healthy() -> FakeConnector:

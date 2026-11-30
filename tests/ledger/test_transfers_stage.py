@@ -3,40 +3,26 @@
 from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
-from itertools import count
 from typing import Any
 
 import pytest
 from django.test import override_settings
 
-from connections.models import Account, Connection, Institution
+from connections.models import Account
 from ledger.models import Transaction, TransferPair
 from ledger.pipeline import StageContext
 from ledger.services.transfers import match_window
 from ledger.stages import TransfersStage
+from tests.factories import AccountFactory, TransactionFactory, TransferPairFactory
 
 pytestmark = pytest.mark.django_db
 
 DAY = date(2026, 11, 10)
-_seq = count()
 Make = Callable[..., Transaction]
 
 
 def _account(**kw: Any) -> Account:
-    n = next(_seq)
-    institution = Institution.objects.create(
-        name=f"Synthetic Bank {n}", country="GB", connector_type="banksync"
-    )
-    connection = Connection.objects.create(institution=institution, status="active")
-    fields: dict[str, Any] = {
-        "connection": connection,
-        "external_id": f"acc_{n}",
-        "name": "Synthetic",
-        "type": "current",
-        "currency": "GBP",
-    }
-    fields.update(kw)
-    return Account.objects.create(**fields)
+    return AccountFactory.create(**kw)
 
 
 def _txn(account: Account, amount: int, booked_on: date = DAY, **kw: Any) -> Transaction:
@@ -45,7 +31,6 @@ def _txn(account: Account, amount: int, booked_on: date = DAY, **kw: Any) -> Tra
     reporting = kw.pop("reporting", "GBP")
     fields: dict[str, Any] = {
         "account": account,
-        "dedupe_hash": f"h-{next(_seq)}",
         "booked_on": booked_on,
         "amount": amount,
         "currency": currency,
@@ -56,7 +41,7 @@ def _txn(account: Account, amount: int, booked_on: date = DAY, **kw: Any) -> Tra
     else:
         fields |= {"fx_rate": Decimal("1.2"), "fx_source": "ecb"}
     fields.update(kw)
-    return Transaction.objects.create(**fields)
+    return TransactionFactory.create(**fields)
 
 
 def _ctx(**kw: Any) -> StageContext:
@@ -95,7 +80,7 @@ def test_manual_pair_is_never_touched(accounts: tuple[Account, Account]) -> None
     a, b = accounts
     # Wildly different amounts: an auto pair would be removed, a manual one stays.
     out, into = _txn(a, -5000), _txn(b, 100)
-    TransferPair.objects.create(out_txn=out, in_txn=into, confidence=1, method="manual")
+    TransferPairFactory.create(out_txn=out, in_txn=into, confidence=1, method="manual")
     spare = _txn(b, 5000)  # would pair with `out` if the manual leg were free
     result = match_window(_ctx())
     assert result.counts["pairs_created"] == 0 and result.counts["pairs_removed"] == 0
@@ -214,9 +199,7 @@ def test_pending_and_unconverted_legs_ignored(accounts: tuple[Account, Account])
     a, b = accounts
     _txn(a, -5000, status="pending")
     _txn(b, 5000)
-    unconverted = Transaction.objects.create(
-        account=a, dedupe_hash="u", booked_on=DAY, amount=-5000, currency="GBP"
-    )
+    unconverted = TransactionFactory.create(account=a, booked_on=DAY, amount=-5000, currency="GBP")
     result = match_window(_ctx())
     assert result.counts["pairs_created"] == 0 and result.counts["ambiguous"] == 0
     assert not TransferPair.objects.exists()
@@ -285,7 +268,7 @@ def test_stage_only_touches_given_connections() -> None:
     assert result.counts["pairs_created"] == 1
     assert not TransferPair.objects.filter(out_txn=out2).exists()
     # An auto pair that is invalid but half outside the run's connections stays put.
-    TransferPair.objects.create(out_txn=out2, in_txn=in2, confidence=Decimal("0.9"), method="auto")
+    TransferPairFactory.create(out_txn=out2, in_txn=in2, confidence=Decimal("0.9"), method="auto")
     Transaction.objects.filter(id=in2.id).update(
         amount_reporting=None, reporting_currency="", fx_source=""
     )

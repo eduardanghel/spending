@@ -1,4 +1,3 @@
-import hashlib
 import logging
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -9,9 +8,9 @@ from typing import Any
 import pytest
 
 from connections.domain.banksync import NormalisedTransaction
-from connections.models import Account, Connection, Institution, RawRecord
+from connections.models import Account, Connection, RawRecord
 from ledger.domain.dedupe import dedupe_hash
-from ledger.models import Category, FlowKind, Transaction, TransferPair, Trip
+from ledger.models import FlowKind, Transaction, TransferPair
 from ledger.pipeline import NormaliseError, StageContext
 from ledger.services import failures
 from ledger.services import normalise as normalise_module
@@ -19,6 +18,15 @@ from ledger.services.normalise import _transaction, normalise
 from ledger.stages import NormaliseStage
 from notify.models import Notification
 from ops import stages
+from tests.factories import (
+    AccountFactory,
+    CategoryFactory,
+    ConnectionFactory,
+    RawRecordFactory,
+    TransactionFactory,
+    TransferPairFactory,
+    TripFactory,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -28,17 +36,13 @@ _seq = count()
 
 
 def _connection(country: str = "GB") -> Connection:
-    n = next(_seq)
-    institution = Institution.objects.create(
-        name=f"Synthetic Bank {n}", country=country, connector_type="banksync"
+    return ConnectionFactory.create(
+        institution__country=country, institution__connector_type="banksync"
     )
-    return Connection.objects.create(institution=institution, status="active")
 
 
 def _account(connection: Connection, ext: str = "acc_1", currency: str = "GBP") -> Account:
-    return Account.objects.create(
-        connection=connection, external_id=ext, name="Synthetic", type="current", currency=currency
-    )
+    return AccountFactory.create(connection=connection, external_id=ext, currency=currency)
 
 
 def _row(
@@ -93,14 +97,13 @@ def _record(
         "cache": [],
         "age": [],
     }
-    return RawRecord.objects.create(
+    return RawRecordFactory.create(
         connection=connection,
         kind=RawRecord.Kind.TRANSACTIONS,
         payload=payload,
         fetched_at=fetched_at or datetime(2026, 11, 20, 8, n % 60, tzinfo=UTC),
         account_external_id=account_ext,
         content_hash=f"c{n}",
-        hash=hashlib.sha256(f"r{n}".encode()).hexdigest(),
     )
 
 
@@ -190,22 +193,22 @@ def test_changed_amount_clears_the_conversion_and_auto_pair() -> None:
     Transaction.objects.filter(id=same.id).update(
         amount_reporting=-500, reporting_currency="GBP", fx_source="none"
     )
-    gbp_in = Transaction.objects.create(
-        account=other, dedupe_hash="x1", booked_on=date(2026, 11, 5), amount=1000, currency="GBP"
+    gbp_in = TransactionFactory.create(
+        account=other, booked_on=date(2026, 11, 5), amount=1000, currency="GBP"
     )
-    eur_in = Transaction.objects.create(
-        account=other, dedupe_hash="x2", booked_on=date(2026, 11, 5), amount=2000, currency="EUR"
+    eur_in = TransactionFactory.create(
+        account=other, booked_on=date(2026, 11, 5), amount=2000, currency="EUR"
     )
-    same_in = Transaction.objects.create(
-        account=other, dedupe_hash="x3", booked_on=date(2026, 11, 5), amount=500, currency="GBP"
+    same_in = TransactionFactory.create(
+        account=other, booked_on=date(2026, 11, 5), amount=500, currency="GBP"
     )
-    auto = TransferPair.objects.create(
+    auto = TransferPairFactory.create(
         out_txn=gbp, in_txn=gbp_in, confidence=Decimal("0.9"), method="auto"
     )
-    manual = TransferPair.objects.create(
+    manual = TransferPairFactory.create(
         out_txn=eur, in_txn=eur_in, confidence=Decimal("1"), method="manual"
     )
-    untouched = TransferPair.objects.create(
+    untouched = TransferPairFactory.create(
         out_txn=same, in_txn=same_in, confidence=Decimal("0.9"), method="auto"
     )
 
@@ -252,10 +255,10 @@ def test_changed_in_leg_clears_its_auto_pair() -> None:
     _record(conn, [_row("in", "10.00")])
     _run()
     in_leg = _txn(acc, "in")
-    out_leg = Transaction.objects.create(
-        account=other, dedupe_hash="o1", booked_on=date(2026, 11, 5), amount=-1000, currency="GBP"
+    out_leg = TransactionFactory.create(
+        account=other, booked_on=date(2026, 11, 5), amount=-1000, currency="GBP"
     )
-    auto = TransferPair.objects.create(
+    auto = TransferPairFactory.create(
         out_txn=out_leg, in_txn=in_leg, confidence=Decimal("0.9"), method="auto"
     )
 
@@ -605,8 +608,8 @@ def test_flow_kind_and_review_fields_untouched() -> None:
     acc = _account(conn)
     _record(conn, [_row("t1", "-10.00")])
     _run()
-    category = Category.objects.create(name="Synthetic groceries")
-    trip = Trip.objects.create(name="Synthetic trip", start=date(2026, 11, 1))
+    category = CategoryFactory.create(name="Synthetic groceries")
+    trip = TripFactory.create(name="Synthetic trip", start=date(2026, 11, 1))
     Transaction.objects.filter(external_id="t1").update(
         flow_kind=FlowKind.TRANSFER,
         category=category,

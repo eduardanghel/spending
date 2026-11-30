@@ -1,60 +1,44 @@
 from datetime import date
-from itertools import count
 from typing import Any
 
 import pytest
-from django.contrib.auth import get_user_model
 from django.template import Context, Template
 from django.test import Client, override_settings
 from django.utils import timezone
 
-from connections.models import Account, BalanceSnapshot, Connection, Institution
-from ledger.models import Transaction
+from connections.models import Account
 from ledger.templatetags.money import minor_to_major
+from tests.factories import AccountFactory, BalanceSnapshotFactory, TransactionFactory, UserFactory
 
 pytestmark = pytest.mark.django_db
 
 URL = "/admin/ledger/transaction/reconciliation/"
 RANGE = {"from": "2010-03-01", "to": "2010-03-31"}
-_seq = count()
 
 
 @pytest.fixture
 def staff(client: Client) -> Client:
-    user = get_user_model().objects.create_superuser("staff", "staff@example.com", "pw")
+    user = UserFactory.create(is_staff=True, is_superuser=True)
     client.force_login(user)
     return client
 
 
 def _account(currency: str, name: str) -> Account:
-    n = next(_seq)
-    institution = Institution.objects.create(
-        name=f"Synthetic Bank {n:03d}", country="GB", connector_type="manual"
-    )
-    connection = Connection.objects.create(institution=institution, status="active")
-    return Account.objects.create(
-        connection=connection,
-        external_id=f"acc-{n}",
-        name=name,
-        type="current",
-        currency=currency,
-    )
+    return AccountFactory.create(name=name, currency=currency)
 
 
 def _txn(account: Account, amount: int, **extra: Any) -> None:
     fields: dict[str, Any] = {
         "account": account,
-        "dedupe_hash": f"h-{next(_seq)}",
         "booked_on": date(2010, 3, 5),
         "amount": amount,
-        "currency": account.currency,
         "amount_reporting": amount,
         "reporting_currency": "GBP",
         "flow_kind": "spend" if amount < 0 else "income",
         "status": "booked",
     }
     fields.update(extra)
-    Transaction.objects.create(**fields)
+    TransactionFactory.create(**fields)
 
 
 @pytest.mark.parametrize(
@@ -129,9 +113,7 @@ def test_amounts_render_without_float(staff: Client) -> None:
     _txn(jpy, -1500, amount_reporting=None, reporting_currency="")
     _txn(kwd, -1234, amount_reporting=None, reporting_currency="")
     _txn(gbp, -30238)
-    BalanceSnapshot.objects.create(
-        account=kwd, as_of=date(2010, 3, 1), amount=12345, currency="KWD"
-    )
+    BalanceSnapshotFactory.create(account=kwd, as_of=date(2010, 3, 1), amount=12345, currency="KWD")
     body = staff.get(URL, RANGE).content.decode()
     assert "-1,500" in body  # JPY native net, no decimals
     assert "-1.234" in body  # KWD native net, three decimals
