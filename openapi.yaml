@@ -114,8 +114,9 @@ paths:
   /api/v1/budgets:
     get:
       operationId: budgets
-      description: Each category's limit and what has been spent against it. Categories
-        with spend but no limit come back as `unbudgeted`.
+      description: Each category's limit and what has been spent against it. A top-level
+        category with spend but no limit comes back as `unbudgeted`, holding only
+        the spend that no budgeted child already shows.
       summary: Budgets for a month
       parameters:
       - in: query

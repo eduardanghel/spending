@@ -1,6 +1,6 @@
 """Budget lines: a category's limit for a month against what it spent. Pure Python."""
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -45,3 +45,30 @@ def budget_lines(
                 BudgetLine(category_id, limit, limit_currency, spent, percent(spent, limit), "ok")
             )
     return lines
+
+
+def unbudgeted_spend(
+    spend: Mapping[int | None, int],
+    parents: Mapping[int, int | None],
+    budgeted: Collection[int],
+) -> dict[int, int]:
+    """Spend of each unbudgeted top-level category that no budget line already shows.
+
+    `spend` is the rollup, so a parent holds its children's spend. A budgeted child has its
+    own line, so its spend comes off the parent's, or the money would show twice. That
+    includes a child netted below zero by a refund: the parent's rollup is lower by the same
+    amount. A parent left with nothing above 0 gets no line.
+
+    Categories are at most two levels deep (a database trigger enforces it), so the
+    children are all there is below a parent.
+    """
+    remainder = {
+        cid: value
+        for cid, value in spend.items()
+        if cid is not None and parents.get(cid) is None and cid not in budgeted
+    }
+    for cid in budgeted:
+        parent = parents.get(cid)
+        if parent in remainder:
+            remainder[parent] -= spend.get(cid, 0)
+    return {cid: value for cid, value in remainder.items() if value > 0}
