@@ -130,6 +130,66 @@ def test_a_third_level_selection_is_refused_and_nothing_flips() -> None:
     assert set(rows.values_list("is_spend", flat=True)) == {True}
 
 
+@pytest.fixture
+def deep_tree() -> tuple[Category, Category, Category]:
+    """A T -> C -> G tree, as rows from before the two-level trigger can still be."""
+    with connection.cursor() as cur:
+        cur.execute("ALTER TABLE ledger_category DISABLE TRIGGER category_two_levels")
+    top = Category.objects.create(name="Deep Top", is_spend=True)
+    child = Category.objects.create(name="Deep Child", parent=top, is_spend=True)
+    grandchild = Category.objects.create(name="Deep Grandchild", parent=child, is_spend=True)
+    return top, child, grandchild
+
+
+@pytest.mark.parametrize("selected", ["top", "child"])
+def test_a_branch_holding_a_third_level_row_is_refused_and_nothing_flips(
+    deep_tree: tuple[Category, Category, Category], selected: str
+) -> None:
+    # Selecting T or C both resolve to T's branch, whose UPDATE would miss G and leave C's
+    # children disagreeing. The trigger would raise an IntegrityError; refuse up front.
+    top, child, grandchild = deep_tree
+    other = Category.objects.create(name="Deep Other", is_spend=True)
+    pick = top if selected == "top" else child
+
+    with pytest.raises(ValidationError, match=r'"Deep Top".*category_check'):
+        set_branch_is_spend([other.pk, pick.pk], is_spend=False)
+
+    rows = Category.objects.filter(pk__in=[top.pk, child.pk, grandchild.pk, other.pk])
+    assert set(rows.values_list("is_spend", flat=True)) == {True}
+
+
+def test_the_refusal_reads_right_for_one_category(
+    deep_tree: tuple[Category, Category, Category],
+) -> None:
+    top, _, grandchild = deep_tree
+    with pytest.raises(ValidationError) as one:
+        set_branch_is_spend([grandchild.pk], is_spend=False)
+    assert 'of "Deep Grandchild": it sits below' in one.value.messages[0]
+    with pytest.raises(ValidationError) as branch:
+        set_branch_is_spend([top.pk], is_spend=False)
+    assert 'branch of "Deep Top": it holds a category' in branch.value.messages[0]
+
+
+def test_the_refusal_reads_right_for_several_categories(
+    deep_tree: tuple[Category, Category, Category],
+) -> None:
+    top, _, grandchild = deep_tree
+    other_top = Category.objects.create(name="Deep Top Two", is_spend=True)
+    other_child = Category.objects.create(name="Deep Child Two", parent=other_top, is_spend=True)
+    other_deep = Category.objects.create(
+        name="Deep Grandchild Two", parent=other_child, is_spend=True
+    )
+
+    with pytest.raises(ValidationError) as deep:
+        set_branch_is_spend([grandchild.pk, other_deep.pk], is_spend=False)
+    assert '"Deep Grandchild", "Deep Grandchild Two": they sit below' in deep.value.messages[0]
+
+    with pytest.raises(ValidationError) as branches:
+        set_branch_is_spend([top.pk, other_top.pk], is_spend=False)
+    message = branches.value.messages[0]
+    assert 'branches of "Deep Top", "Deep Top Two": they hold categories' in message
+
+
 def test_a_deferred_check_lets_a_branch_flip_in_steps(tree: tuple[Category, Category]) -> None:
     top, child = tree
     with transaction.atomic():

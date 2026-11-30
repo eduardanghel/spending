@@ -78,3 +78,28 @@ def test_flipping_through_a_third_level_category_is_an_admin_message(staff: Clie
     assert "Admin Flip Deep" in text and "category_check" in text
     rows = Category.objects.filter(pk__in=[top.pk, child.pk, deep.pk])
     assert set(rows.values_list("is_spend", flat=True)) == {True}
+
+
+def test_flipping_a_branch_that_holds_a_third_level_row_is_an_admin_message(
+    staff: Client,
+) -> None:
+    with connection.cursor() as cur:
+        cur.execute("ALTER TABLE ledger_category DISABLE TRIGGER category_two_levels")
+    top = Category.objects.create(name="Admin Flip Top", is_spend=True)
+    child = Category.objects.create(name="Admin Flip Child", parent=top, is_spend=True)
+    deep = Category.objects.create(name="Admin Flip Deep", parent=child, is_spend=True)
+
+    response = staff.post(
+        "/admin/ledger/category/",
+        {"action": "mark_branch_not_spend", "_selected_action": [top.pk]},
+        follow=True,
+    )
+
+    assert response.status_code == 200
+    messages = [(m.level_tag, str(m)) for m in get_messages(response.wsgi_request)]
+    assert len(messages) == 1
+    level, text = messages[0]
+    assert level == "error"
+    assert "Admin Flip Top" in text and "category_check" in text
+    rows = Category.objects.filter(pk__in=[top.pk, child.pk, deep.pk])
+    assert set(rows.values_list("is_spend", flat=True)) == {True}
