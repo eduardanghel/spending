@@ -28,7 +28,7 @@ from ledger.models import (
 )
 from ledger.selectors import reconcile
 from ledger.services import review
-from ledger.services.trips import TripGone, edit_trip
+from ledger.services.trips import TripEditRefused, TripGone, edit_trip
 
 
 class ReconciliationForm(forms.Form):
@@ -136,7 +136,7 @@ class TripAdmin(admin.ModelAdmin[Trip]):
                 messages.ERROR,
             )
             return HttpResponseRedirect(reverse("admin:ledger_trip_changelist"))
-        except ValidationError as exc:
+        except TripEditRefused as exc:
             # Eddie's change, laid over what a sync wrote meanwhile, doesn't hold together.
             self.message_user(
                 request,
