@@ -207,6 +207,19 @@ def test_debt_without_history_pays_the_minimum(api_client: CheckedClient) -> Non
     (line,) = api_client.get("/api/v1/debts").json()
     assert line["monthly_payment"] == {"amount": 7500, "currency": "GBP"}
     assert line["monthly_payment_reporting"] == {"amount": 7500, "currency": "GBP"}
+    # Worked by hand: 19.9% a year is 1.6583% a month, each month's interest rounded half-even
+    # before the 75.00 comes off. Month 1: 800.00 owed, 13.27 interest, 738.27 left; month 2:
+    # 12.24 on that, 675.51 left; and so on until month 12 starts at 61.73, adds 1.02 and is
+    # cleared. Interest across the 12 months: 13.27 + 12.24 + 11.20 + 10.14 + 9.07 + 7.98 +
+    # 6.86 + 5.73 + 4.59 + 3.42 + 2.23 + 1.02 = 87.75.
+    assert line["projection"] == {
+        "payoff_on": "2027-11-29",
+        "months": 12,
+        "balance_at_promo_end": None,
+        "total_interest": {"amount": 8775, "currency": "GBP"},
+        "balance_at_promo_end_reporting": None,
+        "total_interest_reporting": {"amount": 8775, "currency": "GBP"},
+    }
 
 
 def test_foreign_debt_payload_has_reporting_amounts(api_client: CheckedClient) -> None:
