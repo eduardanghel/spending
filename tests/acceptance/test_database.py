@@ -73,3 +73,28 @@ def test_api_role_has_dml_not_ddl(db_connection: BaseDatabaseWrapper) -> None:
     assert has("has_table_privilege", "ledger_transaction", "INSERT"), f"{role} cannot INSERT"
     assert not has("has_table_privilege", "ledger_transaction", "TRUNCATE"), f"{role} can TRUNCATE"
     assert not has("has_schema_privilege", "public", "CREATE"), f"{role} can CREATE in public"
+
+
+def test_a_third_level_category_is_refused_by_the_database(
+    db_connection: BaseDatabaseWrapper,
+) -> None:
+    """Issue #203: the two-level tree holds even for writes that skip `Category.clean()`."""
+    from django.db import IntegrityError, transaction
+
+    from ledger.models import Category
+    from tests.acceptance.insights_data import synthetic_category
+
+    grandchild = f"Acceptance Grandchild {uuid.uuid4().hex[:12]}"
+    with (
+        synthetic_category("Acceptance Top") as top,
+        synthetic_category("Acceptance Child", parent=top) as child,
+    ):
+        try:
+            with transaction.atomic():
+                Category.objects.create(name=grandchild, parent=child)
+        except IntegrityError as exc:
+            assert "two levels" in str(exc), exc
+        else:
+            Category.objects.filter(name=grandchild).delete()
+            raise AssertionError("the database accepted a third-level category")
+        assert not Category.objects.filter(name=grandchild).exists()

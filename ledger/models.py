@@ -26,7 +26,10 @@ class FlowKind(models.TextChoices):
 
 
 class Category(models.Model):
-    """Two-level tree. `is_spend=False` keeps a category out of spend totals."""
+    """Two-level tree. `is_spend=False` keeps a category out of spend totals.
+
+    The depth rule is also a database trigger (migration 0012), so writes that skip
+    `clean()` can't add a third level either."""
 
     name = models.CharField(max_length=100)
     parent = models.ForeignKey(
