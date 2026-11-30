@@ -1,9 +1,14 @@
 """The real Gemini model categorises synthetic rows through the real stages, on staging."""
 
-import uuid
-
 import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
+
+from tests.acceptance.insights_data import (
+    add_raw_transaction,
+    new_tag,
+    run_stages,
+    synthetic_account,
+)
 
 
 def test_real_model_categorises_synthetic_rows(db_connection: BaseDatabaseWrapper) -> None:
@@ -12,9 +17,7 @@ def test_real_model_categorises_synthetic_rows(db_connection: BaseDatabaseWrappe
     from django.conf import settings
     from django.utils import timezone
 
-    from connections.models import Account, Connection, Institution
     from ledger.models import Transaction
-    from ledger.pipeline import StageContext
     from ledger.stages import CategoriseStage, FlowKindStage, FxStage
 
     if not settings.CATEGORISER_MODEL:
@@ -22,46 +25,26 @@ def test_real_model_categorises_synthetic_rows(db_connection: BaseDatabaseWrappe
             pytest.fail(f"CATEGORISER_MODEL is not set on {settings.ENVIRONMENT}; cannot check")
         pytest.skip("no CATEGORISER_MODEL; the real model is only called on staging")
 
-    token = uuid.uuid4().hex[:12]
-    institution = Institution.objects.create(
-        name=f"Acceptance Categoriser {token}", country="", connector_type="file"
-    )
-    try:
-        connection = Connection.objects.create(
-            institution=institution, status=Connection.Status.ACTIVE
-        )
-        account = Account.objects.create(
-            connection=connection,
-            external_id=f"acceptance-categoriser-{token}",
-            name="Synthetic current account",
-            type="current",
-            currency=settings.REPORTING_CURRENCY,
-        )
+    token = new_tag()
+    with synthetic_account("Categoriser", connector_type="file") as account:
         today = timezone.localdate()
         merchants = (
             (f"Acceptance Bakery {token}", "5462"),
             (f"Acceptance Rail {token}", "4111"),
         )
-        ids = []
-        for n, (merchant, mcc) in enumerate(merchants):
-            row = Transaction.objects.create(
-                account=account,
-                dedupe_hash=f"acceptance-categoriser-{token}-{n}",
-                booked_on=today - dt.timedelta(days=n),
+        ids = [
+            add_raw_transaction(
+                account,
                 amount=-(450 + n),
-                currency=settings.REPORTING_CURRENCY,
+                day=today - dt.timedelta(days=n),
                 merchant=merchant,
                 mcc=mcc,
                 country="GB",
-            )
-            ids.append(row.id)
+            ).id
+            for n, (merchant, mcc) in enumerate(merchants)
+        ]
 
-        ctx = StageContext(connection_ids=(connection.id,))
-        counts = {}
-        for stage in (FxStage(), FlowKindStage(), CategoriseStage()):
-            result = stage.run(ctx)
-            assert result.ok, f"the {result.name} stage failed"
-            counts[result.name] = result.counts
+        counts = run_stages(account.connection_id, FxStage(), FlowKindStage(), CategoriseStage())
         assert counts["categorise"]["model_failed"] == 0, "the model call failed"
 
         rows = list(
@@ -76,8 +59,3 @@ def test_real_model_categorises_synthetic_rows(db_connection: BaseDatabaseWrappe
                 assert row.category_review, "a row was neither categorised nor queued for review"
                 assert row.category_suggestion is not None
                 assert row.category_suggestion.is_spend, "the suggestion is outside the spend tree"
-    finally:
-        Transaction.objects.filter(account__connection__institution=institution).delete()
-        Account.objects.filter(connection__institution=institution).delete()
-        Connection.objects.filter(institution=institution).delete()
-        institution.delete()

@@ -7,7 +7,7 @@ the database is configured.
 
 import datetime as dt
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from connections.models import Account
     from ledger.models import Category, Transaction, Trip
+    from ledger.pipeline import Stage
 
 
 def new_tag() -> str:
@@ -89,6 +90,48 @@ def add_transaction(
         "category": category,
     }
     return Transaction.objects.create(**{**fields, **extra})
+
+
+def add_raw_transaction(
+    account: "Account", *, amount: int, day: dt.date, merchant: str, **extra: Any
+) -> "Transaction":
+    """A row as ingest leaves it, in the account's currency, for tests that run the stages
+    over it: no flow kind and no reporting amount unless `extra` sets them."""
+    from ledger.models import Transaction
+
+    fields: dict[str, Any] = {
+        "account": account,
+        "dedupe_hash": uuid.uuid4().hex,
+        "booked_on": day,
+        "amount": amount,
+        "currency": account.currency,
+        "merchant": merchant,
+    }
+    return Transaction.objects.create(**{**fields, **extra})
+
+
+def run_stages(connection_id: int, *stages: "Stage") -> dict[str, Mapping[str, int]]:
+    """Run `stages` in order on one connection, failing if any fails. Gives each stage's
+    counts by its name."""
+    from ledger.pipeline import StageContext
+
+    ctx = StageContext(connection_ids=(connection_id,))
+    counts = {}
+    for stage in stages:
+        result = stage.run(ctx)
+        assert result.ok, f"the {result.name} stage failed"
+        counts[result.name] = result.counts
+    return counts
+
+
+def manual_refund_link(refund_id: int, original_id: int) -> None:
+    """Link two rows by hand the way the admin does: validate, then save. The link goes
+    with its rows."""
+    from ledger.models import RefundLink
+
+    link = RefundLink(refund_txn_id=refund_id, original_txn_id=original_id, method="manual")
+    link.full_clean()
+    link.save()
 
 
 @contextmanager

@@ -1,17 +1,17 @@
 """The review inbox lists what needs a decision and resolving it sticks, on the deployed stack."""
 
-import uuid
-
 import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
 
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
+    add_raw_transaction,
     add_transaction,
     ensure_current_rate,
     foreign_currency,
     in_reporting,
     new_tag,
+    run_stages,
     synthetic_account,
     synthetic_subscription,
 )
@@ -25,16 +25,13 @@ def test_review_inbox_on_staging(db_connection: BaseDatabaseWrapper) -> None:
     import datetime as dt
     from decimal import Decimal
 
-    from django.conf import settings
     from django.utils import timezone
 
-    from connections.models import Account, Connection, Institution
     from insights.models import Subscription
     from insights.selectors import ReviewItem, cursor, review_items
     from insights.services.review import resolve
     from ledger.domain.rules import fold
     from ledger.models import Category, Rule, Transaction
-    from ledger.pipeline import StageContext
     from ledger.stages import FlowKindStage
 
     def inbox() -> dict[str, ReviewItem]:
@@ -46,103 +43,82 @@ def test_review_inbox_on_staging(db_connection: BaseDatabaseWrapper) -> None:
             before = cursor(page[-1])
         return found
 
-    token = uuid.uuid4().hex[:12]
+    token = new_tag()
     merchant = f"Acceptance Review {token}"
     transfer_merchant = f"Acceptance Mover {token}"
-    sub_merchant = fold(f"Acceptance Subscription {token}")
     category = Category.objects.get(parent__name="Groceries", name="Supermarket")
-    institution = Institution.objects.create(
-        name=f"Acceptance Review {token}", country="", connector_type="file"
-    )
-    try:
-        connection = Connection.objects.create(
-            institution=institution, status=Connection.Status.ACTIVE
-        )
-        account = Account.objects.create(
-            connection=connection,
-            external_id=f"acceptance-review-{token}",
-            name="Synthetic current account",
-            type="current",
-            currency=settings.REPORTING_CURRENCY,
-        )
-        today = timezone.localdate()
-        category_row = Transaction.objects.create(
-            account=account,
-            dedupe_hash=f"acceptance-review-{token}-category",
-            booked_on=today,
-            amount=-1234,
-            currency=settings.REPORTING_CURRENCY,
-            merchant=merchant,
-            flow_kind="spend",
-            flow_hint="",
-            category_review=True,
-            category_suggestion=category,
-            category_confidence=Decimal("0.500"),
-        )
-        transfer_row = Transaction.objects.create(
-            account=account,
-            dedupe_hash=f"acceptance-review-{token}-transfer",
-            booked_on=today - dt.timedelta(days=1),
-            amount=-5678,
-            currency=settings.REPORTING_CURRENCY,
-            merchant=transfer_merchant,
-            flow_hint="transfer",
-        )
-        subscription = Subscription.objects.create(
-            merchant=sub_merchant,
+    today = timezone.localdate()
+    with (
+        synthetic_account("Review", connector_type="file") as account,
+        synthetic_subscription(
+            account,
             interval_days=30,
             typical_amount=999,
-            currency=settings.REPORTING_CURRENCY,
-            last_seen=today,
             status=Subscription.Status.NEW,
-            account=account,
-        )
+            last_seen=today,
+        ) as subscription,
+    ):
+        try:
+            category_row = add_raw_transaction(
+                account,
+                amount=-1234,
+                day=today,
+                merchant=merchant,
+                flow_kind="spend",
+                flow_hint="",
+                category_review=True,
+                category_suggestion=category,
+                category_confidence=Decimal("0.500"),
+            )
+            transfer_row = add_raw_transaction(
+                account,
+                amount=-5678,
+                day=today - dt.timedelta(days=1),
+                merchant=transfer_merchant,
+                flow_hint="transfer",
+            )
 
-        result = FlowKindStage().run(StageContext(connection_ids=(connection.id,)))
-        assert result.ok, "the flow stage failed"
-        category_row.refresh_from_db()
-        transfer_row.refresh_from_db()
-        assert category_row.category_review, "the flow stage cleared the category review"
-        assert transfer_row.review_reason == "transfer_unmatched"
+            run_stages(account.connection_id, FlowKindStage())
+            category_row.refresh_from_db()
+            transfer_row.refresh_from_db()
+            assert category_row.category_review, "the flow stage cleared the category review"
+            assert transfer_row.review_reason == "transfer_unmatched"
 
-        category_id = f"txn:{category_row.id}"
-        transfer_id = f"txn:{transfer_row.id}"
-        sub_id = f"sub:{subscription.id}"
-        items = inbox()
-        assert items[category_id].kind == "category"
-        assert items[category_id].suggestion_id == category.id
-        assert items[transfer_id].kind == "transfer_unmatched"
-        assert items[sub_id].kind == "subscription_new"
+            category_id = f"txn:{category_row.id}"
+            transfer_id = f"txn:{transfer_row.id}"
+            sub_id = f"sub:{subscription.id}"
+            items = inbox()
+            assert items[category_id].kind == "category"
+            assert items[category_id].suggestion_id == category.id
+            assert items[transfer_id].kind == "transfer_unmatched"
+            assert items[sub_id].kind == "subscription_new"
 
-        resolve(category_id, "set_category", category_id=category.id)
-        resolve(transfer_id, "set_kind", kind="spend")
-        resolve(sub_id, "dismiss")
+            resolve(category_id, "set_category", category_id=category.id)
+            resolve(transfer_id, "set_kind", kind="spend")
+            resolve(sub_id, "dismiss")
 
-        left = {category_id, transfer_id, sub_id} & inbox().keys()
-        assert not left, f"resolved items are still waiting: {sorted(left)}"
+            left = {category_id, transfer_id, sub_id} & inbox().keys()
+            assert not left, f"resolved items are still waiting: {sorted(left)}"
 
-        category_row.refresh_from_db()
-        assert category_row.category_id == category.id
-        assert category_row.category_source == Transaction.CategorySource.MANUAL
-        transfer_row.refresh_from_db()
-        assert transfer_row.flow_kind == "spend"
-        assert transfer_row.flow_kind_locked
-        assert transfer_row.review_reason == ""
-        subscription.refresh_from_db()
-        assert subscription.status == Subscription.Status.DISMISSED
+            category_row.refresh_from_db()
+            assert category_row.category_id == category.id
+            assert category_row.category_source == Transaction.CategorySource.MANUAL
+            transfer_row.refresh_from_db()
+            assert transfer_row.flow_kind == "spend"
+            assert transfer_row.flow_kind_locked
+            assert transfer_row.review_reason == ""
+            subscription.refresh_from_db()
+            assert subscription.status == Subscription.Status.DISMISSED
 
-        learned = Rule.objects.get(source=Rule.Source.LEARNED, match_merchant_exact=fold(merchant))
-        assert learned.set_category_id == category.id
-        assert learned.confirmations == 1
-    finally:
-        Rule.objects.filter(
-            source=Rule.Source.LEARNED, match_merchant_exact=fold(merchant)
-        ).delete()
-        Transaction.objects.filter(account__connection__institution=institution).delete()
-        Subscription.objects.filter(merchant=sub_merchant).delete()
-        Account.objects.filter(connection__institution=institution).delete()
-        Connection.objects.filter(institution=institution).delete()
-        institution.delete()
+            learned = Rule.objects.get(
+                source=Rule.Source.LEARNED, match_merchant_exact=fold(merchant)
+            )
+            assert learned.set_category_id == category.id
+            assert learned.confirmations == 1
+        finally:
+            Rule.objects.filter(
+                source=Rule.Source.LEARNED, match_merchant_exact=fold(merchant)
+            ).delete()
 
 
 def test_foreign_review_items_in_reporting_currency_on_staging(
