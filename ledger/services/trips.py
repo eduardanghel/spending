@@ -151,7 +151,9 @@ def tag_trips(ctx: StageContext, *, today: date) -> StageResult:
                     f.rows.append(row)
                     break
 
-        # Pair each span, oldest first, with the free auto trip it overlaps most.
+        # Pair each span, oldest first, with the free auto trip it overlaps most. On a tie the
+        # one holding more of its rows wins: a twin with fewer rows could leave too few rows
+        # for the span to be worth pairing, and turn the other twin manual by mistake.
         candidates = _candidates(ctx)
         free = {t.id: t for t in candidates}
         owned = set(free)  # the auto trips this run may change, matched or not
@@ -164,12 +166,13 @@ def tag_trips(ctx: StageContext, *, today: date) -> StageResult:
         trip_of: dict[int, int] = {}  # row id -> the trip it belongs to
         handled: set[int] = set()
         for f in found:
+            holds = Counter(r.trip_id for r in f.rows)
             best: Trip | None = None
-            best_days = 0
-            for trip in free.values():  # ids ascending, so a tie keeps the lower id
-                days_shared = _overlap(f.span, trip, today)
-                if days_shared > best_days:
-                    best, best_days = trip, days_shared
+            best_key = (0, 0)
+            for trip in free.values():  # ids ascending, so a full tie keeps the lower id
+                key = (_overlap(f.span, trip, today), holds[trip.id])
+                if key[0] > 0 and key > best_key:
+                    best, best_key = trip, key
             if not _worth_pairing(f.rows, best, free, owned, held):
                 continue
             countries = list(country_counts(r.country for r in f.rows))
