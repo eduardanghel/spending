@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -104,13 +105,23 @@ def assert_canonical_next(link: str | None, api_url: str, path: str) -> str:
     return link
 
 
-@pytest.fixture(scope="session")
-def fetch(api_url: str) -> Fetch:
+FETCH_ATTEMPTS = 3
+FETCH_RETRY_PAUSE_SECONDS = 2
+# What a dropped connection or a timeout raises. HTTPError is a URLError too, but `_send`
+# turns it into a Response first, so a 4xx or 5xx is never retried.
+DROPPED = (urllib.error.URLError, TimeoutError, ConnectionError)
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
+def make_fetch(api_url: str) -> Fetch:
     """GET a URL or path on the deployed API, or POST when json_body is given.
 
     `method` overrides that (PATCH, PUT, or a bodiless POST).
 
-    4xx and 5xx are returned, not raised.
+    4xx and 5xx are returned, not raised. A dropped connection or a timeout is retried, but
+    only for a GET (or HEAD, OPTIONS) or a call passing `retry_safe=True`: a write may have
+    reached the server before the connection dropped, and sending it again could apply it
+    twice.
     """
 
     def _fetch(
@@ -120,6 +131,7 @@ def fetch(api_url: str) -> Fetch:
         follow_redirects: bool = True,
         json_body: Any = None,
         method: str | None = None,
+        retry_safe: bool = False,
     ) -> Response:
         url = url_or_path if "://" in url_or_path else api_url + url_or_path
         send = {"Accept": "application/json", **(headers or {})}
@@ -128,20 +140,38 @@ def fetch(api_url: str) -> Fetch:
             data = json.dumps(json_body).encode()
             send["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=send, method=method)  # noqa: S310
-        opener = urllib.request.build_opener(*([] if follow_redirects else [_NoRedirect]))
-        try:
-            resp = opener.open(req, timeout=30)
-        except urllib.error.HTTPError as err:
-            resp = err
-        with resp:
-            text = resp.read().decode()
+        attempts = FETCH_ATTEMPTS if retry_safe or req.get_method() in SAFE_METHODS else 1
+        for attempt in range(attempts):
             try:
-                body: Any = json.loads(text)
-            except json.JSONDecodeError:
-                body = text
-            return Response(resp.status, dict(resp.headers.items()), body)
+                return _send(req, follow_redirects)
+            except DROPPED:
+                if attempt == attempts - 1:
+                    raise
+                time.sleep(FETCH_RETRY_PAUSE_SECONDS)
+        raise AssertionError("unreachable")
 
     return _fetch
+
+
+def _send(req: urllib.request.Request, follow_redirects: bool) -> Response:
+    opener = urllib.request.build_opener(*([] if follow_redirects else [_NoRedirect]))
+    try:
+        resp = opener.open(req, timeout=30)
+    except urllib.error.HTTPError as err:
+        resp = err
+    with resp:
+        text = resp.read().decode()
+        try:
+            body: Any = json.loads(text)
+        except json.JSONDecodeError:
+            body = text
+        return Response(resp.status, dict(resp.headers.items()), body)
+
+
+@pytest.fixture(scope="session")
+def fetch(api_url: str) -> Fetch:
+    """`make_fetch` for the deployed API."""
+    return make_fetch(api_url)
 
 
 @pytest.fixture(scope="session")
