@@ -5,17 +5,20 @@ bug issue and a fix cycle (follow-ups 416 and 418).
 """
 
 import io
+import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from email.message import Message
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.acceptance import conftest
-from tests.acceptance.conftest import make_fetch
+from tests.acceptance import fetching
+from tests.acceptance.fetching import make_fetch
 
 API = "https://api.example"
 
@@ -96,11 +99,11 @@ def test_a_500_comes_back_at_once_without_a_retry(
 def test_gives_up_after_the_last_attempt(
     opened: Callable[..., list[urllib.request.Request]],
 ) -> None:
-    attempts = [raise_(TimeoutError(f"timed out {n}")) for n in range(conftest.FETCH_ATTEMPTS)]
+    attempts = [raise_(TimeoutError(f"timed out {n}")) for n in range(fetching.FETCH_ATTEMPTS)]
     seen = opened(*attempts, ok)
-    with pytest.raises(TimeoutError, match=f"timed out {conftest.FETCH_ATTEMPTS - 1}"):
+    with pytest.raises(TimeoutError, match=f"timed out {fetching.FETCH_ATTEMPTS - 1}"):
         make_fetch(API)("/health")
-    assert len(seen) == conftest.FETCH_ATTEMPTS
+    assert len(seen) == fetching.FETCH_ATTEMPTS
 
 
 @pytest.mark.parametrize(
@@ -129,3 +132,20 @@ def test_a_write_the_test_marks_safe_is_retried(
     resp = make_fetch(API)("/api/v1/budgets", method="PUT", json_body={}, retry_safe=True)
     assert resp.status == 200
     assert [r.get_method() for r in seen] == ["PUT", "PUT"]
+
+
+def test_the_client_loads_without_the_acceptance_conftest() -> None:
+    # The conftest brings in Django and the acceptance fixtures; these tests need neither.
+    # A fresh interpreter, because other unit tests in this worker do import the conftest.
+    probe = (
+        "import sys, tests.test_acceptance_fetch; "
+        "print(sorted(m for m in ('tests.acceptance.conftest', 'django') if m in sys.modules))"
+    )
+    out = subprocess.run(  # noqa: S603  # our own interpreter and a fixed script
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=Path(__file__).resolve().parents[1],  # the repo root, where `tests` imports from
+    ).stdout
+    assert out.strip() == "[]"

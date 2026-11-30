@@ -6,7 +6,7 @@ Cloud Run sends header names in lower case (`retry-after`), while code and docs 
 
 import pytest
 
-from tests.acceptance.conftest import Response
+from tests.acceptance.fetching import Response
 
 
 def test_lowercase_header_found_by_its_usual_spelling() -> None:

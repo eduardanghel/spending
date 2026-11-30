@@ -6,7 +6,7 @@ import pytest
 
 from tests.acceptance import api_helpers
 from tests.acceptance.api_helpers import read, retry
-from tests.acceptance.conftest import Fetch, Response
+from tests.acceptance.fetching import Fetch, Response
 
 
 @pytest.fixture(autouse=True)

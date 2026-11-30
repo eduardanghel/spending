@@ -1,6 +1,6 @@
 """The checks that the admin service serves no /api/v1, shared with their unit tests."""
 
-from tests.acceptance.conftest import Response
+from tests.acceptance.fetching import Response
 
 
 def assert_admin_refused_api(resp: Response) -> None:
