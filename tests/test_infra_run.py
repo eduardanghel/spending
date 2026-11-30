@@ -205,3 +205,31 @@ def test_scheduler_starts_the_scheduled_sync_job_only() -> None:
     grant = _blocks(text, r'resource\s+"google_cloud_run_v2_job_iam_member"\s+"scheduler"')[0]
     assert "for_each = local.scheduled_jobs" in grant
     assert "name     = each.value.job.name" in grant
+
+
+def _env_local(name: str, path: Path) -> str:
+    (body,) = _blocks(path.read_text(), rf"{name}\s*=\s*merge\([^\n]*")
+    return body
+
+
+def test_api_answers_only_on_its_own_hosts() -> None:
+    api_env = _env_local("api_env", APP_DIR / "main.tf")
+    match = re.search(r"(?ms)^\s*ALLOWED_HOSTS\s*=\s*join\((.*?)\)\)\s*$", api_env)
+    assert match, "api_env must pin ALLOWED_HOSTS"
+    hosts = match.group(1)
+    assert '"api-${data.google_project.this.number}.${var.region}.run.app"' in hosts
+    assert "var.api_extra_hosts" in hosts
+    assert "*" not in hosts
+
+
+def test_admin_does_not_inherit_the_api_hosts() -> None:
+    # admin_env merges api_env, so without its own value it would refuse its own host.
+    admin_env = _env_local("admin_env", IAP_TF)
+    assert re.search(r'(?m)^\s*ALLOWED_HOSTS\s*=\s*"\*"\s*$', admin_env)
+
+
+def test_acceptance_job_knows_the_api_hosts() -> None:
+    job = _resources()["google_cloud_run_v2_job.acceptance"]
+    assert re.search(
+        r'name\s*=\s*"API_ALLOWED_HOSTS"\s*\n\s*value\s*=\s*local\.api_env\.ALLOWED_HOSTS', job
+    )

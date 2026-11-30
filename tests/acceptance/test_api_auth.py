@@ -1,8 +1,12 @@
 """API sign-in on the deployed stack: forged Apple tokens, minted tokens, and the admin service."""
 
 import hashlib
+import logging
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from urllib.parse import urlparse
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -36,6 +40,45 @@ def test_forged_apple_token_refused(fetch: Fetch) -> None:
         json_body={"identity_token": forged_apple_token(), "nonce": "acceptance-nonce"},
     )
     assert resp.status == 401, f"a forged Apple token got {resp.status}, expected 401"
+
+
+FORGED_HOST = "forged.example"
+
+
+@contextmanager
+def _silenced(logger: logging.Logger) -> Iterator[None]:
+    was = logger.disabled
+    logger.disabled = True
+    try:
+        yield
+    finally:
+        logger.disabled = was
+
+
+def test_forged_host_refused(fetch: Fetch) -> None:
+    # Google's front end routes on Host, so a forged one is answered there (404) before
+    # it reaches the api. Either way it must never get the API's own 401.
+    resp = fetch("/api/v1/auth/me", headers={"Host": FORGED_HOST})
+    assert resp.status in (400, 404), f"a forged Host got {resp.status}, expected 400 or 404"
+
+
+def test_api_answers_only_on_its_own_hosts(api_url: str, django_settings: None) -> None:
+    # The Django leg: the hosts Terraform gives the api refuse the forged one and accept the
+    # URL the tests use, so a forged Host that got past the front end would get a 400.
+    from django.http.request import validate_host
+    from django.test import Client, override_settings
+
+    hosts = require_env("API_ALLOWED_HOSTS").split(",")
+    assert "*" not in hosts, f"the api answers on any host: {hosts}"
+    own = urlparse(api_url).hostname or ""
+    assert validate_host(own, hosts), f"the api's own host {own} is not in {hosts}"
+    assert not validate_host(FORGED_HOST, hosts), f"{FORGED_HOST} is allowed by {hosts}"
+    # Django logs a refused host at ERROR; this one is on purpose, so keep it out of
+    # Error Reporting.
+    security_log = logging.getLogger("django.security.DisallowedHost")
+    with override_settings(ALLOWED_HOSTS=hosts), _silenced(security_log):
+        refused = Client().get("/api/v1/auth/me", HTTP_HOST=FORGED_HOST)
+    assert refused.status_code == 400, f"this image with the api's hosts gave {refused.status_code}"
 
 
 def test_minted_token_reaches_me_and_reuse_revokes(

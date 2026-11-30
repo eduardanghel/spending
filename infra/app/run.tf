@@ -404,6 +404,12 @@ resource "google_cloud_run_v2_job" "acceptance" {
           name  = "ADMIN_URL"
           value = google_cloud_run_v2_service.admin.uri
         }
+        # The hosts the api answers on, so the tests can check a forged one is refused
+        # by Django and not only by Google's front end.
+        env {
+          name  = "API_ALLOWED_HOSTS"
+          value = local.api_env.ALLOWED_HOSTS
+        }
         # IAP keeps the tests out of the admin service, so they check its routes by
         # running this image's URL config with the role the admin service is given.
         env {
