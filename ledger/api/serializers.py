@@ -89,3 +89,7 @@ class TransactionEdit(serializers.Serializer[Any]):
         if "apply_to_similar" in attrs and "category" not in attrs:
             raise serializers.ValidationError({"apply_to_similar": "Needs a category."})
         return attrs
+
+
+class TripEdit(serializers.Serializer[Any]):
+    name = serializers.CharField(max_length=100)

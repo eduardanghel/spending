@@ -6,6 +6,7 @@ Counts only in the result; nothing here logs merchants or amounts.
 from collections import defaultdict
 from datetime import date, timedelta
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from insights.domain.subscriptions import Charge, Series, detect, is_ended, is_overdue
@@ -175,3 +176,19 @@ def _end_overdue(scope: set[Group] | None, today: date, counts: dict[str, int]) 
             sub.status = Subscription.Status.ENDED
             sub.save()
             counts["ended"] += 1
+
+
+def set_status(subscription_id: int, status: str) -> Subscription:
+    """Dismiss a subscription, or bring a dismissed one back to active."""
+    if status not in (Subscription.Status.DISMISSED, Subscription.Status.ACTIVE):
+        raise ValidationError({"status": "Must be dismissed or active."})
+    with transaction.atomic():
+        sub = Subscription.objects.select_for_update().get(id=subscription_id)
+        if sub.status != status:
+            sub.status = status
+            sub.save(update_fields=["status"])
+    return sub
+
+
+def dismiss(subscription_id: int) -> Subscription:
+    return set_status(subscription_id, Subscription.Status.DISMISSED)

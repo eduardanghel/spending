@@ -8,5 +8,6 @@ urlpatterns: list[URLPattern | URLResolver] = [
     path("", include("insights.api.urls")),
     path("", include("ledger.api.urls")),
     path("", include("connections.api.urls")),
+    path("", include("notify.api.urls")),
     path("schema", SpectacularAPIView.as_view(), name="schema"),
 ]

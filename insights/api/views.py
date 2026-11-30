@@ -3,11 +3,12 @@
 import datetime as dt
 import re
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
-from rest_framework.exceptions import ParseError, ValidationError
+from rest_framework.exceptions import NotFound, ParseError, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.utils.urls import replace_query_param
@@ -15,6 +16,7 @@ from rest_framework.views import APIView
 
 from insights import selectors
 from insights.api.serializers import (
+    BudgetsEdit,
     BudgetsSerializer,
     DebtSerializer,
     NetWorthSerializer,
@@ -22,11 +24,17 @@ from insights.api.serializers import (
     ReviewPageSerializer,
     ReviewResolveSerializer,
     SpendingSerializer,
+    SubscriptionEdit,
     SubscriptionSerializer,
     SummarySerializer,
+    ValuationCreate,
+    ValuationSerializer,
     WidgetSerializer,
 )
+from insights.services import subscriptions as subscription_service
+from insights.services.budgets import set_budgets
 from insights.services.review import resolve
+from insights.services.valuations import add_valuation
 from ledger import selectors as ledger_selectors
 from ledger.services.review import ReviewStale
 from spending.api import KeysetPagination, validation_error
@@ -96,6 +104,33 @@ class BudgetsView(APIView):
         today = timezone.localdate()
         raw = request.query_params.get("month")
         month = parse_month(raw) if raw is not None else today.replace(day=1)
+        return Response(BudgetsSerializer(selectors.budget_report(month, today=today)).data)
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("month", str, description="YYYY-MM. Defaults to the current month.")
+        ],
+        request=BudgetsEdit,
+        responses=BudgetsSerializer,
+        operation_id="set_budgets",
+        summary="Set budget limits for a month",
+        description=(
+            "Sets each category's limit, in minor units of the reporting currency, or removes "
+            "it with null. Categories not sent keep their limits, including any the month "
+            "carried over from the month before. Answers like `GET /budgets`, or 400 for an "
+            "unknown category or a negative limit, and then nothing is changed."
+        ),
+    )
+    def put(self, request: Request) -> Response:
+        today = timezone.localdate()
+        raw = request.query_params.get("month")
+        month = parse_month(raw) if raw is not None else today.replace(day=1)
+        body = BudgetsEdit(data=request.data)
+        body.is_valid(raise_exception=True)
+        try:
+            set_budgets(month, body.validated_data["limits"])
+        except DjangoValidationError as exc:
+            raise validation_error(exc) from None
         return Response(BudgetsSerializer(selectors.budget_report(month, today=today)).data)
 
 
@@ -184,6 +219,50 @@ class SubscriptionsView(APIView):
     )
     def get(self, request: Request) -> Response:
         return Response(SubscriptionSerializer(selectors.subscriptions_list(), many=True).data)
+
+
+class SubscriptionView(APIView):
+    @extend_schema(
+        request=SubscriptionEdit,
+        responses=SubscriptionSerializer,
+        operation_id="edit_subscription",
+        summary="Dismiss or restore a subscription",
+        description="Dismisses a detected subscription, or makes a dismissed one active again.",
+    )
+    def patch(self, request: Request, pk: int) -> Response:
+        body = SubscriptionEdit(data=request.data)
+        body.is_valid(raise_exception=True)
+        try:
+            subscription_service.set_status(pk, body.validated_data["status"])
+        except ObjectDoesNotExist:
+            raise NotFound from None
+        except DjangoValidationError as exc:
+            raise validation_error(exc) from None
+        line = next(s for s in selectors.subscriptions_list() if s.id == pk)
+        return Response(SubscriptionSerializer(line).data)
+
+
+class ValuationsView(APIView):
+    @extend_schema(
+        request=ValuationCreate,
+        responses={201: ValuationSerializer},
+        operation_id="create_valuation",
+        summary="Enter a balance for a manual account",
+        description=(
+            "Records a balance, in the account's currency, for an account with no feed (the "
+            "pension today), and adds it to net worth. Answers 400 for an unknown account, "
+            "one with a feed, or a second valuation on the same day."
+        ),
+    )
+    def post(self, request: Request) -> Response:
+        body = ValuationCreate(data=request.data)
+        body.is_valid(raise_exception=True)
+        v = body.validated_data
+        try:
+            valuation = add_valuation(account_id=v["account"], as_of=v["as_of"], amount=v["amount"])
+        except DjangoValidationError as exc:
+            raise validation_error(exc) from None
+        return Response(ValuationSerializer(valuation).data, status=status.HTTP_201_CREATED)
 
 
 class SpendingView(APIView):

@@ -204,3 +204,39 @@ class ReviewResolveSerializer(serializers.Serializer[Any]):
     service: category_id and apply_to_similar, other_id, or kind."""
 
     action = serializers.CharField(max_length=30)
+
+
+_INT64 = 2**63
+
+
+class BudgetsEdit(serializers.Serializer[Any]):
+    """The body of PUT /budgets: category id to a limit in minor units, or null to remove it."""
+
+    limits = serializers.DictField(
+        child=serializers.IntegerField(allow_null=True, min_value=0, max_value=_INT64 - 1)
+    )
+
+    def validate_limits(self, value: dict[str, int | None]) -> dict[int, int | None]:
+        parsed: dict[int, int | None] = {}
+        for key, limit in value.items():
+            if not key.isascii() or not key.isdigit() or not 0 < int(key) < _INT64:
+                raise serializers.ValidationError(f"{key!r} is not a category id.")
+            parsed[int(key)] = limit
+        return parsed
+
+
+class SubscriptionEdit(serializers.Serializer[Any]):
+    status = serializers.ChoiceField(choices=["dismissed", "active"])
+
+
+class ValuationCreate(serializers.Serializer[Any]):
+    account = serializers.IntegerField(min_value=1, max_value=_INT64 - 1)
+    as_of = serializers.DateField()
+    amount = serializers.IntegerField(min_value=-_INT64, max_value=_INT64 - 1)
+
+
+class ValuationSerializer(serializers.Serializer[Any]):
+    id = serializers.IntegerField()
+    account = serializers.IntegerField(source="account_id")
+    as_of = serializers.DateField()
+    amount = MoneyField("amount", "currency")

@@ -805,8 +805,8 @@ summary and a description, and delete their planned entries.
 **Interfaces:**
 - Produces: `PUT /api/v1/budgets?month` takes `{limits: {category_id: minor|null}}`. `PATCH /api/v1/trips/{id}` takes `{name}`. `PATCH /api/v1/subscriptions/{id}` takes `{status: "dismissed"|"active"}`. `POST /api/v1/valuations` takes `{account, as_of, amount}` (through `ManualValuation.full_clean()`, then `snapshot_valuations([account])`). `POST /api/v1/devices` takes `{apns_token}` (64–200 hex chars).
 
-- [ ] **Step 1: Write failing tests**: `test_put_budgets_upsert_and_delete`, `test_rename_trip_survives_trips_stage`, `test_valuation_rejects_non_manual_account`, `test_device_upsert_idempotent`. Run them (FAIL), implement, run again (PASS).
-- [ ] **Step 2: Commit** "Let the app set budgets, rename trips and enter valuations".
+- [x] **Step 1: Write failing tests**: `test_put_budgets_upsert_and_delete`, `test_rename_trip_survives_trips_stage`, `test_valuation_rejects_non_manual_account`, `test_device_upsert_idempotent`. Run them (FAIL), implement, run again (PASS).
+- [x] **Step 2: Commit** "Let the app set budgets, rename trips and enter valuations".
 
 ### Task 13.3: `POST /sync`
 

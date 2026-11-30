@@ -134,6 +134,42 @@ paths:
               schema:
                 $ref: '#/components/schemas/Budgets'
           description: ''
+    put:
+      operationId: set_budgets
+      description: Sets each category's limit, in minor units of the reporting currency,
+        or removes it with null. Categories not sent keep their limits, including
+        any the month carried over from the month before. Answers like `GET /budgets`,
+        or 400 for an unknown category or a negative limit, and then nothing is changed.
+      summary: Set budget limits for a month
+      parameters:
+      - in: query
+        name: month
+        schema:
+          type: string
+        description: YYYY-MM. Defaults to the current month.
+      tags:
+      - budgets
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BudgetsEdit'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/BudgetsEdit'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/BudgetsEdit'
+        required: true
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Budgets'
+          description: ''
   /api/v1/connections:
     get:
       operationId: connections
@@ -173,6 +209,34 @@ paths:
                 items:
                   $ref: '#/components/schemas/Debt'
           description: ''
+  /api/v1/devices:
+    post:
+      operationId: register_device
+      description: Registers this device's APNs token, or re-activates a known one.
+        Answers 201 for a new device and 200 for a known one, so the same token twice
+        keeps one device.
+      summary: Register a push token
+      tags:
+      - devices
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceRegistration'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/DeviceRegistration'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DeviceRegistration'
+        required: true
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          description: No response body
+        '200':
+          description: No response body
   /api/v1/net-worth:
     get:
       operationId: net_worth
@@ -314,6 +378,40 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Subscription'
+          description: ''
+  /api/v1/subscriptions/{id}:
+    patch:
+      operationId: edit_subscription
+      description: Dismisses a detected subscription, or makes a dismissed one active
+        again.
+      summary: Dismiss or restore a subscription
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - subscriptions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedSubscriptionEdit'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedSubscriptionEdit'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedSubscriptionEdit'
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
           description: ''
   /api/v1/summary:
     get:
@@ -458,6 +556,69 @@ paths:
                 items:
                   $ref: '#/components/schemas/Trip'
           description: ''
+  /api/v1/trips/{id}:
+    patch:
+      operationId: edit_trip
+      description: Renames a trip. The new name survives later syncs.
+      summary: Rename a trip
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - trips
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedTripEdit'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedTripEdit'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedTripEdit'
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+          description: ''
+  /api/v1/valuations:
+    post:
+      operationId: create_valuation
+      description: Records a balance, in the account's currency, for an account with
+        no feed (the pension today), and adds it to net worth. Answers 400 for an
+        unknown account, one with a feed, or a second valuation on the same day.
+      summary: Enter a balance for a manual account
+      tags:
+      - valuations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ValuationCreate'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ValuationCreate'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ValuationCreate'
+        required: true
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Valuation'
+          description: ''
   /api/v1/widget:
     get:
       operationId: widget
@@ -582,6 +743,21 @@ components:
       - month
       - pending_excluded
       - unconverted
+    BudgetsEdit:
+      type: object
+      description: 'The body of PUT /budgets: category id to a limit in minor units,
+        or null to remove it.'
+      properties:
+        limits:
+          type: object
+          additionalProperties:
+            type: integer
+            maximum: 9223372036854775807
+            minimum: 0
+            format: int64
+            nullable: true
+      required:
+      - limits
     ByEnum:
       enum:
       - merchant
@@ -730,6 +906,14 @@ components:
       - min_payment
       - promo_apr
       - promo_ends_on
+    DeviceRegistration:
+      type: object
+      properties:
+        apns_token:
+          type: string
+          maxLength: 200
+      required:
+      - apns_token
     FlowKindEnum:
       enum:
       - spend
@@ -858,6 +1042,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Transaction'
+    PatchedSubscriptionEdit:
+      type: object
+      properties:
+        status:
+          $ref: '#/components/schemas/SubscriptionEditStatusEnum'
     PatchedTransactionEdit:
       type: object
       description: The body of PATCH. Only the fields sent are applied.
@@ -883,6 +1072,12 @@ components:
           maximum: 9223372036854775807
           minimum: 1
           format: int64
+    PatchedTripEdit:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 100
     Ref:
       type: object
       properties:
@@ -1063,6 +1258,14 @@ components:
       - price_rise_pending
       - status
       - typical
+    SubscriptionEditStatusEnum:
+      enum:
+      - dismissed
+      - active
+      type: string
+      description: |-
+        * `dismissed` - dismissed
+        * `active` - active
     SubscriptionStatusEnum:
       enum:
       - new
@@ -1282,6 +1485,46 @@ components:
       - spend
       - start
       - unconverted
+    Valuation:
+      type: object
+      properties:
+        id:
+          type: integer
+        account:
+          type: integer
+        as_of:
+          type: string
+          format: date
+        amount:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+      required:
+      - account
+      - amount
+      - as_of
+      - id
+    ValuationCreate:
+      type: object
+      properties:
+        account:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+        as_of:
+          type: string
+          format: date
+        amount:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
+      required:
+      - account
+      - amount
+      - as_of
     Widget:
       type: object
       properties:

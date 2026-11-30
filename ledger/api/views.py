@@ -15,10 +15,12 @@ from ledger.api.serializers import (
     TransactionEdit,
     TransactionFilter,
     TransactionSerializer,
+    TripEdit,
     TripSerializer,
 )
-from ledger.models import Transaction
+from ledger.models import Transaction, Trip
 from ledger.services import review
+from ledger.services.trips import rename_trip
 from spending.api import KeysetPagination, validation_error
 
 
@@ -63,6 +65,26 @@ class TripsView(APIView):
     )
     def get(self, request: Request) -> Response:
         return Response(TripSerializer(selectors.trips(), many=True).data)
+
+
+class TripView(APIView):
+    @extend_schema(
+        request=TripEdit,
+        responses=TripSerializer,
+        operation_id="edit_trip",
+        summary="Rename a trip",
+        description="Renames a trip. The new name survives later syncs.",
+    )
+    def patch(self, request: Request, pk: int) -> Response:
+        body = TripEdit(data=request.data)
+        body.is_valid(raise_exception=True)
+        get_object_or_404(Trip, id=pk)
+        try:
+            rename_trip(pk, body.validated_data["name"])
+        except DjangoValidationError as exc:
+            raise validation_error(exc) from None
+        line = next(t for t in selectors.trips() if t.id == pk)
+        return Response(TripSerializer(line).data)
 
 
 class TransactionView(APIView):
