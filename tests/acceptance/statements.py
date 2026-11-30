@@ -35,6 +35,53 @@ def statement_account_ids(filename: str, data: bytes) -> list[str]:
     return [account.external_id for account in importer_for(filename, data).parse(data).accounts]
 
 
+def plant_pre_210_rows(record_id: int) -> list[int]:
+    """Book the rows the normaliser before #210 would have added for a stored MT940 record,
+    and return their ids.
+
+    That normaliser read the file keeping every copy overlapping statements share. Its
+    rows are keyed against what is stored, as normalise keys them, and each key not yet
+    stored becomes a booked row with normalise's own columns only.
+    """
+    from collections import Counter
+    from dataclasses import replace
+
+    from connections.connectors.files.mt940 import parse_keeping_copies
+    from connections.domain.raw import file_bytes
+    from connections.models import Account, RawRecord
+    from ledger.domain.dedupe import dedupe_hash
+    from ledger.models import Transaction
+    from ledger.services.normalise import _transaction, account_keys, statement_rows
+
+    record = RawRecord.objects.get(id=record_id)
+    statement = parse_keeping_copies(file_bytes(record.payload))
+    planted: list[Transaction] = []
+    for external_id, rows in statement_rows(statement, record.fetched_at, Counter()).items():
+        account = Account.objects.get(connection_id=record.connection_id, external_id=external_id)
+        keys = account_keys(account, rows)
+        seen = set(
+            Transaction.objects.filter(account=account, dedupe_hash__in=keys).values_list(
+                "dedupe_hash", flat=True
+            )
+        )
+        new = []
+        for row, key in zip(rows, keys, strict=True):
+            if key in seen:
+                continue
+            seen.add(key)
+            by_reference = row.reference and key == dedupe_hash(
+                external_id=row.reference,
+                booked_on=row.booked_on,
+                amount=row.amount,
+                currency=row.currency,
+                description=row.description,
+            )
+            keyed = replace(row, external_id=row.reference if by_reference else None)
+            new.append(_transaction(account, keyed))
+        planted += Transaction.objects.bulk_create(new)
+    return [txn.id for txn in planted]
+
+
 def _rows(institution_ids: Sequence[int]) -> dict[str, QuerySet[Any]]:
     """Every row a throwaway import can leave behind, in the order they must be deleted."""
     from django.db.models import Q

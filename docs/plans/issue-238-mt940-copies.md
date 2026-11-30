@@ -49,7 +49,7 @@ touch again - if wrong, rows are missed, never wrongly removed):
 - [x] `connections/connectors/files/mt940.py`: a public `parse_keeping_copies(data) ->
   Statement` that parses as before #210, keeping every copy (same builder, a flag that skips
   `_new_rows`). `Mt940Importer.parse` is unchanged in behaviour.
-- [ ] New service `ledger/services/copies.py`:
+- [x] New service `ledger/services/copies.py`:
   - `find_copies(connection_ids: Sequence[int] = ()) -> CopiesReport`. For each file
     connection holding at least one `format == "mt940"` file record (limited to
     `connection_ids` if given): the **current keys** per account are the union, over every
@@ -70,12 +70,12 @@ touch again - if wrong, rows are missed, never wrongly removed):
   counts and a total, changes nothing, and says it was a report. With `--apply` it removes
   them and prints the counts removed and the transfer stage's counts. INFO logs hold counts
   only.
-- [ ] Fixture `tests/fixtures/mt940/overlap_shifted.mt940` (and its acceptance copy): one
+- [x] Fixture `tests/fixtures/mt940/overlap_shifted.mt940` (and its acceptance copy): one
   account, two overlapping statements. Statement 1: 10-02 C 2500,00 NTRF REF0101 salary,
   10-05 D 45,50 NMSC REF0102 bakery. Statement 2: the REF0102 bakery copy, then a NONREF
   10-05 D 45,50 NMSC with the identical description (a genuine second purchase). Balances
   must check per statement. Listed in the README.
-- [ ] A test helper `plant_pre_210_rows(record_id)` in `tests/acceptance/statements.py`
+- [x] A test helper `plant_pre_210_rows(record_id)` in `tests/acceptance/statements.py`
   that books the rows the pre-#210 normaliser would have added for a stored mt940 record:
   it parses with `parse_keeping_copies`, keys the rows with `statement_rows` +
   `account_keys` against what is stored, and bulk-creates booked `Transaction`s for keys not

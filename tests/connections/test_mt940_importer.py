@@ -341,6 +341,7 @@ def test_a_repeat_across_statements_matches_one_copy_each() -> None:
         "reused_monthly.mt940",
         "reused_export.mt940",
         "overlap_in_one.mt940",
+        "overlap_shifted.mt940",
     ],
 )
 def test_acceptance_copies_match(name: str) -> None:
