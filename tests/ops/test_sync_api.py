@@ -21,7 +21,7 @@ from identity.services import issue_tokens
 from ops import runjobs
 from ops.models import JobRun, SyncRequest
 from ops.runjobs import RunApiError, execution_name, run_sync_job
-from ops.services import SyncOutcome, request_sync
+from ops.services import PENDING_CUTOFF, SYNC_GAP, SyncOutcome, request_sync
 from tests.api.conftest import CheckedClient
 
 pytestmark = pytest.mark.urls("tests.urlconfs.api")
@@ -174,6 +174,69 @@ def test_429_within_hour(db: None) -> None:
 def test_a_pending_request_blocks_too(db: None) -> None:
     _request(NOW - dt.timedelta(minutes=5), status=SyncRequest.Status.PENDING)
     assert not _sync(FakeRunner()).started
+
+
+def test_a_stale_pending_request_is_marked_failed_and_ignored(db: None) -> None:
+    # The API died between committing the row and the Run API's reply, so the row never
+    # left pending. Past the cutoff it must not hold the hour.
+    stale = _request(NOW - PENDING_CUTOFF - dt.timedelta(seconds=1), status="pending")
+    runner = FakeRunner()
+    assert _sync(runner).started
+    assert runner.calls == 1
+    stale.refresh_from_db()
+    assert stale.status == SyncRequest.Status.FAILED
+
+
+def test_stale_pending_requests_do_not_use_the_daily_allowance(db: None) -> None:
+    for hour in (8, 10, 12, 14):
+        _request(NOW.replace(hour=hour), status=SyncRequest.Status.PENDING)
+    assert _sync(FakeRunner()).started
+    statuses = set(SyncRequest.objects.exclude(execution="sync-abc12").values_list("status"))
+    assert statuses == {(SyncRequest.Status.FAILED,)}
+
+
+def test_a_refused_call_still_marks_stale_rows_failed(db: None) -> None:
+    # The cleanup commits even when another reason refuses the call.
+    _run(NOW - dt.timedelta(minutes=30))
+    stale = _request(NOW - PENDING_CUTOFF - dt.timedelta(seconds=1), status="pending")
+    refused = _sync(FakeRunner())
+    assert refused == SyncOutcome(started=False, execution=None, retry_after=1800)
+    stale.refresh_from_db()
+    assert stale.status == SyncRequest.Status.FAILED
+
+
+def test_a_pending_request_at_the_cutoff_still_blocks(db: None) -> None:
+    fresh = _request(NOW - PENDING_CUTOFF, status=SyncRequest.Status.PENDING)
+    refused = _sync(FakeRunner())
+    assert refused.started is False
+    assert refused.retry_after == int((SYNC_GAP - PENDING_CUTOFF).total_seconds())
+    fresh.refresh_from_db()
+    assert fresh.status == SyncRequest.Status.PENDING
+
+
+def test_a_fresh_pending_request_gets_429_via_view(
+    client: CheckedClient, runner: FakeRunner
+) -> None:
+    _request(timezone.now() - dt.timedelta(seconds=30), status=SyncRequest.Status.PENDING)
+    response = client.post("/api/v1/sync")
+    assert response.status_code == 429
+    assert runner.calls == 0
+
+
+def test_a_stale_pending_request_does_not_block_via_view(
+    client: CheckedClient, runner: FakeRunner
+) -> None:
+    stale = _request(timezone.now() - PENDING_CUTOFF - dt.timedelta(minutes=1), status="pending")
+    assert client.post("/api/v1/sync").status_code == 202
+    stale.refresh_from_db()
+    assert stale.status == SyncRequest.Status.FAILED
+
+
+def test_pending_cutoff_outlasts_any_live_request() -> None:
+    # A request still waiting on the Run API must never be taken for a dead one. Its
+    # bound is the adapter's timeout, so the cutoff leaves a wide margin over it.
+    assert dt.timedelta(seconds=30 * runjobs.TIMEOUT_SECONDS) <= PENDING_CUTOFF
+    assert PENDING_CUTOFF < SYNC_GAP
 
 
 def test_hour_boundary_and_the_latest_blocker(db: None) -> None:
