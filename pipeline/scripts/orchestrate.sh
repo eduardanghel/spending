@@ -977,7 +977,22 @@ PROD_NOTES="${PROD_NOTES:-$HERE/../../docs/prod-notes.md}"
 pending_notes() {  # the Pending section's text, or nothing when it has no entries
   [ -f "$PROD_NOTES" ] || return 0
   local text
-  text=$(awk '/^## /{p = ($0 == "## Pending"); next} p' "$PROD_NOTES" | sed -e '/./,$!d')
+  # A `## ` line inside a code block is part of a snippet, not a new section, so fences
+  # are tracked as CommonMark does: a fence closes only with a bare run of its own
+  # character at least as long, and ``` with another backtick after it is inline code.
+  text=$(awk '
+    match($0, /^ *(```+|~~~+)/) {
+      run = substr($0, RSTART, RLENGTH); sub(/^ */, "", run)
+      rest = substr($0, RSTART + RLENGTH)
+      if (fence == "") {
+        if (!(run ~ /^`/ && index(rest, "`"))) fence = run
+      } else if (substr(run, 1, 1) == substr(fence, 1, 1) && length(run) >= length(fence) \
+                 && rest ~ /^[ \t]*$/) {
+        fence = ""
+      }
+    }
+    fence == "" && /^## / { p = ($0 == "## Pending"); next }
+    p' "$PROD_NOTES" | sed -e '/./,$!d')
   if grep -q '^### ' <<<"$text"; then printf '%s\n' "$text"; fi
 }
 notes=$(pending_notes)

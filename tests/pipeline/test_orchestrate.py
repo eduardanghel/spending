@@ -2499,6 +2499,63 @@ def test_release_issue_without_pending_notes_has_no_section(tmp_path: Path) -> N
         assert "prod-notes" not in body
 
 
+FENCED_NOTES = """# Prod notes
+
+## Pending
+
+### Set the replica count (#300)
+
+Add this to `infra/envs/prod.tfvars`:
+
+```hcl
+## a comment in the snippet, not a section
+replicas = 2
+```
+
+~~~text
+## another one, in a tilde fence
+~~~
+
+````markdown
+```
+## inside a longer fence, which a shorter one doesn't close
+```
+````
+
+```make promote``` is inline code, not a fence.
+
+Then run `make promote` again.
+
+## Done
+
+### An older step (#100)
+
+```bash
+## Pending
+```
+
+Already done.
+"""
+
+
+def test_a_fenced_heading_doesnt_end_a_pending_entry(tmp_path: Path) -> None:
+    # A `## ` line inside a code block is part of the snippet, not the next section, so
+    # the entry reaches the release issue whole. The same goes the other way: a fenced
+    # `## Pending` under Done doesn't pull Done's entries in. As in CommonMark, a fence
+    # closes only with a run of its own character at least as long, and a backtick line
+    # with another backtick after the run is inline code, not a fence.
+    result, _ = _run(tmp_path, _finished_milestone(), **_notes(tmp_path, FENCED_NOTES))
+    assert result.returncode == 10, result.stderr
+    body = _release_body(result)
+    section = body[body.index("**Before you deploy**") : body.index("**Deploy:**")]
+    assert "## a comment in the snippet, not a section\nreplicas = 2\n```" in section
+    assert "## another one, in a tilde fence\n~~~" in section
+    assert "## inside a longer fence, which a shorter one doesn't close\n```\n````" in section
+    assert "Then run `make promote` again." in section
+    assert "An older step" not in body
+    assert "Already done." not in body
+
+
 def _release(n: int, body: str = "", ms: str = "M1 Basics") -> dict[str, Any]:
     return {**_issue(n, "release", title=f"Release {ms.split()[0]} to prod"), "body": body}
 
