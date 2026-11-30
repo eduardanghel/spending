@@ -4,6 +4,7 @@ from django.http import HttpRequest, HttpResponseRedirect
 from django.urls import URLPattern, URLResolver, include, path
 
 from insights.admin import review_urls
+from spending import api_docs
 from spending.health import health, ready
 
 
@@ -24,6 +25,7 @@ def build_urlpatterns(role: str, iap_audience: str | None = None) -> list[URLPat
         if iap_audience:
             patterns.append(path("admin/login/", admin_login_redirect))
         patterns.append(path("admin/insights/", include(review_urls())))
+        patterns.append(path("admin/api/", include(api_docs.urls())))
         patterns.append(path("admin/", admin.site.urls))
     if role == "api":
         patterns.append(path("api/v1/", include("spending.api_urls")))

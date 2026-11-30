@@ -70,6 +70,7 @@ INSTALLED_APPS = [
     "django.contrib.postgres",
     "rest_framework",
     "drf_spectacular",
+    "drf_spectacular_sidecar",
     "connections",
     "ledger",
     "insights",
@@ -93,6 +94,18 @@ if IAP_AUDIENCE:
     MIDDLEWARE.insert(
         MIDDLEWARE.index("django.contrib.auth.middleware.AuthenticationMiddleware") + 1,
         "spending.iap.IapAuthMiddleware",
+    )
+
+# Django serves no static files when deployed. The admin service needs its CSS and the
+# API docs page's Swagger UI assets, so WhiteNoise serves them there. It sits after the
+# in-app IAP check, so `/static/*` gets the same verified-JWT gate as the rest of the
+# service (settings refuse to start a deployed admin without IAP_AUDIENCE). The api and
+# job services have no pages, so they serve none. Locally `runserver` serves them with
+# DEBUG on.
+if SERVICE_ROLE == "admin" and ENVIRONMENT in ("staging", "prod"):
+    MIDDLEWARE.insert(
+        MIDDLEWARE.index("spending.iap.IapAuthMiddleware") + 1,
+        "whitenoise.middleware.WhiteNoiseMiddleware",
     )
 
 ROOT_URLCONF = "spending.urls"
@@ -180,6 +193,11 @@ SPECTACULAR_SETTINGS = {
     # The schema view is not public: it takes the same token as every other route.
     "SERVE_PERMISSIONS": ["rest_framework.permissions.IsAuthenticated"],
     "SERVE_AUTHENTICATION": ["identity.authentication.AccessTokenAuthentication"],
+    # The docs page on the admin service (spending/api_docs.py): assets from our own static
+    # files, not a CDN, and no "Try it out", since the admin origin has no /api/v1.
+    "SWAGGER_UI_DIST": "SIDECAR",
+    "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
+    "SWAGGER_UI_SETTINGS": {"supportedSubmitMethods": [], "deepLinking": True},
 }
 
 

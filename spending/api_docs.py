@@ -12,6 +12,12 @@ from typing import Any
 
 import yaml
 from django.conf import settings
+from django.contrib import admin
+from django.http import HttpRequest, JsonResponse
+from django.urls import URLPattern, path, reverse
+from drf_spectacular.views import SpectacularSwaggerView
+from rest_framework.permissions import AllowAny
+from rest_framework.request import Request
 
 PLANNED_TAG = {
     "name": "planned",
@@ -58,3 +64,28 @@ def merge(live: dict[str, Any], planned: dict[str, Any]) -> dict[str, Any]:
 def merged_schema() -> dict[str, Any]:
     """Read once per process: both files ship in the image and never change under it."""
     return merge(_load("openapi.yaml"), _load("openapi.planned.yaml"))
+
+
+class DocsPage(SpectacularSwaggerView):
+    """Swagger UI. The admin site's login wraps it (see `urls`), so DRF itself checks
+    nothing. Its assets come from drf-spectacular-sidecar through our own static files."""
+
+    authentication_classes: list[type] = []
+    permission_classes = [AllowAny]
+    title = "Spending API"
+
+    def _get_schema_url(self, request: Request) -> str:
+        return reverse("api_docs_schema")
+
+
+def schema_json(request: HttpRequest) -> JsonResponse:
+    return JsonResponse(merged_schema())
+
+
+def urls() -> list[URLPattern]:
+    """Mounted at /admin/api/ on the admin service only. `admin_view` sends anyone who
+    isn't active staff to the admin login, which behind IAP means an allowlisted email."""
+    return [
+        path("docs/", admin.site.admin_view(DocsPage.as_view()), name="api_docs"),
+        path("openapi.json", admin.site.admin_view(schema_json), name="api_docs_schema"),
+    ]
