@@ -420,6 +420,13 @@ def _all_review_items(today: date) -> list[ReviewItem]:
     return items
 
 
+def _after(items: list[ReviewItem], before: str | None) -> list[ReviewItem]:
+    if before is None:
+        return items
+    after = _parse_cursor(before)
+    return [i for i in items if _key(i.created, i.id) > after]
+
+
 def review_items(
     *, limit: int = 50, before: str | None = None, today: date | None = None
 ) -> list[ReviewItem]:
@@ -430,20 +437,35 @@ def review_items(
     waiting item is loaded and sorted in Python, which is fine at one person's scale.
     `today` (default: the local date) picks the rate subscription amounts convert at.
     """
+    return _after(_all_review_items(today or timezone.localdate()), before)[:limit]
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewInbox:
+    """One page of the inbox, the cursor for the next (None on the last), and inbox-wide
+    `count` and `unconverted`, all read from the same list of waiting items."""
+
+    page: list[ReviewItem]
+    next_cursor: str | None
+    count: int
+    unconverted: int
+
+
+def review_inbox(*, limit: int, before: str | None, today: date | None = None) -> ReviewInbox:
+    """A page of `review_items` with the inbox's totals, built from one read of the inbox.
+
+    Building the list once means the page, `count` and `unconverted` can't disagree because
+    a row changed between separate reads.
+    """
     items = _all_review_items(today or timezone.localdate())
-    if before is not None:
-        after = _parse_cursor(before)
-        items = [i for i in items if _key(i.created, i.id) > after]
-    return items[:limit]
-
-
-def review_page(
-    *, limit: int, before: str | None, today: date | None = None
-) -> tuple[list[ReviewItem], str | None]:
-    """One page of `review_items`, and the cursor for the next page (None on the last)."""
-    items = review_items(limit=limit + 1, before=before, today=today)
-    page = items[:limit]
-    return page, cursor(page[-1]) if len(items) > limit else None
+    rest = _after(items, before)
+    page = rest[:limit]
+    return ReviewInbox(
+        page=page,
+        next_cursor=cursor(page[-1]) if len(rest) > limit else None,
+        count=len(items),
+        unconverted=_unconverted_items(items),
+    )
 
 
 def review_count() -> int:
@@ -456,7 +478,10 @@ def review_count() -> int:
 
 def review_unconverted(*, today: date | None = None) -> int:
     """How many waiting items have no amount in the reporting currency, inbox-wide."""
-    items = _all_review_items(today or timezone.localdate())
+    return _unconverted_items(_all_review_items(today or timezone.localdate()))
+
+
+def _unconverted_items(items: list[ReviewItem]) -> int:
     return sum(1 for i in items if i.amount_reporting is None)
 
 

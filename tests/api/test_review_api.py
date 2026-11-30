@@ -1,10 +1,12 @@
 import datetime as dt
 from collections.abc import Callable
 from typing import Any
+from unittest.mock import patch
 from urllib.parse import urlparse
 
 import pytest
 
+from insights import selectors
 from insights.models import Subscription
 from insights.selectors import review_count, review_items
 from ledger.models import Transaction
@@ -140,3 +142,64 @@ def test_review_items_carry_reporting_amounts(make_txn: MakeTxn, api_client: Che
     assert sub["amount_reporting"] == {"amount": -1062, "currency": "GBP"}
     assert chf["amount_reporting"] is None
     assert body["unconverted"] == 1
+
+
+def _waiting_rows(make_txn: MakeTxn, n: int, *, converted: int) -> None:
+    """`n` rows waiting for a transfer decision, the first `converted` with a GBP amount."""
+    for i in range(n):
+        reporting: dict[str, Any] = (
+            {"amount_reporting": -100 - i, "reporting_currency": "GBP"} if i < converted else {}
+        )
+        make_txn(
+            booked_on=dt.date(2026, 11, 1) + dt.timedelta(days=i % 20),
+            amount=-100 - i,
+            review_reason="transfer_unmatched",
+            needs_review=True,
+            flow_kind="spend",
+            **reporting,
+        )
+
+
+def test_review_count_and_unconverted_match_the_pages(
+    make_txn: MakeTxn, api_client: CheckedClient
+) -> None:
+    _waiting_rows(make_txn, 7, converted=3)
+    _sub("streamco", dt.date(2026, 11, 6))
+
+    body: dict[str, Any] = api_client.get("/api/v1/review", {"limit": 3}).json()
+    counts = {(body["count"], body["unconverted"])}
+    seen = list(body["results"])
+    while body["next"]:
+        link = urlparse(body["next"])
+        body = api_client.get(f"{link.path}?{link.query}").json()
+        counts.add((body["count"], body["unconverted"]))
+        seen += body["results"]
+
+    assert len({r["id"] for r in seen}) == len(seen) == 8
+    unconverted = sum(1 for r in seen if r["amount_reporting"] is None)
+    assert counts == {(8, unconverted)}
+    assert unconverted == 4
+
+
+def test_review_reads_the_inbox_once_so_a_row_arriving_mid_request_cant_skew_it(
+    make_txn: MakeTxn, api_client: CheckedClient
+) -> None:
+    # A row that starts waiting while the request runs must not show up in `count` or
+    # `unconverted` without also being on the page, or the numbers disagree.
+    _waiting_rows(make_txn, 2, converted=1)
+    real = selectors._all_review_items
+    calls = 0
+
+    def then_a_row_arrives(today: dt.date) -> list[selectors.ReviewItem]:
+        nonlocal calls
+        calls += 1
+        items = real(today)
+        _waiting_rows(make_txn, 1, converted=0)
+        return items
+
+    with patch.object(selectors, "_all_review_items", then_a_row_arrives):
+        body: dict[str, Any] = api_client.get("/api/v1/review").json()
+
+    assert calls == 1
+    assert len(body["results"]) == 2
+    assert (body["count"], body["unconverted"]) == (2, 1)
