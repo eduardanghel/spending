@@ -16,11 +16,12 @@ from django.urls import reverse
 
 from connections.models import Account
 from insights.selectors import totals_between
-from ledger.models import Category, Rule, Transaction, TransferPair
+from ledger.models import Category, RefundLink, Rule, Transaction, TransferPair
 from ledger.pipeline import StageContext
 from ledger.services import review
 from ledger.services.categorise import categorise_window
 from ledger.services.flow import classify_window, reclassify
+from ledger.services.refunds import link_window
 from ledger.services.review import (
     ReviewStale,
     edit_transaction,
@@ -786,6 +787,55 @@ def test_admin_edit_of_a_purchase_category_moves_its_refunds(acc: Account) -> No
     edit_transaction(purchase.id, {"category_id": None})
     got = _fresh(refund)
     assert (got.category_id, got.category_source) == (None, "")
+
+
+@pytest.mark.parametrize("method", ["auto", "manual"])
+def test_admin_category_on_a_linked_refund_survives_the_refunds_stage(
+    acc: Account, method: str
+) -> None:
+    """Eddie's category on a refund is his word, so the next run must not copy over it."""
+    groceries, gifts = _cat("Groceries"), _cat("Gifts")
+    converted: dict[str, Any] = {"amount_reporting": -500, "reporting_currency": "GBP"}
+    purchase = _txn(acc, category=groceries, category_source="rule", **converted)
+    refund = _refund_of(purchase, method, amount_reporting=200, reporting_currency="GBP")
+
+    edit_transaction(refund.id, {"category_id": gifts.id})
+    got = _fresh(refund)
+    assert (got.category_id, got.category_source) == (gifts.id, "manual")
+
+    link_window(StageContext())
+    got = _fresh(refund)
+    assert (got.category_id, got.category_source) == (gifts.id, "manual")
+    assert RefundLink.objects.get(refund_txn=refund).original_txn_id == purchase.id
+
+
+def test_admin_category_clears_what_the_stages_left(acc: Account) -> None:
+    """A category chosen in the admin ends the row's inbox item, as one chosen in review does."""
+    groceries = _cat("Groceries")
+    rule = Rule.objects.create(match_merchant_regex="Grocer", set_category=groceries)
+    row = _waiting(acc, category=groceries, category_source="rule", category_rule=rule)
+
+    edit_transaction(row.id, {"category_id": groceries.id})
+
+    got = _fresh(row)
+    assert (got.category_id, got.category_source) == (groceries.id, "manual")
+    assert (got.category_rule_id, got.category_suggestion_id) == (None, None)
+    assert (got.category_confidence, got.category_review) == (None, False)
+
+
+def test_admin_clearing_a_category_hands_the_row_back_to_the_stages(acc: Account) -> None:
+    """A blank category is no choice to keep, so the next sync categorises the row again."""
+    groceries = _cat("Groceries")
+    Rule.objects.create(match_merchant_regex="Grocer", set_category=groceries)
+    row = _txn(acc, category=groceries, category_source="manual")
+
+    edit_transaction(row.id, {"category_id": None})
+    got = _fresh(row)
+    assert (got.category_id, got.category_source) == (None, "")
+
+    categorise_window(StageContext(), categoriser=None)
+    got = _fresh(row)
+    assert (got.category_id, got.category_source) == (groceries.id, "rule")
 
 
 def test_admin_edit_of_other_fields_leaves_the_refunds_alone(acc: Account) -> None:

@@ -315,9 +315,12 @@ def edit_transaction(txn_id: int, changes: Mapping[str, object]) -> None:
     opened before a sync still shows the values the sync has since replaced, so writing
     back only the changed ones keeps the sync's. A new trip or kind goes through `set_trip`
     or `set_kind`, as in the API, which lock it and clear the transfer item. Unticking the
-    matching lock in the same save wins, and then the plain values stand.
+    matching lock in the same save wins, and then the plain values stand. A new category
+    becomes Eddie's, as in `set_category`, and a cleared one goes back to the stages.
     """
     plain = dict(changes)
+    if "category_id" in plain:
+        plain.update(_category_owner(plain["category_id"]))
     routed = {
         attname: plain.pop(attname)
         for attname, lock in (("trip_id", "trip_locked"), ("flow_kind", "flow_kind_locked"))
@@ -336,3 +339,23 @@ def edit_transaction(txn_id: int, changes: Mapping[str, object]) -> None:
         if "flow_kind" in routed:
             set_kind(txn_id, cast(str, routed["flow_kind"]), require_pending=False)
         logger.info("review: edit_transaction txn=%s fields=%s", txn_id, sorted(changes))
+
+
+def _category_owner(category_id: object) -> dict[str, object]:
+    """Who owns a category set in the admin, and the stage leftovers it clears.
+
+    A category Eddie picks is his, as in `set_category`, so no stage replaces it: not the
+    categoriser, and not the refunds stage on a linked refund. A blank one is no choice to
+    keep, so the row goes back to the stages, as a blank kind with its lock unticked does.
+    Either way the rule, the model's guess and the inbox item belonged to the old category.
+    """
+    source = Transaction.CategorySource.NONE
+    if category_id is not None:
+        source = Transaction.CategorySource.MANUAL
+    return {
+        "category_source": source,
+        "category_rule_id": None,
+        "category_suggestion_id": None,
+        "category_confidence": None,
+        "category_review": False,
+    }
