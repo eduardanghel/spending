@@ -4,7 +4,7 @@ from typing import Any
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Model, Q, QuerySet
 from django.forms import ModelForm
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
@@ -163,6 +163,10 @@ class FxRateAdmin(admin.ModelAdmin[FxRate]):
     date_hierarchy = "date"
 
 
+class SyncClash(Exception):
+    """Eddie's edit, laid over what a sync wrote while the form was open, broke a check."""
+
+
 class TransactionAdminForm(ShownValuesForm[Transaction]):
     def clean_flow_kind(self) -> str:
         kind: str = self.cleaned_data["flow_kind"]
@@ -172,13 +176,22 @@ class TransactionAdminForm(ShownValuesForm[Transaction]):
                 "A transfer is made by pairing two rows. Pair them from the review inbox.",
                 code="invalid",
             )
-        if "flow_kind" in self.changed_data and not kind:
-            # A kind set by hand is locked, and a row locked with no kind would stay unclassified.
-            raise ValidationError(
-                "Choose a flow kind. To let the next sync classify the row, untick its lock.",
-                code="invalid",
-            )
         return kind
+
+    def clean(self) -> dict[str, Any]:
+        cleaned: dict[str, Any] = super().clean() or {}
+        kind, locked = cleaned.get("flow_kind"), cleaned.get("flow_kind_locked")
+        if "flow_kind" in self.changed_data and kind == "" and locked:
+            # A row locked with no kind would stay unclassified. Unlocked, the next sync
+            # classifies it, which is how a row is handed back.
+            self.add_error(
+                "flow_kind",
+                ValidationError(
+                    "Choose a flow kind. To let the next sync classify the row, untick its lock.",
+                    code="invalid",
+                ),
+            )
+        return cleaned
 
 
 @admin.register(Transaction)
@@ -234,9 +247,15 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
         # Only what Eddie changed is written, onto the row as it is now. A trip or kind
         # (clearing the trip included) goes through the review services, as in the API.
         fields = [Transaction._meta.get_field(name) for name in form.changed_data]
-        review.edit_transaction(
-            obj.pk, {f.attname: getattr(obj, f.attname) for f in fields if f.concrete}
-        )
+        changes = {f.attname: getattr(obj, f.attname) for f in fields if f.concrete}
+        if changes.get("flow_kind") == "":
+            # The form only takes a blank kind with the lock unticked (see its `clean`), so
+            # the row is handed back to the next sync unlocked, as the form showed it.
+            changes["flow_kind_locked"] = False
+        try:
+            review.edit_transaction(obj.pk, changes)
+        except IntegrityError as exc:
+            raise SyncClash from exc
         obj.refresh_from_db()  # the admin's log and message describe the row as saved
 
     def changeform_view(
@@ -246,9 +265,19 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
         form_url: str = "",
         extra_context: dict[str, Any] | None = None,
     ) -> HttpResponse:
-        # Both errors end the view's transaction, so nothing of the save is kept.
+        # These errors end the view's transaction, so nothing of the save is kept.
         try:
             return super().changeform_view(request, object_id, form_url, extra_context)
+        except SyncClash:
+            # Eddie's change, laid over what a sync wrote while the form was open, breaks a
+            # rule the database checks, such as an original amount's sign.
+            self.message_user(
+                request,
+                "This row changed in a sync while you were editing. Reload it and try "
+                "again. Nothing was saved.",
+                messages.ERROR,
+            )
+            return HttpResponseRedirect(request.path)
         except review.TripMissing:
             self.message_user(
                 request,

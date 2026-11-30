@@ -175,6 +175,33 @@ def test_kind_changed_with_the_lock_ticked_clears_the_review_item(
     assert (saved.review_reason, saved.needs_review) == ("", False), "the item stayed open"
 
 
+def test_a_blank_kind_with_the_lock_unticked_hands_the_row_back(
+    staff: "Client", row: "Transaction"
+) -> None:
+    from ledger.models import Transaction
+
+    Transaction.objects.filter(id=row.id).update(flow_kind_locked=True)
+    form = open_form(staff, _txn_url(row))
+    assert form.get("flow_kind_locked") == "on", "the form didn't show the lock ticked"
+    unticked = {k: v for k, v in form.items() if k != "flow_kind_locked"}
+    response = staff.post(_txn_url(row), {**unticked, "flow_kind": ""})
+    assert response.status_code == 302, f"the save answered {response.status_code}"
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.flow_kind, saved.flow_kind_locked) == ("", False)
+
+
+def test_a_blank_kind_with_the_lock_ticked_is_refused(staff: "Client", row: "Transaction") -> None:
+    from ledger.models import FlowKind, Transaction
+
+    Transaction.objects.filter(id=row.id).update(flow_kind_locked=True)
+    form = open_form(staff, _txn_url(row))
+    response = staff.post(_txn_url(row), {**form, "flow_kind": "", "flow_kind_locked": "on"})
+    assert response.status_code == 200, f"the save answered {response.status_code}"
+    assert b"Choose a flow kind" in response.content, "the form showed no error"
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.flow_kind, saved.flow_kind_locked) == (FlowKind.SPEND, True)
+
+
 def test_trip_deleted_by_a_sync_mid_save_is_reported(
     staff: "Client", trip: "Trip", monkeypatch: pytest.MonkeyPatch
 ) -> None:

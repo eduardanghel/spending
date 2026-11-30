@@ -281,3 +281,71 @@ def test_clearing_the_kind_by_hand_is_refused(staff: Client, row: Transaction) -
     assert b"Choose a flow kind" in response.content
     saved = Transaction.objects.get(id=row.id)
     assert (saved.flow_kind, saved.flow_kind_locked) == (FlowKind.SPEND, False)
+
+
+def test_clearing_the_kind_with_the_lock_unticked_hands_the_row_back(
+    staff: Client, row: Transaction
+) -> None:
+    Transaction.objects.filter(id=row.id).update(flow_kind_locked=True)
+    row.refresh_from_db()
+    form = _open(staff, row)
+    assert form["flow_kind_locked"] == "on"
+    unticked = {k: v for k, v in form.items() if k != "flow_kind_locked"}
+    response = staff.post(_url(row), {**unticked, "flow_kind": ""})
+    assert response.status_code == 302, response.content
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.flow_kind, saved.flow_kind_locked) == ("", False)
+
+
+def test_clearing_the_kind_of_an_unlocked_row_leaves_it_unlocked(
+    staff: Client, row: Transaction
+) -> None:
+    form = _open(staff, row)
+    assert "flow_kind_locked" not in form
+    response = staff.post(_url(row), {**form, "flow_kind": ""})
+    assert response.status_code == 302, response.content
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.flow_kind, saved.flow_kind_locked) == ("", False)
+
+
+def test_clearing_the_kind_of_a_locked_row_is_refused(staff: Client, row: Transaction) -> None:
+    Transaction.objects.filter(id=row.id).update(flow_kind_locked=True)
+    row.refresh_from_db()
+    form = _open(staff, row)
+    response = staff.post(_url(row), {**form, "flow_kind": ""})
+    assert response.status_code == 200
+    assert b"Choose a flow kind" in response.content
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.flow_kind, saved.flow_kind_locked) == (FlowKind.SPEND, True)
+
+
+def test_an_edit_that_clashes_with_a_sync_is_reported(
+    staff: Client, row: Transaction, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    form = _open(staff, row)
+    real = TransactionAdmin.save_form
+
+    def sync_then_save(self: TransactionAdmin, *args: Any, **kwargs: Any) -> Any:
+        # A sync turns the spend into a refund after the form validated, so the original
+        # amount Eddie typed now has the wrong sign and the database refuses the row.
+        Transaction.objects.filter(id=row.id).update(amount=1000)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(TransactionAdmin, "save_form", sync_then_save)
+    response = staff.post(
+        _url(row),
+        {
+            **form,
+            "original_amount": "-1200",
+            "original_currency": "EUR",
+            "description": "Typed by hand",
+        },
+        follow=True,
+    )
+    assert response.status_code == 200
+    messages = page_messages(response.content.decode())
+    assert any("changed in a sync" in m and "Nothing was saved" in m for m in messages), messages
+    # The view's transaction rolled back, the sync's write with it, as in the trip tests.
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.original_amount, saved.original_currency, saved.description) == (None, "", "")
+    assert response.redirect_chain[-1][0] == _url(row)
