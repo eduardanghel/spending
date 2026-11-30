@@ -621,3 +621,24 @@ def test_the_purchases_whose_category_is_copied_are_locked() -> None:
     assert len(locked) == 1, _locks(ctx.captured_queries)
     assert 'FROM "ledger_transaction"' in locked[0]
 
+
+def test_linking_clears_the_transfer_item_on_a_row_locked_as_refund() -> None:
+    """Eddie locked the row as a refund, so it is not an unmatched transfer either.
+
+    The flag can only be left over from before the lock (set_kind clears it), and once the
+    row is linked nothing about it is in doubt, so the stage clears the item.
+    """
+    card = _account()
+    purchase = _purchase(card)
+    credit = _refund_row(
+        card,
+        2000,
+        flow_kind_locked=True,
+        review_reason="transfer_unmatched",
+        needs_review=True,
+    )
+    assert _run().counts["linked"] == 1
+    assert RefundLink.objects.get(refund_txn=credit).original_txn_id == purchase.id
+    got = _fresh(credit)
+    assert (got.flow_kind, got.flow_kind_locked) == ("refund", True)
+    assert (got.review_reason, got.needs_review) == ("", False)
