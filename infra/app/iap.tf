@@ -15,9 +15,13 @@ locals {
     ADMIN_EMAILS         = join(",", [for m in var.admin_members : lower(trimprefix(m, "user:"))])
     CSRF_TRUSTED_ORIGINS = "https://admin-${data.google_project.this.number}.${var.region}.run.app"
 
-    # IAP decides who reaches the admin, and its older *.a.run.app host isn't known
-    # here, so it doesn't inherit the api's pinned hosts.
-    ALLOWED_HOSTS = "*"
+    # IAP passes the browser's Host through, so the admin answers only on its own hosts
+    # (settings refuse to start a deployed admin without them). It must not inherit the
+    # api's, which admin_env would otherwise take from api_env.
+    ALLOWED_HOSTS = join(",", concat(
+      ["admin-${data.google_project.this.number}.${var.region}.run.app"],
+      var.admin_extra_hosts,
+    ))
   })
 }
 

@@ -92,6 +92,18 @@ def api_url() -> str:
     return url.rstrip("/")
 
 
+def assert_canonical_next(link: str | None, api_url: str, path: str) -> str:
+    """A `next` link starts with the api's own https URL and keeps the endpoint's path."""
+    from urllib.parse import urlparse
+
+    assert link, f"{path} had no next link"
+    assert link.startswith(f"{api_url}/"), f"{path}'s next link {link} doesn't start with {api_url}"
+    parsed = urlparse(link)
+    assert parsed.scheme == "https", f"{path}'s next link {link} isn't https"
+    assert parsed.path == path, f"{path}'s next link {link} points at {parsed.path}"
+    return link
+
+
 @pytest.fixture(scope="session")
 def fetch(api_url: str) -> Fetch:
     """GET a URL or path on the deployed API, or POST when json_body is given.

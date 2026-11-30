@@ -212,20 +212,47 @@ def _env_local(name: str, path: Path) -> str:
     return body
 
 
+API_HOST_LOCAL = 'api_host     = "api-${data.google_project.this.number}.${var.region}.run.app"'
+
+
 def test_api_answers_only_on_its_own_hosts() -> None:
+    assert API_HOST_LOCAL in (APP_DIR / "main.tf").read_text()
     api_env = _env_local("api_env", APP_DIR / "main.tf")
-    match = re.search(r"(?ms)^\s*ALLOWED_HOSTS\s*=\s*join\((.*?)\)\)\s*$", api_env)
+    match = re.search(r"(?m)^\s*ALLOWED_HOSTS\s*=\s*join\((.*)\)\s*$", api_env)
     assert match, "api_env must pin ALLOWED_HOSTS"
     hosts = match.group(1)
-    assert '"api-${data.google_project.this.number}.${var.region}.run.app"' in hosts
+    assert "local.api_host" in hosts
     assert "var.api_extra_hosts" in hosts
     assert "*" not in hosts
 
 
-def test_admin_does_not_inherit_the_api_hosts() -> None:
-    # admin_env merges api_env, so without its own value it would refuse its own host.
+def test_api_links_and_acceptance_url_share_one_base() -> None:
+    # The acceptance tests check every `next` link starts with API_URL, so both must be
+    # the same https URL on the api's pinned host.
+    assert 'api_base_url = "https://${local.api_host}"' in (APP_DIR / "main.tf").read_text()
+    api_env = _env_local("api_env", APP_DIR / "main.tf")
+    assert re.search(r"(?m)^\s*API_BASE_URL\s*=\s*local\.api_base_url\s*$", api_env)
+    job = _resources()["google_cloud_run_v2_job.acceptance"]
+    assert re.search(r'name\s*=\s*"API_URL"\s*\n\s*value\s*=\s*local\.api_base_url', job)
+
+
+def test_admin_answers_only_on_its_own_hosts() -> None:
+    # admin_env merges api_env, so it must name its own hosts or it would take the api's.
     admin_env = _env_local("admin_env", IAP_TF)
-    assert re.search(r'(?m)^\s*ALLOWED_HOSTS\s*=\s*"\*"\s*$', admin_env)
+    match = re.search(r"(?ms)^\s*ALLOWED_HOSTS\s*=\s*join\((.*?)\)\)\s*$", admin_env)
+    assert match, "admin_env must pin ALLOWED_HOSTS"
+    hosts = match.group(1)
+    assert '"admin-${data.google_project.this.number}.${var.region}.run.app"' in hosts
+    assert "var.admin_extra_hosts" in hosts
+    assert "*" not in hosts
+
+
+def test_acceptance_job_knows_the_admin_hosts() -> None:
+    job = _resources()["google_cloud_run_v2_job.acceptance"]
+    assert re.search(
+        r'name\s*=\s*"ADMIN_ALLOWED_HOSTS"\s*\n\s*value\s*=\s*local\.admin_env\.ALLOWED_HOSTS',
+        job,
+    )
 
 
 def test_acceptance_job_knows_the_api_hosts() -> None:

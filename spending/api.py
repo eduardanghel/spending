@@ -6,6 +6,7 @@ import binascii
 import datetime as dt
 from typing import Any
 
+from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q, QuerySet
 from drf_spectacular.utils import extend_schema_field
@@ -18,6 +19,17 @@ from rest_framework.utils.urls import replace_query_param
 from rest_framework.views import APIView
 
 _INT64 = 2**63
+
+
+def page_link(request: Request, cursor_param: str, cursor: str) -> str:
+    """The absolute URL of the next page: this request's path and query with a new cursor.
+
+    It starts with API_BASE_URL, so a Host the request named (with a port, say) never
+    reaches it. Only local dev, with no base URL, takes the host from the request.
+    """
+    base = settings.API_BASE_URL
+    url = base + request.get_full_path() if base else request.build_absolute_uri()
+    return replace_query_param(url, cursor_param, cursor)
 
 
 class Money(serializers.Serializer[Any]):
@@ -130,9 +142,7 @@ class KeysetPagination(BasePagination):
         assert self.request is not None
         next_url = None
         if self.next_cursor is not None:
-            next_url = replace_query_param(
-                self.request.build_absolute_uri(), self.cursor_query_param, self.next_cursor
-            )
+            next_url = page_link(self.request, self.cursor_query_param, self.next_cursor)
         return Response({"next": next_url, "previous": None, "results": data})
 
     def get_paginated_response_schema(self, schema: dict[str, Any]) -> dict[str, Any]:

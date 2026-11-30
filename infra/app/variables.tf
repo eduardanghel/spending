@@ -88,6 +88,12 @@ variable "categoriser_location" {
   description = "Vertex AI location the categoriser calls, kept in the EU for data residency."
 }
 
+variable "admin_extra_hosts" {
+  type        = list(string)
+  default     = []
+  description = "Hosts the admin answers on besides admin-<project number>.<region>.run.app, such as its older *.a.run.app URL, which Terraform can't work out."
+}
+
 variable "api_extra_hosts" {
   type        = list(string)
   default     = []

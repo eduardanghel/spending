@@ -187,6 +187,7 @@ def test_text_format_honoured_only_locally(monkeypatch: pytest.MonkeyPatch) -> N
             LOG_FORMAT="text",
             DJANGO_SECRET_KEY="x",  # noqa: S106
             ALLOWED_HOSTS="api.example",
+            API_BASE_URL="https://api.example",
         )
         assert s.LOGGING["handlers"]["console"]["formatter"] == "json"
 

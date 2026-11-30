@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 
 import pytest
 
-from tests.acceptance.conftest import Fetch
+from tests.acceptance.conftest import Fetch, assert_canonical_next
 
 SUMMARY_ATTEMPTS = 3
 
@@ -127,15 +127,17 @@ def test_transactions_page_on_staging(fetch: Fetch, api_token: str, api_url: str
         first = fetch(f"/api/v1/transactions?account={account.id}&limit=2", headers=headers)
         assert first.status == 200, f"page 1 got {first.status}"
         assert len(first.body["results"]) == 2, "page 1 should hold 2 rows"
-        assert first.body["next"], "page 1 had no next link"
-        # The link must point back at the service, never at a host the request named.
-        next_host = urlparse(first.body["next"]).netloc
-        assert next_host == urlparse(api_url).netloc, (
-            f"page 1's next link points at {next_host}, not the API at {api_url}"
-        )
+        # The link starts with the api's own URL, never with a host the request named.
+        link = assert_canonical_next(first.body["next"], api_url, "/api/v1/transactions")
+        # Google's front end lets a Host with a port through to Django, and the port must
+        # not reach the link either.
+        ported = {**headers, "Host": f"{urlparse(api_url).hostname}:8080"}
+        again = fetch(f"/api/v1/transactions?account={account.id}&limit=2", headers=ported)
+        assert again.status == 200, f"page 1 with a ported Host got {again.status}"
+        assert again.body["next"] == link, f"a ported Host changed next to {again.body['next']}"
 
-        # `next` is an absolute URL (built from the request), which fetch takes as it is.
-        second = fetch(first.body["next"], headers=headers)
+        # `next` is an absolute URL, which fetch takes as it is.
+        second = fetch(link, headers=headers)
         assert second.status == 200, f"page 2 got {second.status}"
         assert len(second.body["results"]) == 1, "page 2 should hold 1 row"
         assert second.body["next"] is None, "page 2 still had a next link"

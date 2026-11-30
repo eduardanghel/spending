@@ -17,7 +17,6 @@ from rest_framework import serializers, status
 from rest_framework.exceptions import NotFound, ParseError, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.utils.urls import replace_query_param
 from rest_framework.views import APIView
 
 from insights import selectors
@@ -43,7 +42,7 @@ from insights.services.review import resolve
 from insights.services.valuations import add_valuation
 from ledger import selectors as ledger_selectors
 from ledger.services.review import ReviewStale
-from spending.api import KeysetPagination, validation_error
+from spending.api import KeysetPagination, page_link, validation_error
 
 # What a refusal carries: a 400 maps each bad field (or "non_field_errors") to its
 # messages, and a 404 or 409 has a single `detail`.
@@ -181,9 +180,7 @@ class ReviewView(APIView):
         inbox = selectors.review_inbox(limit=limit, before=before, today=timezone.localdate())
         next_url = None
         if inbox.next_cursor is not None:
-            next_url = replace_query_param(
-                request.build_absolute_uri(), "cursor", inbox.next_cursor
-            )
+            next_url = page_link(request, "cursor", inbox.next_cursor)
         return Response(
             {
                 "count": inbox.count,

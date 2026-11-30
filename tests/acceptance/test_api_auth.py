@@ -74,12 +74,37 @@ def test_api_answers_only_on_its_own_hosts(api_url: str, django_settings: None) 
     own = urlparse(api_url).hostname or ""
     assert validate_host(own, hosts), f"the api's own host {own} is not in {hosts}"
     assert not validate_host(FORGED_HOST, hosts), f"{FORGED_HOST} is allowed by {hosts}"
-    # Django logs a refused host at ERROR; this one is on purpose, so keep it out of
-    # Error Reporting.
+    # Django's warning for a refused host would be noise here, since this one is on purpose.
     security_log = logging.getLogger("django.security.DisallowedHost")
     with override_settings(ALLOWED_HOSTS=hosts), _silenced(security_log):
         refused = Client().get("/api/v1/auth/me", HTTP_HOST=FORGED_HOST)
     assert refused.status_code == 400, f"this image with the api's hosts gave {refused.status_code}"
+
+
+def test_admin_with_a_forged_host_gets_no_page(fetch: Fetch, admin_url: str) -> None:
+    # The live leg. The runner can't pass IAP, and Google's front end routes on Host, so a
+    # forged one is answered before IAP or Django sees it. It must never get a page.
+    resp = fetch(f"{admin_url}/admin/", headers={"Host": FORGED_HOST}, follow_redirects=False)
+    assert resp.status in (400, 404), f"a forged Host on the admin got {resp.status}"
+
+
+def test_admin_answers_only_on_its_own_hosts(admin_url: str, django_settings: None) -> None:
+    # The Django leg, behind IAP: the hosts Terraform gives the admin accept its own URL and
+    # refuse a forged one, which this image then answers with a 400.
+    from django.http.request import validate_host
+    from django.test import Client, override_settings
+
+    hosts = require_env("ADMIN_ALLOWED_HOSTS").split(",")
+    assert "*" not in hosts, f"the admin answers on any host: {hosts}"
+    own = urlparse(admin_url).hostname or ""
+    assert validate_host(own, hosts), f"the admin's own host {own} is not in {hosts}"
+    assert not validate_host(FORGED_HOST, hosts), f"{FORGED_HOST} is allowed by {hosts}"
+    security_log = logging.getLogger("django.security.DisallowedHost")
+    with override_settings(ALLOWED_HOSTS=hosts), _silenced(security_log):
+        refused = Client().get("/admin/", HTTP_HOST=FORGED_HOST)
+    assert refused.status_code == 400, (
+        f"this image with the admin's hosts gave {refused.status_code}"
+    )
 
 
 def test_minted_token_reaches_me_and_reuse_revokes(

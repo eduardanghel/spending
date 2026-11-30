@@ -98,6 +98,21 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str)
 
 
+class DowngradeToWarning(logging.Filter):
+    """Log a record at WARNING and drop its exception.
+
+    Django logs a refused Host header at ERROR with the exception attached, so every probe
+    with a made-up Host would open an Error Reporting event. The 400 still goes back.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno > logging.WARNING:
+            record.levelno, record.levelname = logging.WARNING, "WARNING"
+        record.exc_info = None
+        record.exc_text = None
+        return True
+
+
 def logging_config(level: str, fmt: Literal["json", "text"]) -> dict[str, Any]:
     """A dictConfig shared by Django settings and gunicorn."""
     return {
@@ -107,6 +122,7 @@ def logging_config(level: str, fmt: Literal["json", "text"]) -> dict[str, Any]:
             "json": {"()": "spending.logging.JsonFormatter"},
             "text": {"format": "%(asctime)s %(levelname)s %(name)s %(message)s"},
         },
+        "filters": {"to_warning": {"()": "spending.logging.DowngradeToWarning"}},
         "handlers": {
             "console": {
                 "class": "logging.StreamHandler",
@@ -121,5 +137,7 @@ def logging_config(level: str, fmt: Literal["json", "text"]) -> dict[str, Any]:
             "gunicorn.error": {"handlers": [], "propagate": True},
             # Access lines are INFO; TraceMiddleware already logs one line per request.
             "gunicorn.access": {"handlers": [], "level": "WARNING", "propagate": True},
+            # Only this one: other django.security loggers keep their level.
+            "django.security.DisallowedHost": {"filters": ["to_warning"], "propagate": True},
         },
     }

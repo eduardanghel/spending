@@ -34,6 +34,11 @@ locals {
     LARGE_TRANSACTION_MINOR = tostring(var.large_transaction_minor)
   }
 
+  # The api's deterministic host, built the way iap.tf builds the admin's. Terraform can't
+  # read it off the service without a cycle, since the service's env needs it.
+  api_host     = "api-${data.google_project.this.number}.${var.region}.run.app"
+  api_base_url = "https://${local.api_host}"
+
   # The database is reached through the Cloud SQL Auth Proxy sidecar on
   # localhost, authenticating as the workload's IAM database user.
   api_env = merge(local.common_env, {
@@ -47,13 +52,13 @@ locals {
     APPLE_AUDIENCES    = var.apple_audiences
     APPLE_ALLOWED_SUBS = var.apple_allowed_subs
 
-    # The api builds absolute `next` links from the Host header, so it answers only on
-    # its own hosts (settings refuse to start a deployed api without them). The
-    # deterministic host is built the way iap.tf builds the admin's.
-    ALLOWED_HOSTS = join(",", concat(
-      ["api-${data.google_project.this.number}.${var.region}.run.app"],
-      var.api_extra_hosts,
-    ))
+    # Every absolute link the api hands out (pagination's `next`) starts with this, never
+    # with the Host a request named. Settings refuse to start a deployed api without it.
+    API_BASE_URL = local.api_base_url
+
+    # The api answers only on its own hosts, and settings refuse to start a deployed api
+    # without them.
+    ALLOWED_HOSTS = join(",", concat([local.api_host], var.api_extra_hosts))
   })
   job_env = merge(local.common_env, {
     DATABASE_URL    = "postgres://${urlencode(google_sql_user.jobs.name)}@127.0.0.1:5432/spending"

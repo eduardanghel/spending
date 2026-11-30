@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import dj_database_url
@@ -58,17 +59,46 @@ ADMIN_EMAILS = [e.strip().lower() for e in _admin_emails if e.strip()]
 
 
 def resolve_allowed_hosts(env: Mapping[str, str]) -> list[str]:
-    """The hosts Django answers on. A deployed api must name its own: it builds absolute
-    `next` links from the Host header. Everything else may answer on any host: local runs
-    and tests, jobs (which take no HTTP traffic) and the admin, which sits behind IAP."""
+    """The hosts Django answers on. The deployed api and admin must name their own, so a
+    forged Host gets a 400 whatever sits in front of them. Local runs, tests and jobs (which
+    take no HTTP traffic) may answer on any host."""
     hosts = [h.strip() for h in env.get("ALLOWED_HOSTS", "").split(",") if h.strip()]
     deployed = env.get("ENVIRONMENT", "local") in ("staging", "prod")
-    if deployed and resolve_service_role(env) == "api" and (not hosts or "*" in hosts):
-        raise RuntimeError("ALLOWED_HOSTS must name the api's own hosts in staging/prod")
+    role = resolve_service_role(env)
+    if deployed and role in ("api", "admin") and (not hosts or "*" in hosts):
+        raise RuntimeError(f"ALLOWED_HOSTS must name the {role}'s own hosts in staging/prod")
     return hosts or ["*"]
 
 
 ALLOWED_HOSTS = resolve_allowed_hosts(os.environ)
+
+
+def resolve_api_base_url(env: Mapping[str, str]) -> str:
+    """The api's canonical https origin, which every absolute link it hands out starts with,
+    whatever Host, port or scheme the request came in on. A deployed api must have one.
+    Empty means local dev, where links follow the request."""
+    raw = env.get("API_BASE_URL", "").strip()
+    deployed = env.get("ENVIRONMENT", "local") in ("staging", "prod")
+    if not raw:
+        if deployed and resolve_service_role(env) == "api":
+            raise RuntimeError("API_BASE_URL must be set for the api in staging/prod")
+        return ""
+    url = raw.removesuffix("/")
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.netloc != parts.hostname
+        or parts.path
+        or parts.query
+        or parts.fragment
+        or url.endswith(("?", "#"))
+    ):
+        raise RuntimeError(f"API_BASE_URL must be a bare https origin, got {raw!r}")
+    return url
+
+
+API_BASE_URL = resolve_api_base_url(os.environ)
 CSRF_TRUSTED_ORIGINS = [o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o]
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 

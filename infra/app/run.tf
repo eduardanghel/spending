@@ -396,9 +396,10 @@ resource "google_cloud_run_v2_job" "acceptance" {
         image   = var.image
         command = ["python", "-m", "spending.jobrun"]
         args    = ["pytest", "-c", "tests/acceptance/pytest.ini", "tests/acceptance"]
+        # The api's canonical URL, the one its `next` links start with.
         env {
           name  = "API_URL"
-          value = google_cloud_run_v2_service.api.uri
+          value = local.api_base_url
         }
         env {
           name  = "ADMIN_URL"
@@ -409,6 +410,11 @@ resource "google_cloud_run_v2_job" "acceptance" {
         env {
           name  = "API_ALLOWED_HOSTS"
           value = local.api_env.ALLOWED_HOSTS
+        }
+        # And the admin's, for the same check behind IAP.
+        env {
+          name  = "ADMIN_ALLOWED_HOSTS"
+          value = local.admin_env.ALLOWED_HOSTS
         }
         # IAP keeps the tests out of the admin service, so they check its routes by
         # running this image's URL config with the role the admin service is given.
