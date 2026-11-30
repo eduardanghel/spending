@@ -6,8 +6,9 @@ Django models and services are only imported inside functions.
 
 from __future__ import annotations
 
+import time
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -26,6 +27,33 @@ STATEMENTS_DIR = Path(__file__).parent / "fixtures" / "statements"
 INSTITUTION_PREFIX = "acceptance-"
 # The records' fetched_at, so the October 2026 fixtures never age out of the 12 months kept.
 NOW = datetime(2026, 11, 15, 12, tzinfo=UTC)
+# A staging sync holds the sync lock for 15 to 100 seconds, so wait up to about four
+# minutes for it to free, well inside the acceptance job's 15-minute timeout.
+SYNC_LOCK_ATTEMPTS = 25
+SYNC_LOCK_PAUSE_SECONDS = 10
+# The start of the message `mt940_copies --apply` refuses with while a sync holds the lock.
+SYNC_LOCKED = "a sync holds the sync lock"
+
+
+def retry_while_sync_locked[T](command: Callable[[], T]) -> T:
+    """Run a command that refuses while a sync holds the sync lock, waiting for it to free.
+
+    Only that refusal is retried. Any other error, from the command or not, is raised at once.
+    """
+    from django.core.management.base import CommandError
+
+    for attempt in range(SYNC_LOCK_ATTEMPTS):
+        try:
+            return command()
+        except CommandError as exc:
+            if not str(exc).startswith(SYNC_LOCKED):
+                raise
+        if attempt < SYNC_LOCK_ATTEMPTS - 1:
+            time.sleep(SYNC_LOCK_PAUSE_SECONDS)
+    pytest.fail(
+        f"a sync held the sync lock through {SYNC_LOCK_ATTEMPTS} attempts "
+        f"{SYNC_LOCK_PAUSE_SECONDS}s apart"
+    )
 
 
 def statement_account_ids(filename: str, data: bytes) -> list[str]:
