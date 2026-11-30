@@ -551,6 +551,10 @@ where they differ. A `Money` serializer field in `spending/api.py` (glue, no dom
 - The schema comes from drf-spectacular. `openapi.yaml` is committed at the repo root, and a test
   regenerates it and fails on any difference. If drf-spectacular doesn't run on Django 6.1
   (R§8), chunk 11 stops and returns `needs_approval`, instead of hand-writing a schema.
+- Added after the plan (#205): every operation carries a summary and a description, endpoints
+  still to come are described in `openapi.planned.yaml`, and Swagger UI shows both on the admin
+  service at `/admin/api/docs/`. A chunk that ships an endpoint deletes its planned entry
+  (architecture §8).
 - `POST /devices` stores an APNs token (upsert, `is_active=True`). Delivery is M5.
 
 ## 5. Interfaces (summary)

@@ -166,7 +166,7 @@ The REST API (DRF, `/api/v1`) is shaped for screens: the server computes every t
 | GET/PUT /budgets?month | Read and set category limits |
 | GET /net-worth?range=1y | Daily series + breakdown by account type and country |
 | GET /debts | Balances, promo end dates, projected payoff |
-| GET /subscriptions, /trips | Lists with totals; PATCH to rename trips or dismiss subscriptions |
+| GET /subscriptions, /trips; PATCH /subscriptions/{id}, /trips/{id} | Lists with totals; PATCH to dismiss subscriptions or rename trips |
 | POST /valuations | Monthly balance for a manually entered account (Smart Pension today) |
 | POST /imports | Multipart upload of a statement file from the share extension; returns parse result (built in M5 with auth; M3 imports through the admin) |
 | POST /sync | Trigger sync on app open (rate-limited per connection to the 4/day background allowance); a refusal says when the next one is allowed |
@@ -175,6 +175,8 @@ The REST API (DRF, `/api/v1`) is shaped for screens: the server computes every t
 | GET /widget | Tiny payload: month-to-date spend, budget %, top 3 categories |
 
 Publish an OpenAPI schema (drf-spectacular) and generate the Swift client from it with swift-openapi-generator, so the iOS models never drift from the backend.
+
+Every endpoint is documented in that schema with a summary and a description. A Swagger UI page on the admin service (`/admin/api/docs/`, behind IAP) shows the live endpoints and, under a "planned" tag, the ones in this table that aren't built yet, so the app can be designed against what's coming. The planned ones live in a hand-written `openapi.planned.yaml`, and a test fails when an endpoint here is in neither schema, or when a shipped endpoint is still listed as planned.
 
 ## iOS app
 
@@ -304,3 +306,4 @@ category need Eddie's sign-off first.
 | 2026-11-29 | M4 design §4.3 and §6: a sent row that gets no usable answer (left out of the reply, an id that wasn't offered, or a category deleted during the call) now costs an attempt like a failed call, so it reaches the inbox after 3. The model is asked only about rows with a non-blank merchant, so a row with only a description goes straight to review. | Without the attempt, a row the model kept skipping was sent on every sync for ever and never reached the inbox, the only place Eddie would see it. The request never carries the description (CLAUDE.md invariant), so a description-only row has nothing to send. | Issue #30 final review |
 | 2026-11-29 | `POST /auth/apple` issues an opaque refresh token, not a refresh JWT. It is 32 random bytes, lasts 30 days, and only its SHA-256 is stored. | The `identity` app was built this way, because refresh tokens are stored so they can be rotated and a reused one can revoke its family. A random token stored as a hash does that, and a leaked table holds nothing usable. The spec row was never updated. | `docs/specs/m4-insights.md` §4.11; tracker #109 item 126 |
 | 2026-11-29 | Adds `GET /spending?month&by=merchant\|country` to the API, and top merchants and countries to the Home screen. | The goals promise spending by category, merchant, country and trip. Categories come with `/summary` and trips with `/trips`, but nothing served merchants or countries. The groups use the same rule as every spend total, so they add up to the month's spend. | Issue #194 |
+| 2026-11-30 | API docs: every endpoint gets a summary and description in the schema, and a Swagger UI page on the IAP-protected admin service shows the live endpoints plus the planned ones from `openapi.planned.yaml`. The subscriptions and trips row now names its PATCH routes, so a test can read the table. | Eddie asked on #205 for docs of every API, implemented or planned, to make the frontend easier to build. The admin service is already behind IAP, so the page exposes nothing new; the public API keeps its schema behind the access token. | Issue #205; `docs/decisions.md` (#205) |

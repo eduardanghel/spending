@@ -7,7 +7,16 @@ def test_admin_url_set(admin_url: str) -> None:
     assert admin_url.startswith("https://") or admin_url.startswith("http://")
 
 
-@pytest.mark.parametrize("path", ["/admin/", "/admin/insights/review/"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/admin/",
+        "/admin/insights/review/",
+        "/admin/api/docs/",
+        "/admin/api/openapi.json",
+        "/static/drf_spectacular_sidecar/swagger-ui-dist/swagger-ui-bundle.js",
+    ],
+)
 def test_admin_requires_iap(fetch: Fetch, admin_url: str, path: str) -> None:
     resp = fetch(admin_url + path, follow_redirects=False)
     headers = {k.lower(): v for k, v in resp.headers.items()}

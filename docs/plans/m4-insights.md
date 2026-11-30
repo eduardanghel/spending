@@ -74,6 +74,10 @@ the Apple sign-in settings, then clear the first inbox.
 - New `domain/` packages are added to the import-linter "pure domain" contract in
   `pyproject.toml` in the chunk that creates them.
 - New runtime dependencies get a Ruling in the PR summary (architecture §12).
+- Every API operation has a `summary` and a `description` in its `extend_schema`. A chunk
+  that ships an endpoint listed in `openapi.planned.yaml` deletes that entry, and any schema
+  only it used, in the same commit (#205, architecture §8). `tests/api/test_api_docs.py`
+  fails until it does.
 - Acceptance tests create their own institution, connection and accounts (named
   `Acceptance <Topic> <uuid12>`), run stages with `StageContext(connection_ids=(id,))`, and
   delete everything they created in `finally`. Follow `tests/acceptance/test_valuations.py`.
@@ -773,6 +777,10 @@ the Apple sign-in settings, then clear the first inbox.
 - [x] **Step 3: Commit** "Check the insight endpoints on staging".
 
 ## Chunk 13: API edits, devices and sync
+
+Added by #205 after this chunk was planned: its endpoints are documented in
+`openapi.planned.yaml` until they ship. When this chunk lands, give each new operation a
+summary and a description, and delete their planned entries.
 
 ### Task 13.1: Transaction edits and review resolution
 
