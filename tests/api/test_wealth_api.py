@@ -76,7 +76,28 @@ def test_net_worth_range_and_thinning(api_client: CheckedClient) -> None:
     assert days[0] > TODAY - dt.timedelta(days=801)
     assert all(d.weekday() == 6 for d in days[:-1])
     assert days[-1] == TODAY
-    assert len(everything) < 130
+    # 801 days from a Friday to a Sunday: the 114 Sundays before today, then today.
+    assert len(everything) == 115
+
+
+def test_thinned_point_counts_unconverted_snapshots(api_client: CheckedClient) -> None:
+    _snap(_account("Cur", "current"), TODAY - dt.timedelta(days=800), 100000)
+    BalanceSnapshot.objects.create(
+        account=_account("Abroad", "current", "US"),
+        as_of=TODAY - dt.timedelta(days=400),
+        amount=5000,
+        currency="USD",
+    )
+
+    series = api_client.get("/api/v1/net-worth?range=all").json()["series"]
+    assert len(series) == 115  # thinned to weekly points
+    cutoff = (TODAY - dt.timedelta(days=400)).isoformat()
+    before = [p for p in series if p["day"] < cutoff]
+    after = [p for p in series if p["day"] >= cutoff]
+    assert before and after
+    assert {p["unconverted"] for p in before} == {0}
+    assert {p["unconverted"] for p in after} == {1}
+    assert {p["total"]["amount"] for p in series} == {100000}  # left out, not counted as 0
 
 
 def test_net_worth_point_counts_unconverted_snapshots(api_client: CheckedClient) -> None:
@@ -146,6 +167,7 @@ def test_debts_payload(api_client: CheckedClient) -> None:
     assert card_line["monthly_payment_reporting"] == card_line["monthly_payment"]
     assert card_line["unconverted"] == 0
     assert bare_line["owed_reporting"] == bare_line["owed"]
+    assert bare_line["monthly_payment"] is None  # no history and no terms: nothing to show
     assert bare_line["monthly_payment_reporting"] is None
     assert card_line["monthly_payment"] == {"amount": 30000, "currency": "GBP"}
     assert card_line["promo_warning"] is True
@@ -168,6 +190,23 @@ def test_debts_payload(api_client: CheckedClient) -> None:
         "total_interest_reporting": {"amount": expected.total_interest, "currency": "GBP"},
     }
     assert expected.months == 8
+
+
+def test_debt_without_history_pays_the_minimum(api_client: CheckedClient) -> None:
+    card = _account("Fresh", "card")
+    _snap(card, dt.date(2026, 10, 31), -80000)  # one month end: no paydown to observe
+    DebtTerms.objects.create(
+        account=card,
+        currency="GBP",
+        apr=Decimal("19.900"),
+        promo_apr=None,
+        promo_ends_on=None,
+        min_payment=7500,
+    )
+
+    (line,) = api_client.get("/api/v1/debts").json()
+    assert line["monthly_payment"] == {"amount": 7500, "currency": "GBP"}
+    assert line["monthly_payment_reporting"] == {"amount": 7500, "currency": "GBP"}
 
 
 def test_foreign_debt_payload_has_reporting_amounts(api_client: CheckedClient) -> None:

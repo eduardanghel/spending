@@ -116,6 +116,7 @@ def test_trip_spend_equals_totals(api_client: CheckedClient) -> None:
         reporting: int | None,
         on: Trip | None,
         currency: str = "GBP",
+        needs_review: bool = False,
     ) -> None:
         Transaction.objects.create(
             account=account,
@@ -128,10 +129,13 @@ def test_trip_spend_equals_totals(api_client: CheckedClient) -> None:
             flow_kind=kind,
             status=status,
             trip=on,
+            needs_review=needs_review,
         )
 
     make(amount=-5000, kind="spend", reporting=-5000, on=trip)
     make(amount=-3000, kind="spend", reporting=-3000, on=trip)
+    # Waiting for a decision still counts: review flags a row, it doesn't drop it.
+    make(amount=-2500, kind="spend", reporting=-2500, on=trip, needs_review=True)
     make(amount=1200, kind="refund", reporting=1200, on=trip)
     make(amount=-9000, kind="transfer", reporting=-9000, on=trip)
     make(amount=-7000, kind="spend", status="pending", reporting=-7000, on=trip)
@@ -153,8 +157,9 @@ def test_trip_spend_equals_totals(api_client: CheckedClient) -> None:
         ],
         currency="GBP",
     )
-    assert expected.spend == 6800
+    assert expected.spend == 9300
     assert expected.unconverted == 1
+    assert expected.needs_review == 1
 
     body = api_client.get("/api/v1/trips").json()
     assert [t["name"] for t in body] == ["Spain", "Japan"]

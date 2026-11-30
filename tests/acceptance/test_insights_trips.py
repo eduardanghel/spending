@@ -1,7 +1,6 @@
 """Foreign spend becomes a tagged trip, and re-runs keep it and Eddie's edits, on staging."""
 
 import datetime as dt
-import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -9,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from tests.acceptance.conftest import Fetch
+from tests.acceptance.insights_data import add_raw_transaction, new_tag, synthetic_account
 
 if TYPE_CHECKING:
     from connections.models import Account
@@ -35,7 +35,6 @@ class Synthetic:
 def synthetic(sync_lock: None) -> Iterator[Synthetic]:
     from django.utils import timezone
 
-    from connections.models import Account, Connection, Institution
     from ledger.models import FlowKind, Residence, Transaction, Trip
 
     today = timezone.localdate()
@@ -49,7 +48,6 @@ def synthetic(sync_lock: None) -> Iterator[Synthetic]:
     created_residence: Residence | None = None
     if not Residence.objects.exists():
         created_residence = Residence.objects.create(country="GB", since=dt.date(2000, 1, 1))
-    institution: Institution | None = None
     trip_ids: set[int] = set()
     try:
         homes = {home_on(day) for day in foreign_days + home_days}
@@ -63,51 +61,39 @@ def synthetic(sync_lock: None) -> Iterator[Synthetic]:
         assert home is not None
         foreign = "FR" if home == "JP" else "JP"
 
-        institution = Institution.objects.create(
-            name=f"Acceptance Trips {uuid.uuid4().hex[:12]}", country="", connector_type="manual"
-        )
-        connection = Connection.objects.create(
-            institution=institution, status=Connection.Status.ACTIVE
-        )
-        account = Account.objects.create(
-            connection=connection,
-            external_id="acceptance-trips",
-            name="Synthetic card",
-            type="card",
-            currency="GBP",
-        )
+        with synthetic_account("Trips", kind="card", currency="GBP") as account:
 
-        def make_row(day: dt.date, country: str) -> Transaction:
-            return Transaction.objects.create(
-                account=account,
-                dedupe_hash=uuid.uuid4().hex,
-                booked_on=day,
-                amount=-1000,
-                currency="GBP",
-                merchant=f"Acceptance Trip Shop {uuid.uuid4().hex[:12]}",
-                country=country,
-                status=Transaction.Status.BOOKED,
-                flow_kind=FlowKind.SPEND,
-            )
+            def make_row(day: dt.date, country: str) -> Transaction:
+                return add_raw_transaction(
+                    account,
+                    amount=-1000,
+                    day=day,
+                    merchant=f"Acceptance Trip Shop {new_tag()}",
+                    currency="GBP",
+                    country=country,
+                    status=Transaction.Status.BOOKED,
+                    flow_kind=FlowKind.SPEND,
+                )
 
-        yield Synthetic(
-            account=account,
-            home=home,
-            foreign=foreign,
-            foreign_rows=[make_row(day, foreign) for day in foreign_days],
-            home_rows=[make_row(day, home) for day in home_days],
-            trip_ids=trip_ids,
-        )
+            try:
+                yield Synthetic(
+                    account=account,
+                    home=home,
+                    foreign=foreign,
+                    foreign_rows=[make_row(day, foreign) for day in foreign_days],
+                    home_rows=[make_row(day, home) for day in home_days],
+                    trip_ids=trip_ids,
+                )
+            finally:
+                # The account's cleanup deletes the rows; the trips they were on go after.
+                trip_ids |= set(
+                    Transaction.objects.filter(account=account, trip__isnull=False).values_list(
+                        "trip_id", flat=True
+                    )
+                )
     finally:
-        if institution is not None:
-            rows = Transaction.objects.filter(account__connection__institution=institution)
-            trip_ids |= set(rows.filter(trip__isnull=False).values_list("trip_id", flat=True))
-            rows.delete()
-            if trip_ids:
-                Trip.objects.filter(id__in=trip_ids).delete()
-            Account.objects.filter(connection__institution=institution).delete()
-            Connection.objects.filter(institution=institution).delete()
-            institution.delete()
+        if trip_ids:
+            Trip.objects.filter(id__in=trip_ids).delete()
         if created_residence is not None:
             created_residence.delete()
 

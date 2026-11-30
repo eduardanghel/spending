@@ -58,11 +58,25 @@ def test_budgets_roll_forward_visible(api_client: CheckedClient) -> None:
         category=food,
     )
 
+    Transaction.objects.create(
+        account=account,
+        dedupe_hash="b6",
+        booked_on=dt.date(2026, 11, 7),
+        amount=-3000,
+        currency="GBP",
+        amount_reporting=-3000,
+        reporting_currency="GBP",
+        flow_kind="spend",
+        status="pending",
+        category=food,
+    )
+
     body = api_client.get("/api/v1/budgets", {"month": "2026-11"}).json()
 
     assert body["month"] == "2026-11" and body["currency"] == "GBP"
-    # The USD row has no reporting amount: counted, and left out of every line.
-    assert (body["unconverted"], body["pending_excluded"]) == (1, 0)
+    # The USD row has no reporting amount and the pending row hasn't booked: each is
+    # counted, and left out of every line.
+    assert (body["unconverted"], body["pending_excluded"]) == (1, 1)
     gbp = "GBP"
     assert body["lines"] == [
         {
