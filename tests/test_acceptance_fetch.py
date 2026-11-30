@@ -4,6 +4,7 @@ A reset or timeout on staging used to fail the whole acceptance run, and each on
 bug issue and a fix cycle (follow-ups 416 and 418).
 """
 
+import http.client
 import io
 import subprocess
 import sys
@@ -85,6 +86,32 @@ def test_get_retries_a_dropped_connection_and_then_succeeds(
     resp = make_fetch(API)("/health")
     assert (resp.status, resp.body) == (200, {"status": "ok"})
     assert len(seen) == 2
+
+
+class CutResponse(FakeResponse):
+    """Headers arrive, then the connection is cut partway through the body."""
+
+    def read(self, size: int | None = -1) -> bytes:
+        raise http.client.IncompleteRead(b'{"sta', 10)
+
+
+def test_get_retries_a_body_cut_off_mid_read(
+    opened: Callable[..., list[urllib.request.Request]],
+) -> None:
+    seen = opened(lambda: CutResponse(200, b""), ok)
+    resp = make_fetch(API)("/health")
+    assert (resp.status, resp.body) == (200, {"status": "ok"})
+    assert len(seen) == 2
+
+
+def test_a_write_cut_off_mid_read_is_not_sent_again(
+    opened: Callable[..., list[urllib.request.Request]],
+) -> None:
+    # The server answered, so the write was applied; sending it again would apply it twice.
+    seen = opened(lambda: CutResponse(201, b""), ok)
+    with pytest.raises(http.client.IncompleteRead):
+        make_fetch(API)("/api/v1/sync", method="POST")
+    assert len(seen) == 1
 
 
 def test_a_500_comes_back_at_once_without_a_retry(

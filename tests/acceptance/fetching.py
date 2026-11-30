@@ -4,6 +4,7 @@ It lives apart from conftest.py so unit tests can import it without loading the
 acceptance fixtures and the Django imports they bring.
 """
 
+import http.client
 import json
 import time
 import urllib.error
@@ -58,8 +59,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 FETCH_ATTEMPTS = 3
 FETCH_RETRY_PAUSE_SECONDS = 2
 # What a dropped connection or a timeout raises. HTTPError is a URLError too, but `_send`
-# turns it into a Response first, so a 4xx or 5xx is never retried.
-DROPPED = (urllib.error.URLError, TimeoutError, ConnectionError)
+# turns it into a Response first, so a 4xx or 5xx is never retried. HTTPException covers
+# a connection cut partway through the body (IncompleteRead), which `resp.read()` raises
+# after the status has already arrived.
+DROPPED = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
