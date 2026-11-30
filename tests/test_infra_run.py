@@ -12,6 +12,15 @@ RUN_TF = APP_DIR / "run.tf"
 IAP_TF = APP_DIR / "iap.tf"
 
 
+def _read(path: Path) -> str:
+    """A Terraform file with every run of spaces and tabs squeezed to one space.
+
+    `terraform fmt` realigns a whole block when one key changes length, so the checks
+    below read the file this way and never depend on how far apart things sit.
+    """
+    return re.sub(r"[ \t]+", " ", path.read_text())
+
+
 def _blocks(text: str, header: str) -> list[str]:
     """Return the bodies of every `header {` block in text, matching braces."""
     bodies = []
@@ -39,7 +48,7 @@ def _depends_on(body: str) -> list[str]:
 
 
 def _resources() -> dict[str, str]:
-    text = RUN_TF.read_text() + IAP_TF.read_text()
+    text = _read(RUN_TF) + _read(IAP_TF)
     out = {}
     for match in re.finditer(r'(?m)^resource\s+"(google_cloud_run_v2_\w+)"\s+"(\w+)"', text):
         (body,) = _blocks(text[match.start() :], r"resource[^\n{]*")[:1]
@@ -79,14 +88,14 @@ def test_admin_is_iap_only_with_its_own_role() -> None:
     assert re.search(r"(?m)^\s*iap_enabled\s*=\s*true\b", admin)
     assert "max_instance_count = 1" in admin
     # SERVICE_ROLE comes from the env map, so check the map the service uses.
-    assert re.search(r'SERVICE_ROLE\s*=\s*"admin"', IAP_TF.read_text())
+    assert re.search(r'SERVICE_ROLE\s*=\s*"admin"', _read(IAP_TF))
 
 
 def test_no_public_invoker_on_admin() -> None:
     # IAP is the only way in. An allUsers invoker would let anyone past the
     # Cloud Run edge, leaving only the in-app JWT check.
     for path in (RUN_TF, IAP_TF):
-        text = path.read_text()
+        text = _read(path)
         pattern = r'(?m)^resource\s+"google_cloud_run_v2_service_iam_\w+"[^{]*\{'
         for match in re.finditer(pattern, text):
             body = _blocks(text[match.start() :], r"resource[^\n{]*")[0]
@@ -99,14 +108,14 @@ def test_acceptance_job_gets_the_admin_role_from_the_admin_env() -> None:
     # admin service runs with, not a copy that could drift.
     job = _resources()["google_cloud_run_v2_job.acceptance"]
     assert re.search(
-        r'name\s*=\s*"ADMIN_SERVICE_ROLE"\s*\n\s*value\s*=\s*local\.admin_env\.SERVICE_ROLE\b', job
+        r'name\s*=\s*"ADMIN_SERVICE_ROLE"\s+value\s*=\s*local\.admin_env\.SERVICE_ROLE\b', job
     )
 
 
 def test_jobs_get_categoriser_env() -> None:
     # Every job container reads its env from job_env, so the model settings must be
     # in that map and every job must use it. Otherwise one job runs without a model.
-    main = (APP_DIR / "main.tf").read_text()
+    main = _read(APP_DIR / "main.tf")
     (job_env,) = _blocks(main, r"job_env\s*=\s*merge\([^\n]*")
     assert re.search(r"(?m)^\s*CATEGORISER_MODEL\s*=\s*var\.categoriser_model\b", job_env)
     assert re.search(r"(?m)^\s*CATEGORISER_LOCATION\s*=\s*var\.categoriser_location\b", job_env)
@@ -120,7 +129,7 @@ def test_api_runtime_can_invoke_only_sync() -> None:
     # A project-level Run role would let a stolen API token start migrate or daily too.
     grants = []
     for path in sorted(APP_DIR.glob("*.tf")):
-        text = path.read_text()
+        text = _read(path)
         for match in re.finditer(r'(?m)^resource\s+"(google_\w+_iam_\w+)"\s+"(\w+)"', text):
             body = _blocks(text[match.start() :], r"resource[^\n{]*")[0]
             if "google_service_account.api." in body:
@@ -135,14 +144,14 @@ def test_api_runtime_can_invoke_only_sync() -> None:
     assert re.search(r"(?m)^\s*member\s*=\s*google_service_account\.api\.member\s*$", body)
     # The api member reaches project-level roles only through the shared runtime_members map,
     # which carries the SQL roles. Guard that it never picks up a Run role there.
-    iam = (APP_DIR / "iam.tf").read_text()
+    iam = _read(APP_DIR / "iam.tf")
     (sql_locals,) = _blocks(iam, r"locals")
     assert "roles/run." not in sql_locals
 
 
 def test_api_knows_its_region() -> None:
     # The Run API URL needs the region, and only the API calls it.
-    main = (APP_DIR / "main.tf").read_text()
+    main = _read(APP_DIR / "main.tf")
     (api_env,) = _blocks(main, r"api_env\s*=\s*merge\([^\n]*")
     assert re.search(r"(?m)^\s*GOOGLE_CLOUD_REGION\s*=\s*var\.region\b", api_env)
 
@@ -188,7 +197,7 @@ def test_scheduled_sync_job_matches_the_sync_job() -> None:
 
 def _scheduler_targets() -> dict[str, str]:
     """The Cloud Scheduler job names and the Cloud Run job resource each one starts."""
-    text = (APP_DIR / "scheduler.tf").read_text()
+    text = _read(APP_DIR / "scheduler.tf")
     (local_block,) = _blocks(text, "locals")
     (jobs,) = _blocks(local_block, r"scheduled_jobs\s*=")
     found = re.findall(r"(?m)^\s*(\w+)\s*=\s*\{\s*job\s*=\s*google_cloud_run_v2_job\.(\w+)", jobs)
@@ -197,28 +206,28 @@ def _scheduler_targets() -> dict[str, str]:
 
 def test_scheduler_starts_the_scheduled_sync_job_only() -> None:
     assert _scheduler_targets() == {"sync": "sync_scheduled", "daily": "daily"}
-    text = (APP_DIR / "scheduler.tf").read_text()
+    text = _read(APP_DIR / "scheduler.tf")
     # The URL names the Cloud Run job, not the Scheduler job's key.
     assert "/jobs/${each.value.job.name}:run" in text
     assert "/jobs/${each.key}:run" not in text
     # The invoker grant follows the same map, so scheduler can't start the plain sync job.
     grant = _blocks(text, r'resource\s+"google_cloud_run_v2_job_iam_member"\s+"scheduler"')[0]
     assert "for_each = local.scheduled_jobs" in grant
-    assert "name     = each.value.job.name" in grant
+    assert "name = each.value.job.name" in grant
 
 
 def _env_local(name: str, path: Path) -> str:
-    (body,) = _blocks(path.read_text(), rf"{name}\s*=\s*merge\([^\n]*")
+    (body,) = _blocks(_read(path), rf"{name}\s*=\s*merge\([^\n]*")
     return body
 
 
-API_HOST_LOCAL = 'api_host     = "api-${data.google_project.this.number}.${var.region}.run.app"'
+API_HOST_LOCAL = 'api_host = "api-${data.google_project.this.number}.${var.region}.run.app"'
 
 
 def test_api_answers_only_on_its_own_hosts() -> None:
-    assert API_HOST_LOCAL in (APP_DIR / "main.tf").read_text()
+    assert API_HOST_LOCAL in _read(APP_DIR / "main.tf")
     api_env = _env_local("api_env", APP_DIR / "main.tf")
-    match = re.search(r"(?m)^\s*ALLOWED_HOSTS\s*=\s*join\((.*)\)\s*$", api_env)
+    match = re.search(r"(?ms)^\s*ALLOWED_HOSTS\s*=\s*join\((.*?)\)\s*$", api_env)
     assert match, "api_env must pin ALLOWED_HOSTS"
     hosts = match.group(1)
     assert "local.api_host" in hosts
@@ -229,17 +238,17 @@ def test_api_answers_only_on_its_own_hosts() -> None:
 def test_api_links_and_acceptance_url_share_one_base() -> None:
     # The acceptance tests check every `next` link starts with API_URL, so both must be
     # the same https URL on the api's pinned host.
-    assert 'api_base_url = "https://${local.api_host}"' in (APP_DIR / "main.tf").read_text()
+    assert 'api_base_url = "https://${local.api_host}"' in _read(APP_DIR / "main.tf")
     api_env = _env_local("api_env", APP_DIR / "main.tf")
     assert re.search(r"(?m)^\s*API_BASE_URL\s*=\s*local\.api_base_url\s*$", api_env)
     job = _resources()["google_cloud_run_v2_job.acceptance"]
-    assert re.search(r'name\s*=\s*"API_URL"\s*\n\s*value\s*=\s*local\.api_base_url', job)
+    assert re.search(r'name\s*=\s*"API_URL"\s+value\s*=\s*local\.api_base_url', job)
 
 
 def test_admin_answers_only_on_its_own_hosts() -> None:
     # admin_env merges api_env, so it must name its own hosts or it would take the api's.
     admin_env = _env_local("admin_env", IAP_TF)
-    match = re.search(r"(?ms)^\s*ALLOWED_HOSTS\s*=\s*join\((.*?)\)\)\s*$", admin_env)
+    match = re.search(r"(?ms)^\s*ALLOWED_HOSTS\s*=\s*join\((.*?)\)\s*\)\s*$", admin_env)
     assert match, "admin_env must pin ALLOWED_HOSTS"
     hosts = match.group(1)
     assert '"admin-${data.google_project.this.number}.${var.region}.run.app"' in hosts
@@ -250,7 +259,7 @@ def test_admin_answers_only_on_its_own_hosts() -> None:
 def test_acceptance_job_knows_the_admin_hosts() -> None:
     job = _resources()["google_cloud_run_v2_job.acceptance"]
     assert re.search(
-        r'name\s*=\s*"ADMIN_ALLOWED_HOSTS"\s*\n\s*value\s*=\s*local\.admin_env\.ALLOWED_HOSTS',
+        r'name\s*=\s*"ADMIN_ALLOWED_HOSTS"\s+value\s*=\s*local\.admin_env\.ALLOWED_HOSTS',
         job,
     )
 
@@ -258,5 +267,5 @@ def test_acceptance_job_knows_the_admin_hosts() -> None:
 def test_acceptance_job_knows_the_api_hosts() -> None:
     job = _resources()["google_cloud_run_v2_job.acceptance"]
     assert re.search(
-        r'name\s*=\s*"API_ALLOWED_HOSTS"\s*\n\s*value\s*=\s*local\.api_env\.ALLOWED_HOSTS', job
+        r'name\s*=\s*"API_ALLOWED_HOSTS"\s+value\s*=\s*local\.api_env\.ALLOWED_HOSTS', job
     )
