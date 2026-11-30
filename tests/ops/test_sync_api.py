@@ -13,7 +13,6 @@ import httpx
 import psycopg
 import pytest
 from django.conf import settings
-from django.contrib.auth.models import User
 from django.db import transaction
 from django.test import override_settings
 from django.utils import timezone
@@ -24,6 +23,7 @@ from ops.models import JobRun, SyncRequest
 from ops.runjobs import RunApiError, execution_name, run_sync_job
 from ops.services import PENDING_CUTOFF, SYNC_GAP, SyncOutcome, request_sync
 from tests.api.conftest import CheckedClient
+from tests.factories import JobRunFactory, SyncRequestFactory, UserFactory
 
 pytestmark = pytest.mark.urls("tests.urlconfs.api")
 
@@ -50,7 +50,7 @@ class FakeRunner:
 
 @pytest.fixture
 def client(db: None) -> CheckedClient:
-    user = User.objects.create_user("sync-test-user")
+    user = UserFactory.create(username="sync-test-user")
     c = CheckedClient()
     c.credentials(HTTP_AUTHORIZATION=f"Bearer {issue_tokens(user).access}")
     return c
@@ -64,11 +64,11 @@ def runner(monkeypatch: pytest.MonkeyPatch) -> FakeRunner:
 
 
 def _request(at: dt.datetime, status: str = SyncRequest.Status.STARTED) -> SyncRequest:
-    return SyncRequest.objects.create(requested_at=at, status=status, execution="sync-old")
+    return SyncRequestFactory.create(requested_at=at, status=status, execution="sync-old")
 
 
 def _run(at: dt.datetime, trigger: str = JobRun.Trigger.SCHEDULER) -> JobRun:
-    return JobRun.objects.create(name="sync", trigger=trigger, started_at=at, status="ok")
+    return JobRunFactory.create(name="sync", trigger=trigger, started_at=at, status="ok")
 
 
 def _sync(runner: Callable[[], str], now: dt.datetime = NOW) -> SyncOutcome:

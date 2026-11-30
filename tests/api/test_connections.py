@@ -2,8 +2,9 @@ import datetime as dt
 
 import pytest
 
-from connections.models import Connection, Institution
+from connections.models import Connection
 from tests.api.conftest import CheckedClient
+from tests.factories import ConnectionFactory
 
 pytestmark = [pytest.mark.django_db, pytest.mark.urls("tests.urlconfs.api")]
 
@@ -11,8 +12,7 @@ URL = "/api/v1/connections"
 
 
 def _conn(name: str, **kw: object) -> Connection:
-    inst = Institution.objects.create(name=name, connector_type="manual")
-    return Connection.objects.create(institution=inst, **kw)
+    return ConnectionFactory.create(institution__name=name, **kw)
 
 
 def test_connections_hide_free_text_error(api_client: CheckedClient) -> None:

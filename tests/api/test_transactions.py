@@ -5,9 +5,10 @@ from typing import Any
 
 import pytest
 
-from connections.models import Account, Connection, Institution
-from ledger.models import Category, Transaction, Trip
+from connections.models import Account
+from ledger.models import Transaction
 from tests.api.conftest import CheckedClient
+from tests.factories import AccountFactory, CategoryFactory, TripFactory
 
 pytestmark = [pytest.mark.django_db, pytest.mark.urls("tests.urlconfs.api")]
 
@@ -26,8 +27,8 @@ def _walk(client: CheckedClient, query: str = "") -> list[dict[str, Any]]:
 
 
 def test_item_shape(api_client: CheckedClient, make_txn: Make, account: Account) -> None:
-    cat = Category.objects.create(name="Food")
-    trip = Trip.objects.create(name="Rome", start=dt.date(2026, 11, 1))
+    cat = CategoryFactory.create(name="Food")
+    trip = TripFactory.create(name="Rome")
     txn = make_txn(
         merchant="Cafe",
         description="secret reference",
@@ -91,19 +92,11 @@ def test_cursor_pages_are_stable_with_equal_dates(
 
 
 def test_filters_and(api_client: CheckedClient, make_txn: Make, account: Account) -> None:
-    other = Account.objects.create(
-        connection=Connection.objects.create(
-            institution=Institution.objects.create(name="B2", connector_type="manual")
-        ),
-        external_id="x",
-        name="Other",
-        type="current",
-        currency="GBP",
-    )
-    parent = Category.objects.create(name="Eating")
-    child = Category.objects.create(name="Cafes", parent=parent)
-    unrelated = Category.objects.create(name="Fuel")
-    trip = Trip.objects.create(name="Rome", start=dt.date(2026, 11, 1))
+    other = AccountFactory.create(name="Other")
+    parent = CategoryFactory.create(name="Eating")
+    child = CategoryFactory.create(name="Cafes", parent=parent)
+    unrelated = CategoryFactory.create(name="Fuel")
+    trip = TripFactory.create(name="Rome")
     a = make_txn(category=parent, trip=trip)
     b = make_txn(category=child, trip=trip, account=other)
     c = make_txn(category=child)

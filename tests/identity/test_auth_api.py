@@ -14,6 +14,7 @@ from django.test import Client, override_settings
 from identity import services
 from identity.domain.apple import AppleClaims, SignInRefused
 from identity.models import RefreshToken
+from tests.factories import UserFactory
 from tests.identity.test_apple import _KEY, AUD, NONCE, SUB, _Key
 
 pytestmark = [pytest.mark.django_db, pytest.mark.urls("tests.urlconfs.api")]
@@ -188,14 +189,14 @@ def test_me_requires_token(client: Client) -> None:
 
 
 def test_me_refuses_expired_token(client: Client) -> None:
-    user = User.objects.create_user("apple:old")
+    user = UserFactory.create(username="apple:old")
     old = services.issue_tokens(user, now=datetime.now(UTC) - timedelta(minutes=16))
     response = client.get("/api/v1/auth/me", HTTP_AUTHORIZATION=f"Bearer {old.access}")
     assert response.status_code == 401
 
 
 def test_me_refuses_inactive_or_deleted_user(client: Client) -> None:
-    user = User.objects.create_user("apple:gone")
+    user = UserFactory.create(username="apple:gone")
     pair = services.issue_tokens(user)
     user.is_active = False
     user.save()
@@ -206,7 +207,7 @@ def test_me_refuses_inactive_or_deleted_user(client: Client) -> None:
 
 
 def test_session_login_does_not_authenticate_api(client: Client) -> None:
-    admin = User.objects.create_superuser("admin")
+    admin = UserFactory.create(username="admin", is_staff=True, is_superuser=True)
     client.force_login(admin)
     assert client.get("/api/v1/auth/me").status_code == 401
 

@@ -3,11 +3,16 @@ from decimal import Decimal
 
 import pytest
 
-from connections.models import Account, BalanceSnapshot, Connection, Institution
+from connections.models import Account
 from insights.domain import debt
 from insights.domain.debt import Terms
-from insights.models import DebtTerms
 from tests.api.conftest import CheckedClient
+from tests.factories import (
+    AccountFactory,
+    BalanceSnapshotFactory,
+    DebtTermsFactory,
+    FxRateFactory,
+)
 
 pytestmark = [pytest.mark.django_db, pytest.mark.urls("tests.urlconfs.api")]
 
@@ -19,20 +24,21 @@ def _today(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("insights.api.views.timezone.localdate", lambda: TODAY)
 
 
-def _account(name: str, type_: str, country: str = "GB") -> Account:
-    inst = Institution.objects.create(name=f"{name} Bank", country=country, connector_type="file")
-    conn = Connection.objects.create(institution=inst, status="active")
-    return Account.objects.create(
-        connection=conn, external_id=name, name=name, type=type_, currency="GBP"
+def _account(name: str, type_: str, country: str = "GB", currency: str = "GBP") -> Account:
+    return AccountFactory.create(
+        connection__institution__name=f"{name} Bank",
+        connection__institution__country=country,
+        name=name,
+        type=type_,
+        currency=currency,
     )
 
 
 def _snap(account: Account, as_of: dt.date, amount: int) -> None:
-    BalanceSnapshot.objects.create(
+    BalanceSnapshotFactory.create(
         account=account,
         as_of=as_of,
         amount=amount,
-        currency="GBP",
         amount_reporting=amount,
         reporting_currency="GBP",
     )
@@ -82,7 +88,7 @@ def test_net_worth_range_and_thinning(api_client: CheckedClient) -> None:
 
 def test_thinned_point_counts_unconverted_snapshots(api_client: CheckedClient) -> None:
     _snap(_account("Cur", "current"), TODAY - dt.timedelta(days=800), 100000)
-    BalanceSnapshot.objects.create(
+    BalanceSnapshotFactory.create(
         account=_account("Abroad", "current", "US"),
         as_of=TODAY - dt.timedelta(days=400),
         amount=5000,
@@ -103,7 +109,7 @@ def test_thinned_point_counts_unconverted_snapshots(api_client: CheckedClient) -
 def test_net_worth_point_counts_unconverted_snapshots(api_client: CheckedClient) -> None:
     current = _account("Cur", "current")
     _snap(current, TODAY - dt.timedelta(days=5), 100000)
-    BalanceSnapshot.objects.create(
+    BalanceSnapshotFactory.create(
         account=_account("Abroad", "current", "US"),
         as_of=TODAY - dt.timedelta(days=2),
         amount=5000,
@@ -135,9 +141,8 @@ def test_debts_payload(api_client: CheckedClient) -> None:
         (dt.date(2026, 10, 31), -210000),
     ]:
         _snap(card, as_of, amount)
-    DebtTerms.objects.create(
+    DebtTermsFactory.create(
         account=card,
-        currency="GBP",
         apr=Decimal("24.900"),
         promo_apr=Decimal("0.000"),
         promo_ends_on=dt.date(2026, 12, 15),
@@ -195,12 +200,9 @@ def test_debts_payload(api_client: CheckedClient) -> None:
 def test_debt_without_history_pays_the_minimum(api_client: CheckedClient) -> None:
     card = _account("Fresh", "card")
     _snap(card, dt.date(2026, 10, 31), -80000)  # one month end: no paydown to observe
-    DebtTerms.objects.create(
+    DebtTermsFactory.create(
         account=card,
-        currency="GBP",
         apr=Decimal("19.900"),
-        promo_apr=None,
-        promo_ends_on=None,
         min_payment=7500,
     )
 
@@ -224,23 +226,18 @@ def test_debt_without_history_pays_the_minimum(api_client: CheckedClient) -> Non
 
 def test_foreign_debt_payload_has_reporting_amounts(api_client: CheckedClient) -> None:
     from ledger.domain.fx import to_reporting
-    from ledger.models import FxRate
 
-    FxRate.objects.create(
-        date=dt.date(2026, 11, 27), currency="EUR", quote_currency="GBP", rate=Decimal("0.85")
-    )
-    card = _account("Euro Card", "card")
-    Account.objects.filter(id=card.id).update(currency="EUR")
+    FxRateFactory.create(date=dt.date(2026, 11, 27), rate=Decimal("0.85"))
+    card = _account("Euro Card", "card", currency="EUR")
     for as_of, amount in [
         (dt.date(2026, 7, 31), -300000),
         (dt.date(2026, 8, 31), -270000),
         (dt.date(2026, 9, 30), -240000),
         (dt.date(2026, 10, 31), -210000),
     ]:
-        BalanceSnapshot.objects.create(account=card, as_of=as_of, amount=amount, currency="EUR")
-    DebtTerms.objects.create(
+        BalanceSnapshotFactory.create(account=card, as_of=as_of, amount=amount, currency="EUR")
+    DebtTermsFactory.create(
         account=card,
-        currency="EUR",
         apr=Decimal("24.900"),
         promo_apr=Decimal("0.000"),
         promo_ends_on=dt.date(2026, 12, 15),

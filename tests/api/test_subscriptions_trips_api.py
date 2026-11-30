@@ -2,11 +2,11 @@ import datetime as dt
 
 import pytest
 
-from connections.models import Account, Connection, Institution
-from insights.models import Subscription
+from connections.models import Account
 from ledger.domain.totals import TotalRow, totals
 from ledger.models import Transaction, Trip
 from tests.api.conftest import CheckedClient
+from tests.factories import FxRateFactory, SubscriptionFactory, TransactionFactory, TripFactory
 
 pytestmark = [pytest.mark.django_db, pytest.mark.urls("tests.urlconfs.api")]
 
@@ -17,12 +17,10 @@ def test_subscription_monthly_equivalent_integer(api_client: CheckedClient) -> N
         ("Alpha", 7, 1000, True),
         ("Alpha", 91, 1000, False),
     ]:
-        Subscription.objects.create(
+        SubscriptionFactory.create(
             merchant=merchant,
             interval_days=interval,
             typical_amount=amount,
-            currency="GBP",
-            last_seen=dt.date(2026, 11, 1),
             status="active",
             price_rise_pending=rise,
         )
@@ -63,12 +61,10 @@ def test_foreign_subscription_in_the_reporting_currency(api_client: CheckedClien
 
     from django.utils import timezone
 
-    from ledger.models import FxRate
-
     today = timezone.localdate()
-    FxRate.objects.create(date=today, currency="EUR", quote_currency="GBP", rate=Decimal("0.85"))
+    FxRateFactory.create(date=today, rate=Decimal("0.85"))
     for merchant, currency in [("away", "EUR"), ("francs", "CHF")]:
-        Subscription.objects.create(
+        SubscriptionFactory.create(
             merchant=merchant,
             interval_days=14,
             typical_amount=1250,
@@ -92,21 +88,11 @@ def test_foreign_subscription_in_the_reporting_currency(api_client: CheckedClien
     assert francs["unconverted"] == 2
 
 
-def _account() -> Account:
-    inst = Institution.objects.create(name="Bank", country="GB", connector_type="file")
-    conn = Connection.objects.create(institution=inst, status="active")
-    return Account.objects.create(
-        connection=conn, external_id="a", name="Main", type="current", currency="GBP"
-    )
-
-
-def test_trip_spend_equals_totals(api_client: CheckedClient) -> None:
-    account = _account()
-    trip = Trip.objects.create(
+def test_trip_spend_equals_totals(api_client: CheckedClient, account: Account) -> None:
+    trip = TripFactory.create(
         name="Japan", start=dt.date(2026, 9, 1), end=dt.date(2026, 9, 14), countries=["JP"]
     )
-    other = Trip.objects.create(name="Spain", start=dt.date(2026, 10, 1), countries=["ES"])
-    counter = iter(range(1000))
+    other = TripFactory.create(name="Spain", start=dt.date(2026, 10, 1), countries=["ES"])
 
     def make(
         *,
@@ -118,9 +104,8 @@ def test_trip_spend_equals_totals(api_client: CheckedClient) -> None:
         currency: str = "GBP",
         needs_review: bool = False,
     ) -> None:
-        Transaction.objects.create(
+        TransactionFactory.create(
             account=account,
-            dedupe_hash=f"t{next(counter)}",
             booked_on=dt.date(2026, 9, 5),
             amount=amount,
             currency=currency,

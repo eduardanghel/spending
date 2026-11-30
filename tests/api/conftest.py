@@ -5,10 +5,10 @@ import json
 from typing import Any
 
 import pytest
-from django.contrib.auth.models import User
 from rest_framework.test import APIClient
 
 from identity.services import issue_tokens
+from tests.factories import UserFactory
 
 
 def assert_no_float(obj: Any, path: str = "$") -> None:
@@ -46,7 +46,7 @@ def anon_client() -> CheckedClient:
 
 @pytest.fixture
 def api_client(db: None) -> CheckedClient:
-    user = User.objects.create_user("api-test-user")
+    user = UserFactory.create(username="api-test-user")
     client = CheckedClient()
     client.credentials(HTTP_AUTHORIZATION=f"Bearer {issue_tokens(user).access}")
     return client
