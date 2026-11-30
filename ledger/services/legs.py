@@ -36,16 +36,26 @@ def hold_legs(leg_ids: Collection[int], *, also: Collection[int] = ()) -> dict[i
     }
 
 
-def links_moved(leg_ids: Collection[int], held: Collection[int]) -> bool:
-    """Whether a leg's refund links changed since `hold_legs` read them.
+def links_moved(leg_ids: Collection[int], held: Collection[int]) -> set[int]:
+    """The legs whose refund links changed since `hold_legs` read them.
 
     Read again under the legs' locks: the refunds stage may have linked a leg as a refund
     since the first read, or linked a refund to a leg. The row on the other end isn't held,
     and locking it now would break the order. Leaving the link in place could outlast every
     later run, so the caller refuses or skips the leg instead.
     """
-    ids, rows = list(leg_ids), set(held)
-    return bool(set(refunded_by(ids)) - rows or set(auto_refunds_of(ids)) - rows)
+    ids, rows = list(leg_ids), list(held)
+    as_refund = (
+        RefundLink.objects.filter(refund_txn_id__in=ids)
+        .exclude(original_txn_id__in=rows)
+        .values_list("refund_txn_id", flat=True)
+    )
+    as_purchase = (
+        RefundLink.objects.filter(original_txn_id__in=ids, method=TransferPair.Method.AUTO)
+        .exclude(refund_txn_id__in=rows)
+        .values_list("original_txn_id", flat=True)
+    )
+    return set(as_refund) | set(as_purchase)
 
 
 def hand_links(leg_ids: Collection[int]) -> list[RefundLink]:
