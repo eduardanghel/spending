@@ -1008,3 +1008,118 @@ def test_pair_with_locks_the_debit_leg_first(acc: Account) -> None:
     assert locks
     order = locks[0].split("ORDER BY", 1)[1]
     assert order.index('"amount" >= 0') < order.index('"id"')
+
+
+# --- pairing a purchase drops its refunds' auto links (#276) --------------------------------
+
+
+def _purchase_with_refund(acc: Account, method: str) -> tuple[Transaction, Transaction]:
+    """A converted purchase in November, and a converted refund the refunds stage linked."""
+    groceries = _cat("Groceries")
+    purchase = _converted(acc, -2500, category=groceries, category_source="rule")
+    refund = _converted(
+        acc,
+        700,
+        booked_on="2026-11-20",
+        flow_kind="refund",
+        category=groceries,
+        category_source="refund",
+    )
+    RefundLinkFactory.create(refund_txn=refund, original_txn=purchase, method=method)
+    return purchase, refund
+
+
+NOVEMBER = (date(2026, 11, 1), date(2026, 11, 30))
+
+
+def test_pairing_a_purchase_drops_its_auto_refund_links_at_once(acc: Account) -> None:
+    """Paired as a transfer, the purchase is no spend, so its refund can't net any."""
+    purchase, refund = _purchase_with_refund(acc, "auto")
+    into = _converted(_account(), 2500, flow_kind="income")
+    assert totals_between(*NOVEMBER).spend == 2500 - 700
+
+    pair_with(purchase.id, into.id, require_pending=False)
+
+    assert not RefundLink.objects.filter(refund_txn=refund).exists()
+    got = _fresh(refund)
+    assert got.flow_kind == "income"
+    assert (got.category_id, got.category_source) == (None, "")
+    assert got.updated_at > refund.updated_at
+    assert totals_between(*NOVEMBER).spend == 0
+
+
+def test_a_refund_outside_the_next_runs_window_stays_unlinked(acc: Account) -> None:
+    """The refunds stage only revisits a link whose refund is in its window (item 414)."""
+    purchase, refund = _purchase_with_refund(acc, "auto")
+    into = _converted(_account(), 2500, flow_kind="income")
+
+    pair_with(purchase.id, into.id, require_pending=False)
+    later = StageContext(since=date(2026, 11, 21), until=date(2026, 11, 30))
+    link_window(later)
+    classify_window(later)
+
+    assert not RefundLink.objects.filter(refund_txn=refund).exists()
+    assert _fresh(refund).flow_kind == "income"
+    assert totals_between(*NOVEMBER).spend == 0
+
+
+def test_after_pairing_a_full_run_changes_nothing_on_the_refund(acc: Account) -> None:
+    purchase, refund = _purchase_with_refund(acc, "auto")
+    into = _converted(_account(), 2500, flow_kind="income")
+
+    pair_with(purchase.id, into.id, require_pending=False)
+    before = _fresh(refund)
+    result = link_window(StageContext())
+    classify_window(StageContext())
+
+    assert result.counts["linked"] == 0
+    after = _fresh(refund)
+    assert (after.flow_kind, after.category_id, after.updated_at) == (
+        before.flow_kind,
+        before.category_id,
+        before.updated_at,
+    )
+
+
+def test_pairing_a_purchase_with_a_hand_linked_refund_is_refused(acc: Account) -> None:
+    purchase, refund = _purchase_with_refund(acc, "manual")
+    into = _converted(_account(), 2500, flow_kind="income")
+
+    with pytest.raises(ValidationError, match="refund linked by hand"):
+        pair_with(purchase.id, into.id, require_pending=False)
+
+    assert not TransferPair.objects.exists()
+    assert RefundLink.objects.filter(refund_txn=refund, method="manual").exists()
+    assert _fresh(refund).flow_kind == "refund"
+    assert _fresh(purchase).flow_kind == "spend"
+
+
+def test_a_refund_locked_by_eddie_keeps_its_kind_but_loses_the_link(acc: Account) -> None:
+    purchase, refund = _purchase_with_refund(acc, "auto")
+    Transaction.objects.filter(id=refund.id).update(flow_kind_locked=True)
+    into = _converted(_account(), 2500, flow_kind="income")
+
+    pair_with(purchase.id, into.id, require_pending=False)
+
+    assert not RefundLink.objects.filter(refund_txn=refund).exists()
+    got = _fresh(refund)
+    assert (got.flow_kind, got.flow_kind_locked) == ("refund", True)
+
+
+def test_pairing_locks_legs_and_refunds_in_one_debits_first_statement(acc: Account) -> None:
+    # The refunds are credits with lower ids than the incoming leg. Locked after the legs,
+    # they'd be taken out of id order, and the flow-kind stage locks credits in id order:
+    # that deadlocks (ledger.locking).
+    purchase, first = _purchase_with_refund(acc, "auto")
+    second = _converted(acc, 300, flow_kind="refund", category_source="refund")
+    RefundLinkFactory.create(refund_txn=second, original_txn=purchase, method="auto")
+    into = _converted(_account(), 2500, flow_kind="income")
+    assert first.id < second.id < into.id
+
+    with CaptureQueriesContext(connection) as ctx:
+        pair_with(into.id, purchase.id, require_pending=False)
+
+    locks = [q["sql"] for q in ctx.captured_queries if "FOR UPDATE" in q["sql"]]
+    debits_first = 'ORDER BY "ledger_transaction"."amount" >= 0 ASC, "ledger_transaction"."id" ASC'
+    assert debits_first in locks[0], locks
+    assert _rows_locked_by(locks[0]) == {purchase.id, first.id, second.id, into.id}
