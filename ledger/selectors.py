@@ -289,15 +289,18 @@ def transactions(
     *, category: int | None, account: int | None, trip: int | None, q: str
 ) -> QuerySet[Transaction]:
     """Rows for the app's list. Filters are ANDed. A parent category also matches its
-    children, because the summary shows parents with their children rolled up. The caller
-    orders and pages."""
+    children, because the summary shows parents with their children rolled up. A trip also
+    matches untagged refunds of its purchases, the same rows `trips` nets into its cost, so
+    the list adds up to that cost. The caller orders and pages."""
     rows = Transaction.objects.select_related("account", "category", "trip")
     if category is not None:
         rows = rows.filter(Q(category_id=category) | Q(category__parent_id=category))
     if account is not None:
         rows = rows.filter(account_id=account)
     if trip is not None:
-        rows = rows.filter(trip_id=trip)
+        rows = rows.filter(
+            Q(trip_id=trip) | Q(trip__isnull=True, refund_of__original_txn__trip_id=trip)
+        )
     q = q.strip()
     if q:
         rows = rows.filter(Q(merchant__icontains=q) | Q(description__icontains=q))

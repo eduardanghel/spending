@@ -267,7 +267,8 @@ def test_admin_rename_after_a_sync_keeps_the_sync_on_staging(synthetic: Syntheti
 def test_trip_cost_nets_a_refund_after_the_trip_on_staging(
     sync_lock: None, fetch: Fetch, api_token: str
 ) -> None:
-    """A trip purchase refunded after the trip ends: `GET /trips` shows the net cost."""
+    """A trip purchase refunded after the trip ends: `GET /trips` shows the net cost, and
+    the trip's transaction list holds the refund, so the list adds up to that cost."""
     from django.conf import settings
     from django.utils import timezone
 
@@ -307,3 +308,15 @@ def test_trip_cost_nets_a_refund_after_the_trip_on_staging(
             "the trip's cost did not net the refund of its purchase"
         )
         assert line["unconverted"] == 0
+
+        path = f"/api/v1/transactions?trip={trip.id}&limit=100"
+        resp = fetch(path, headers={"Authorization": f"Bearer {api_token}"})
+        assert resp.status == 200, f"{path} got {resp.status}"
+        assert resp.body["next"] is None, "the trip's list spilled onto a second page"
+        rows = resp.body["results"]
+        assert credit.id in {r["id"] for r in rows}, "the trip's list left out the refund"
+        assert len(rows) == 3, f"expected the two purchases and the refund, got {len(rows)}"
+        listed = -sum(r["amount_reporting"]["amount"] for r in rows)
+        assert listed == line["spend"]["amount"], (
+            f"the trip's list sums to {listed}, but the trip's spend is {line['spend']['amount']}"
+        )
