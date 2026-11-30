@@ -61,8 +61,9 @@
 #   8. builds, then plans (just in time, once the previous milestone is finished), in the
 #      order bug, eddie, milestone, number. Last, follow-up triage on the Follow-ups tracker:
 #      when it has unticked items the last triage didn't leave for later (or that triage
-#      was a day ago), no unparked follow-up issue is being built or ready to start (its
-#      dependencies closed), and no triage, plan run or plan PR is in flight.
+#      was a day ago), fewer than FOLLOWUP_BACKLOG unparked follow-up issues are being
+#      built or ready to start (their dependencies closed), and no triage, plan run or plan
+#      PR is in flight.
 # Runs start down the list until MAX_RUNS (10) are in flight, counting every agent.yml run
 # whatever its mode. Items 5-8 leave the last URGENT_RESERVE (2) of them free, so items 1-4
 # can always start. An item is skipped when it has a run in flight or one this pass started,
@@ -128,6 +129,9 @@ MAX_RUNS="${MAX_RUNS:-10}"
 if ! [[ "$MAX_RUNS" =~ ^[0-9]+$ ]] || [ "$MAX_RUNS" -gt 10 ] || [ "$MAX_RUNS" -le "$URGENT_RESERVE" ]; then
   MAX_RUNS=10
 fi
+# Triage starts while fewer follow-up issues than this are ready to start or being built, so
+# there's always follow-up work for the ordinary run slots without issues piling up.
+FOLLOWUP_BACKLOG=$((MAX_RUNS - URGENT_RESERVE))
 DRY_RUN="${DRY_RUN:-false}"
 
 log() { echo "orchestrator: $*"; }
@@ -1302,11 +1306,11 @@ start_verify() {  # $1 = issue, $2 = whether its verifier said "not yet"
 }
 
 # Start-list item 8, last: triage the Follow-ups tracker into at most 5 issues. It waits
-# while follow-up issues are still ready or being built, so issues don't pile up faster than
-# they're built, and while a plan is in flight, so a planner and triage don't both act on
+# while FOLLOWUP_BACKLOG follow-up issues are ready or being built, so issues don't pile up
+# faster than they're built but the ordinary run slots stay fed, and while a plan is in flight, so a planner and triage don't both act on
 # the same notes. Like other ordinary work, it waits for a priority issue or a deploy fix.
 start_triage() {  # $1 = the tracker issue
-  local tracker m follow_ups parked waiting f
+  local tracker m follow_ups parked waiting f backlog
   outcome=skipped
   if has_run "$1" || [ "$(snap '[.runs[] | select(.mode == "triage")] | length')" != 0 ]; then
     log "#$1: a triage run is in flight"; return
@@ -1347,9 +1351,10 @@ start_triage() {  # $1 = the tracker issue
   if [ -n "$waiting" ]; then
     log "#$1: follow-up issues waiting on open dependencies ($(sed -E 's/ /, #/g; s/^, //' <<<"$waiting")) don't hold up triage"
   fi
-  if [ "$(jq --arg w "$waiting" '($w | split(" ") | map(select(. != "") | tonumber)) as $w
-      | [.[] | select(.parked | not) | select(.number as $n | $w | index($n) | not)] | length' <<<"$follow_ups")" != 0 ]; then
-    log "#$1: follow-up issues are still waiting to be built; triage waits for them"; return
+  backlog=$(jq --arg w "$waiting" '($w | split(" ") | map(select(. != "") | tonumber)) as $w
+      | [.[] | select(.parked | not) | select(.number as $n | $w | index($n) | not)] | length' <<<"$follow_ups")
+  if [ "$backlog" -ge "$FOLLOWUP_BACKLOG" ]; then
+    log "#$1: $backlog follow-up issues are still waiting to be built (the backlog is $FOLLOWUP_BACKLOG); triage waits for them"; return
   fi
   for m in ${started[@]+"${started[@]}"}; do
     if [ "$m" = plan ]; then log "#$1: a plan started this pass; triage waits for it"; return; fi
