@@ -234,7 +234,9 @@ transfers, flow_kind, categorise, refunds, subscriptions, trips, alerts.
   the next run rather than locked late. The refunds stage locks its purchases and its
   candidates, linked refunds and copied categories in one statement; `set_category` locks
   the edited row, the similar rows and their refunds in one; the categorise stage's rules
-  step locks the rows it applies rules to and the moved rows it clears in one. A stage
+  step locks the rows it applies rules to and the moved rows it clears in one; `pair_with`
+  locks both legs and their auto-linked refunds in one, and refuses as stale if a refund
+  was linked after its read, since leaving that link could outlast every later run. A stage
   that reads without locks, as the flow-kind stage does, locks only the rows it is about
   to write and decides them again, so a pairing or link committed after its read stands.
   A second statement may lock again rows already held, which never waits. Locking a

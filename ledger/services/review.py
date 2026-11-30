@@ -287,9 +287,10 @@ def pair_with(txn_id: int, other_id: int, *, require_pending: bool = True) -> No
     link goes too, freeing its purchase's room for another refund. The refunds and those
     purchases are locked with the legs, debits first, as `ledger.locking` orders any
     statement that locks both sorts, so the refunds stage can't relink them meanwhile. A
-    link Eddie made by hand on either leg is his decision, so the pairing is refused rather
-    than undoing it. The admin locks a link's rows the same way before saving it
-    (`hold_for_link`), so a hand link can't slip in while a pairing commits.
+    refund the stage linked after the first read isn't held, so the pairing is refused as
+    stale. A link Eddie made by hand on either leg is his decision, so the pairing is
+    refused rather than undoing it. The admin locks a link's rows the same way before
+    saving it (`hold_for_link`), so a hand link can't slip in while a pairing commits.
     """
     with transaction.atomic():
         # The refunds are credits and the purchases debits, so they are locked with the
@@ -329,13 +330,19 @@ def pair_with(txn_id: int, other_id: int, *, require_pending: bool = True) -> No
         if set(refunded_by(list(rows))) - held.keys():
             raise ReviewStale(f"a refund link on {txn_id} or {other_id} changed while pairing")
 
+        if not set(auto_refunds_of(list(rows))) <= held.keys():
+            # The stage linked a refund after the read. Locking it now would take a credit
+            # after the incoming leg, out of order, and leaving it linked could last for
+            # good, so the pairing waits for Eddie to try again.
+            raise ReviewStale(f"a refund was linked to transaction {txn_id} or {other_id}")
+
         TransferPair.objects.create(
             out_txn=out, in_txn=into, method=TransferPair.Method.MANUAL, confidence=Decimal("1")
         )
         Transaction.objects.filter(id__in=rows).update(
             review_reason="", needs_review=False, flow_kind_locked=False, updated_at=timezone.now()
         )
-        unlinked = unlink_from(list(rows))
+        unlinked = unlink_from(list(rows), among=held)
         freed = unlink_refunds(list(rows))
         reclassify([*rows, *unlinked, *freed])
         logger.info(

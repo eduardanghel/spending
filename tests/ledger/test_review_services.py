@@ -22,7 +22,7 @@ from ledger.pipeline import StageContext
 from ledger.services import review
 from ledger.services.categorise import categorise_window
 from ledger.services.flow import classify_window, reclassify
-from ledger.services.refunds import link_window
+from ledger.services.refunds import auto_refunds_of, link_window
 from ledger.services.review import (
     ReviewStale,
     edit_transaction,
@@ -1127,6 +1127,54 @@ def test_pairing_locks_legs_and_refunds_in_one_debits_first_statement(acc: Accou
     debits_first = 'ORDER BY "ledger_transaction"."amount" >= 0 ASC, "ledger_transaction"."id" ASC'
     assert debits_first in locks[0], locks
     assert _rows_locked_by(locks[0]) == {purchase.id, first.id, second.id, into.id}
+
+
+def test_every_transaction_lock_in_pairing_is_debits_first(acc: Account) -> None:
+    # Dropping the links locks the refunds again. A second statement in plain id order
+    # would take a refund out of order if it wasn't among the rows already held.
+    purchase, refund = _purchase_with_refund(acc, "auto")
+    into = _converted(_account(), 2500, flow_kind="income")
+
+    with CaptureQueriesContext(connection) as ctx:
+        pair_with(into.id, purchase.id, require_pending=False)
+
+    locks = [
+        q["sql"]
+        for q in ctx.captured_queries
+        if "FOR UPDATE" in q["sql"] and 'FROM "ledger_transaction"' in q["sql"]
+    ]
+    assert len(locks) >= 2, locks
+    for sql in locks:
+        assert re.search(DEBITS_FIRST_LOCK, sql), sql
+    assert not RefundLink.objects.filter(refund_txn=refund).exists()
+
+
+def test_pairing_refuses_when_a_refund_was_linked_after_its_read(acc: Account) -> None:
+    """A refund linked between the read and the lock isn't held, so it can't be locked late.
+
+    Left linked, its purchase would be a transfer leg still netting a refund, and the next
+    run only revisits it if the refund is in that run's window. So the pairing is refused
+    and Eddie tries again, with nothing changed.
+    """
+    purchase, refund = _purchase_with_refund(acc, "auto")
+    into = _converted(_account(), 2500, flow_kind="income")
+
+    # The first read saw no refunds: the stage linked this one just after it.
+    real = auto_refunds_of
+    reads = iter([lambda ids: [], real])
+    with (
+        patch.object(review, "auto_refunds_of", side_effect=lambda ids: next(reads)(ids)),
+        pytest.raises(ReviewStale, match="refund"),
+    ):
+        pair_with(purchase.id, into.id, require_pending=False)
+
+    assert not TransferPair.objects.exists()
+    assert RefundLink.objects.filter(refund_txn=refund, method="auto").exists()
+    got = _fresh(refund)
+    assert (got.flow_kind, got.category_source) == ("refund", "refund")
+
+    pair_with(purchase.id, into.id, require_pending=False)
+    assert not RefundLink.objects.filter(refund_txn=refund).exists()
 
 
 # --- a blank kind clears only the lock the form showed (#276) -------------------------------
