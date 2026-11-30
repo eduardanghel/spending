@@ -8,6 +8,7 @@ from rest_framework import serializers
 
 from insights.selectors import BudgetReport, DebtLine, SummaryReport
 from ledger.selectors import BREAKDOWNS, SpendBreakdown
+from ledger.services.review import SETTABLE_KINDS
 from spending.api import MoneyField, MoneyMapField
 
 
@@ -236,14 +237,43 @@ class SpendingSerializer(serializers.Serializer[Any]):
         return obj.month.strftime("%Y-%m")
 
 
-class ReviewResolveSerializer(serializers.Serializer[Any]):
-    """The body of a resolve. The other keys depend on the action and are checked by the
-    service: category_id and apply_to_similar, other_id, or kind."""
-
-    action = serializers.CharField(max_length=30)
-
-
 _INT64 = 2**63
+
+
+class ReviewResolveSerializer(serializers.Serializer[Any]):
+    """The body of a resolve. Which other keys it takes depends on the action, and the
+    service refuses a key the action doesn't take. These fields are here so the schema
+    lists them."""
+
+    action = serializers.CharField(
+        max_length=30,
+        help_text="For a `txn:` item: set_category, pair_with or set_kind. For a `sub:` "
+        "item: confirm or dismiss, which take nothing else.",
+    )
+    category_id = serializers.IntegerField(
+        required=False,
+        min_value=1,
+        max_value=_INT64 - 1,
+        help_text="set_category only, and required there: the category to give the row.",
+    )
+    apply_to_similar = serializers.BooleanField(
+        required=False,
+        help_text="set_category only: also give the category to other rows from the same "
+        "merchant, except ones categorised by hand. Defaults to false.",
+    )
+    other_id = serializers.IntegerField(
+        required=False,
+        min_value=1,
+        max_value=_INT64 - 1,
+        help_text="pair_with only, and required there: the transaction that is the "
+        "transfer's other leg.",
+    )
+    kind = serializers.ChoiceField(
+        choices=sorted(SETTABLE_KINDS),
+        required=False,
+        help_text="set_kind only, and required there: the row's flow kind. Transfer is "
+        "set by pairing, not here.",
+    )
 
 
 class BudgetsEdit(serializers.Serializer[Any]):

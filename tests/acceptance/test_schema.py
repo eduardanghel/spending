@@ -90,3 +90,27 @@ def test_api_schema_lists_reporting_amounts(fetch: Fetch, api_token: str) -> Non
     }
     missing = {name: fields for name, fields in missing.items() if fields}
     assert not missing, f"the staging schema lacks these fields: {missing}"
+
+
+# The resolve body and the refusals each edit declares, so the Swift client can type them (#233).
+RESOLVE_BODY = {"action", "category_id", "apply_to_similar", "other_id", "kind"}
+DECLARED_ANSWERS = {
+    "review_resolve": {"204", "400", "409"},
+    "create_valuation": {"201", "400"},
+    "set_budgets": {"200", "400"},
+    "edit_subscription": {"200", "400", "404"},
+}
+
+
+def test_api_schema_lists_resolve_parameters_and_error_answers(
+    fetch: Fetch, api_token: str
+) -> None:
+    resp = fetch("/api/v1/schema", headers={"Authorization": f"Bearer {api_token}"})
+    assert resp.status == 200, f"/api/v1/schema got {resp.status}"
+    assert isinstance(resp.body, dict), "the schema didn't come back as JSON"
+    body = resp.body["components"]["schemas"]["ReviewResolve"]["properties"]
+    assert set(body) == RESOLVE_BODY, f"the staging resolve body lists {sorted(body)}"
+    ops = {op["operationId"]: op for item in resp.body["paths"].values() for op in item.values()}
+    answers = {name: set(ops[name]["responses"]) for name in DECLARED_ANSWERS}
+    assert answers == DECLARED_ANSWERS
+    assert "malformed or unknown id" in ops["review_resolve"]["description"]

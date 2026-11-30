@@ -297,3 +297,35 @@ def test_schema_says_where_a_thinned_net_worth_series_starts() -> None:
         "first Sunday on or after the first snapshot"
         in (_committed_operations()["net_worth"]["description"])
     )
+
+
+def test_schema_lists_what_each_resolve_action_takes() -> None:
+    # The Swift client builds its request types from these properties (#233).
+    doc = yaml.safe_load((Path(__file__).parents[2] / "openapi.yaml").read_text())
+    body = doc["components"]["schemas"]["ReviewResolve"]
+    assert set(body["properties"]) == {
+        "action",
+        "category_id",
+        "apply_to_similar",
+        "other_id",
+        "kind",
+    }
+    assert body["required"] == ["action"]
+    for name in ("category_id", "apply_to_similar", "other_id", "kind"):
+        assert body["properties"][name].get("description"), f"{name} says nothing"
+
+
+def test_schema_declares_the_error_answers_each_edit_can_give() -> None:
+    ops = _committed_operations()
+    expected = {
+        "review_resolve": {"204", "400", "409"},
+        "create_valuation": {"201", "400"},
+        "set_budgets": {"200", "400"},
+        "edit_subscription": {"200", "400", "404"},
+    }
+    got = {name: set(ops[name]["responses"]) for name in expected}
+    assert got == expected
+    # A 409 covers more than an item resolved already, and the description has to say so.
+    resolve = ops["review_resolve"]["description"]
+    assert "malformed or unknown id" in resolve, resolve
+    assert "action that doesn't fit the item" in resolve, resolve

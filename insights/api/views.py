@@ -6,8 +6,14 @@ import re
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
-from drf_spectacular.utils import OpenApiParameter, extend_schema
-from rest_framework import status
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import (
+    OpenApiParameter,
+    OpenApiResponse,
+    extend_schema,
+    inline_serializer,
+)
+from rest_framework import serializers, status
 from rest_framework.exceptions import NotFound, ParseError, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -38,6 +44,15 @@ from insights.services.valuations import add_valuation
 from ledger import selectors as ledger_selectors
 from ledger.services.review import ReviewStale
 from spending.api import KeysetPagination, validation_error
+
+# What a refusal carries: a 400 maps each bad field (or "non_field_errors") to its
+# messages, and a 404 or 409 has a single `detail`.
+_Detail = inline_serializer("ErrorDetail", {"detail": serializers.CharField()})
+
+
+def _bad_request(when: str) -> OpenApiResponse:
+    return OpenApiResponse(OpenApiTypes.OBJECT, description=f"Bad request: {when}.")
+
 
 _MONTH = re.compile(r"(\d{4})-(\d{2})")
 
@@ -112,7 +127,10 @@ class BudgetsView(APIView):
             OpenApiParameter("month", str, description="YYYY-MM. Defaults to the current month.")
         ],
         request=BudgetsEdit,
-        responses=BudgetsSerializer,
+        responses={
+            200: BudgetsSerializer,
+            400: _bad_request("a malformed month, an unknown category or a negative limit"),
+        },
         operation_id="set_budgets",
         summary="Set budget limits for a month",
         description=(
@@ -233,7 +251,11 @@ class SubscriptionsView(APIView):
 class SubscriptionView(APIView):
     @extend_schema(
         request=SubscriptionEdit,
-        responses=SubscriptionSerializer,
+        responses={
+            200: SubscriptionSerializer,
+            400: _bad_request("a status other than dismissed or active"),
+            404: OpenApiResponse(_Detail, description="No subscription has this id."),
+        },
         operation_id="edit_subscription",
         summary="Dismiss or restore a subscription",
         description="Dismisses a detected subscription, or makes a dismissed one active again.",
@@ -254,7 +276,12 @@ class SubscriptionView(APIView):
 class ValuationsView(APIView):
     @extend_schema(
         request=ValuationCreate,
-        responses={201: ValuationSerializer},
+        responses={
+            201: ValuationSerializer,
+            400: _bad_request(
+                "an unknown account, one with a feed, or a second valuation on the same day"
+            ),
+        },
         operation_id="create_valuation",
         summary="Enter a balance for a manual account",
         description=(
@@ -307,13 +334,26 @@ class SpendingView(APIView):
 class ReviewResolveView(APIView):
     @extend_schema(
         request=ReviewResolveSerializer,
-        responses={204: None, 409: None},
+        responses={
+            204: None,
+            400: _bad_request(
+                "a parameter the action needs is missing or bad, or the "
+                "action doesn't take one that was sent"
+            ),
+            409: OpenApiResponse(
+                _Detail,
+                description="The item isn't waiting for this: a malformed or unknown id, an "
+                "action that doesn't fit the item, or an item already resolved.",
+            ),
+        },
         operation_id="review_resolve",
         summary="Resolve an inbox item",
         description=(
             "Confirms or corrects one item from `GET /review`: set its category (optionally "
             "for similar rows too), pair a transfer with its other leg, or say what kind it "
-            "is. Answers 409 when the item was already resolved."
+            "is. The body's other keys depend on the action. Answers 400 for a missing or "
+            "bad parameter, and 409 for a malformed or unknown id, an action that doesn't "
+            "fit the item, or an item already resolved."
         ),
     )
     def post(self, request: Request, item_id: str) -> Response:

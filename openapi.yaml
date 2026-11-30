@@ -171,6 +171,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/Budgets'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: 'Bad request: a malformed month, an unknown category or a negative
+            limit.'
   /api/v1/connections:
     get:
       operationId: connections
@@ -306,7 +314,9 @@ paths:
       operationId: review_resolve
       description: 'Confirms or corrects one item from `GET /review`: set its category
         (optionally for similar rows too), pair a transfer with its other leg, or
-        say what kind it is. Answers 409 when the item was already resolved.'
+        say what kind it is. The body''s other keys depend on the action. Answers
+        400 for a missing or bad parameter, and 409 for a malformed or unknown id,
+        an action that doesn''t fit the item, or an item already resolved.'
       summary: Resolve an inbox item
       parameters:
       - in: path
@@ -333,8 +343,21 @@ paths:
       responses:
         '204':
           description: No response body
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: 'Bad request: a parameter the action needs is missing or bad,
+            or the action doesn''t take one that was sent.'
         '409':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDetail'
+          description: 'The item isn''t waiting for this: a malformed or unknown id,
+            an action that doesn''t fit the item, or an item already resolved.'
   /api/v1/spending:
     get:
       operationId: spending
@@ -420,6 +443,19 @@ paths:
               schema:
                 $ref: '#/components/schemas/Subscription'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: 'Bad request: a status other than dismissed or active.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDetail'
+          description: No subscription has this id.
   /api/v1/summary:
     get:
       operationId: summary
@@ -658,6 +694,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/Valuation'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: 'Bad request: an unknown account, one with a feed, or a second
+            valuation on the same day.'
   /api/v1/widget:
     get:
       operationId: widget
@@ -988,6 +1032,13 @@ components:
           maxLength: 200
       required:
       - apns_token
+    ErrorDetail:
+      type: object
+      properties:
+        detail:
+          type: string
+      required:
+      - detail
     FlowKindEnum:
       enum:
       - spend
@@ -1018,6 +1069,24 @@ components:
         * `none` - Already in the reporting currency
         * `ecb` - ECB reference rate
         * `card` - Card scheme rate
+    KindEnum:
+      enum:
+      - debt_repayment
+      - fee
+      - income
+      - interest
+      - refund
+      - saving_investing
+      - spend
+      type: string
+      description: |-
+        * `debt_repayment` - debt_repayment
+        * `fee` - fee
+        * `income` - income
+        * `interest` - interest
+        * `refund` - refund
+        * `saving_investing` - saving_investing
+        * `spend` - spend
     Me:
       type: object
       properties:
@@ -1250,12 +1319,46 @@ components:
     ReviewResolve:
       type: object
       description: |-
-        The body of a resolve. The other keys depend on the action and are checked by the
-        service: category_id and apply_to_similar, other_id, or kind.
+        The body of a resolve. Which other keys it takes depends on the action, and the
+        service refuses a key the action doesn't take. These fields are here so the schema
+        lists them.
       properties:
         action:
           type: string
+          description: 'For a `txn:` item: set_category, pair_with or set_kind. For
+            a `sub:` item: confirm or dismiss, which take nothing else.'
           maxLength: 30
+        category_id:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+          description: 'set_category only, and required there: the category to give
+            the row.'
+        apply_to_similar:
+          type: boolean
+          description: 'set_category only: also give the category to other rows from
+            the same merchant, except ones categorised by hand. Defaults to false.'
+        other_id:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+          description: 'pair_with only, and required there: the transaction that is
+            the transfer''s other leg.'
+        kind:
+          allOf:
+          - $ref: '#/components/schemas/KindEnum'
+          description: |-
+            set_kind only, and required there: the row's flow kind. Transfer is set by pairing, not here.
+
+            * `debt_repayment` - debt_repayment
+            * `fee` - fee
+            * `income` - income
+            * `interest` - interest
+            * `refund` - refund
+            * `saving_investing` - saving_investing
+            * `spend` - spend
       required:
       - action
     SpendGroup:
