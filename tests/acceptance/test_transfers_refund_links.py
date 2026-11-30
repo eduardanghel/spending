@@ -1,4 +1,5 @@
-"""The transfers stage keeps refund links off the legs it pairs, on the deployed stack (#297).
+"""The transfers stage keeps refund links off the legs it pairs, on the deployed stack (#297),
+and clears the ones the older pairs it keeps still carry (#301).
 
 Both accounts sit on one synthetic connection and the stages run scoped to it, so the
 transfers stage can't pair a synthetic row with a real one. The rows are booked in a month
@@ -149,3 +150,58 @@ def test_auto_pairing_never_pairs_a_leg_linked_by_hand_on_staging() -> None:
                 f"row {row.id} was flagged as an ambiguous transfer"
             )
         assert Transaction.objects.get(id=credit.id).flow_kind == "refund"
+
+
+def _stale_pair(home: "Account", other: "Account", merchant: str) -> tuple[Any, ...]:
+    """An auto pair as the stage left it before #299: the credit leg still auto-linked as the
+    refund of an older purchase, its copied category kept.
+
+    Returns (purchase, credit, debit, link).
+    """
+    from ledger.models import RefundLink, TransferPair
+
+    purchase = add_transaction(
+        home, amount=-6000, day=MONTH + dt.timedelta(days=2), merchant=merchant
+    )
+    credit = add_transaction(
+        home,
+        amount=4321,
+        day=MONTH + dt.timedelta(days=5),
+        merchant=merchant,
+        flow_kind="transfer",
+        category=purchase.category,
+        category_source="refund",
+    )
+    debit = add_transaction(
+        other,
+        amount=-4321,
+        day=MONTH + dt.timedelta(days=8),
+        merchant=f"{merchant} Transfer",
+        flow_kind="transfer",
+    )
+    TransferPair.objects.create(out_txn=debit, in_txn=credit, method="auto", confidence=1)
+    link = RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="auto")
+    return purchase, credit, debit, link
+
+
+def test_a_sync_clears_an_older_pairs_auto_refund_link_on_staging() -> None:
+    from ledger.models import RefundLink, Transaction
+
+    merchant = f"Acceptance Stale Pair {new_tag()}"
+    with _two_accounts("Stale Pair") as (home, other):
+        _purchase, credit, debit, link = _stale_pair(home, other, merchant)
+
+        # The window starts after the credit, so the refunds stage never judges its link
+        # again. Only the transfers stage, keeping the pair from the debit, can drop it.
+        counts = _run_from(MONTH + dt.timedelta(days=7), home.connection_id)
+
+        assert counts["transfers"]["pairs_kept"] == 1, "the transfers stage did not keep the pair"
+        assert not RefundLink.objects.filter(id=link.id).exists(), (
+            "the kept pair's leg is still linked as a refund"
+        )
+        for row in (credit, debit):
+            got = Transaction.objects.get(id=row.id)
+            assert got.flow_kind == "transfer", f"row {row.id} reads as {got.flow_kind}"
+        assert Transaction.objects.get(id=credit.id).category_source == "", (
+            "the credit kept the category its refund link copied"
+        )
