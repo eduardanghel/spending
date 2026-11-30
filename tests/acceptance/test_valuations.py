@@ -21,9 +21,9 @@ def test_manual_valuation_on_staging(db_connection: BaseDatabaseWrapper) -> None
     from insights.models import ManualValuation
     from insights.services.valuations import queue_valuation_reminders
     from insights.stages import ValuationsStage
+    from ledger.domain.fx import MAX_AGE_DAYS
     from ledger.models import FxRate
     from ledger.pipeline import StageContext
-    from ledger.services.fx import MAX_AGE_DAYS
     from ledger.stages import FxStage
     from notify.models import Notification
     from spending.money import Money, convert

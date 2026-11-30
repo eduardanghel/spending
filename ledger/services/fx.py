@@ -22,7 +22,7 @@ from django.db.models import F, Max, Min, Model, Q, QuerySet
 from connections.connectors.base import ConnectorError
 from connections.connectors.frankfurter import fetch_ecb_quotes
 from connections.models import BalanceSnapshot
-from ledger.domain.fx import card_amount, pick_rate, rates_to
+from ledger.domain.fx import MAX_AGE_DAYS, card_amount, pick_rate, rates_to
 from ledger.models import FxRate, Transaction
 from ledger.pipeline import StageContext, StageResult
 from spending.money import Money, convert
@@ -30,7 +30,6 @@ from spending.money import Money, convert
 logger = logging.getLogger(__name__)
 
 NAME = "fx"
-MAX_AGE_DAYS = 7
 _BATCH = 500
 _ALWAYS_COUNTED = (
     "converted_same",
