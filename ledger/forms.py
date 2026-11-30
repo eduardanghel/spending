@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from django import forms
 from django.conf import settings
 
@@ -73,8 +75,11 @@ class ImportForm(forms.Form):
             raise forms.ValidationError("Choose an existing connection or a new name, not both.")
         return cleaned
 
-    def run(self) -> ImportResult:
-        """Import the uploaded file. Raises `StatementError` when it is refused."""
+    def run(self, *, now: datetime | None = None) -> ImportResult:
+        """Import the uploaded file as of `now` (default: the current time).
+
+        Raises `StatementError` when it is refused.
+        """
         upload = self.cleaned_data["file"]
         if upload.size > settings.IMPORT_MAX_BYTES:
             raise StatementError("too_large")
@@ -84,7 +89,7 @@ class ImportForm(forms.Form):
             data=upload.read(),
             connection_id=connection.pk if connection else None,
             new_institution=self.cleaned_data["new_institution"].strip(),
-            now=None,
+            now=now,
         )
 
 

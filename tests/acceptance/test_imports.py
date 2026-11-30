@@ -245,8 +245,9 @@ def test_mt940_overlapping_statements_on_staging(db_connection: BaseDatabaseWrap
         upload = SimpleUploadedFile("overlap_in_one.mt940", data)
         form = ImportForm({"new_institution": throwaway.institution}, {"file": upload})
         assert form.is_valid(), form.errors
-        # The form imports as of today; the fixture's October 2026 rows are kept for 12 months.
-        result = form.run()
+        # Pin the import time: as of today the fixture's October 2026 rows age out of the
+        # 12 months kept, and the test would fail from October 2027.
+        result = form.run(now=NOW)
         assert not result.already_imported, result
         assert result.counts.get("too_old", 0) == 0, result.counts
         assert (result.counts["rows"], result.counts["new"]) == (4, 4), result.counts
