@@ -592,8 +592,10 @@ def test_every_lock_in_the_stage_is_taken_in_id_order() -> None:
     assert counts == {"linked": 0, "kept": 1, "removed": 1, "cleared": 1}
 
     locks = _locks(ctx.captured_queries)
-    # candidates, auto links, purchases, stale rows, hand-linked rows, orphans
-    assert len(locks) == 6, locks
+    # purchases first, then candidates, auto links, purchases copied from, stale rows,
+    # hand-linked rows, orphans
+    assert len(locks) == 7, locks
+    assert re.search(rf"\b{linked.id}\b", locks[0]), "purchases are locked before refunds"
     for sql in locks:
         assert re.search(r'ORDER BY "ledger_\w+"\."id" ASC FOR UPDATE', sql), sql
 
@@ -638,3 +640,91 @@ def test_linking_clears_the_transfer_item_on_a_row_locked_as_refund() -> None:
     got = _fresh(credit)
     assert (got.flow_kind, got.flow_kind_locked) == ("refund", True)
     assert (got.review_reason, got.needs_review) == ("", False)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_admin_edit_and_refunds_run_on_one_purchase_both_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    import ledger.services.refunds as stage
+    from ledger.services import review
+
+    a = _account()
+    purchase = _purchase(a)
+    refund = _card_credit(
+        a,
+        flow_kind="refund",
+        review_reason="",
+        needs_review=False,
+        category=_category(),
+        category_source="refund",
+    )
+    RefundLink.objects.create(refund_txn=refund, original_txn=purchase, method="auto")
+    household = _category("Household")
+    edited = threading.Event()
+    failures: list[BaseException] = []
+
+    def edit() -> None:
+        try:
+            # What TransactionAdmin.save_model does for a new category on the purchase.
+            review.edit_transaction(purchase.id, {"category_id": household.id})
+            edited.set()
+        except BaseException as exc:  # reported by the main thread
+            failures.append(exc)
+        finally:
+            connection.close()
+
+    from ledger.domain.refunds import link_refunds as real
+
+    editor = threading.Thread(target=edit)
+
+    def link_during_edit(*args: Any, **kwargs: Any) -> Any:
+        if not editor.is_alive() and not edited.is_set() and not failures:
+            # The edit locks the purchase, then the refunds that follow it.
+            editor.start()
+            edited.wait(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(stage, "link_refunds", link_during_edit)
+    link_window(StageContext())
+    editor.join(10)
+    assert not failures
+    assert edited.is_set()
+    assert _fresh(purchase).category_id == household.id
+    # The edit landed after the run, or the run read the edited purchase: either way the
+    # refund nets in the purchase's new category.
+    assert _fresh(refund).category_id == household.id
+    assert RefundLink.objects.get().original_txn_id == purchase.id
+
+
+def test_purchase_deleted_before_its_lock_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    import ledger.services.refunds as stage
+
+    a = _account()
+    purchase = _purchase(a)
+    refund = _card_credit(a)
+    from ledger.domain.refunds import link_refunds as real
+
+    def link_then_delete(*args: Any, **kwargs: Any) -> Any:
+        links = real(*args, **kwargs)
+        assert links == {refund.id: purchase.id}
+        # A delete that commits between the stage's read and its lock leaves the same
+        # trace on this connection: the purchase it matched is no longer there.
+        Transaction.objects.filter(id=purchase.id).delete()
+        return links
+
+    monkeypatch.setattr(stage, "link_refunds", link_then_delete)
+    with caplog.at_level(logging.DEBUG, logger="ledger.services.refunds"):
+        result = link_window(StageContext())
+    assert result.ok
+    assert result.counts["linked"] == 0
+    assert not RefundLink.objects.exists()
+    assert _fresh(refund).flow_kind == "debt_repayment"
+    skipped = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
+    assert skipped == [f"refunds: purchase {purchase.id} of refund {refund.id} is gone"]
