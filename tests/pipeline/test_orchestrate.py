@@ -2647,6 +2647,18 @@ def test_an_unclosed_fence_under_done_only_warns(tmp_path: Path) -> None:
     assert "has a code fence at line 19 that never closes" in result.stderr
 
 
+def test_an_unclosed_fence_before_the_first_entry_still_warns(tmp_path: Path) -> None:
+    # The fence swallows the only `### ` line, so Pending looks empty and the release
+    # issue gets no section at all. Only the warning shows something went wrong, and the
+    # check on the repo's own file below relies on it.
+    stray = "```text\nA snippet left open.\n\n### Add the admin"
+    notes = PROD_NOTES.replace("### Add the admin", stray)
+    result, _ = _run(tmp_path, _finished_milestone(), **_notes(tmp_path, notes))
+    assert result.returncode == 10, result.stderr
+    assert "Before you deploy" not in _release_body(result)
+    assert "warning: prod-notes.md has a code fence at line 7 that never closes" in result.stderr
+
+
 def _release(n: int, body: str = "", ms: str = "M1 Basics") -> dict[str, Any]:
     return {**_issue(n, "release", title=f"Release {ms.split()[0]} to prod"), "body": body}
 
@@ -2745,6 +2757,64 @@ def test_notes_wait_while_their_pipeline_bug_is_open(tmp_path: Path) -> None:
     assert _note_acts(result) == []
     assert "not posting the prod notes on #211 while their pipeline bug is open" in result.stdout
     assert "--step" not in bug_args.read_text()  # read the open bugs, filed none
+
+
+def _prod_notes_problems(tmp_path: Path, notes: Path) -> list[str]:
+    """What would keep a Pending entry of `notes` out of the release issue.
+
+    A fence left open is one: the orchestrator warns, but only in its own log. A stray
+    fence can also be closed by the end of a later snippet, so nothing is left open and
+    there's no warning, yet the headings in between are code and Pending looks empty. So
+    every `### ` line a plain reading puts under Pending has to reach the release issue.
+    """
+    result, _ = _run(tmp_path, _finished_milestone(), PROD_NOTES=str(notes))
+    assert result.returncode == 10, result.stderr
+    body = _release_body(result)
+    problems = [ln for ln in result.stderr.splitlines() if "never closes" in ln]
+    lines = notes.read_text().splitlines()
+    if "## Pending" in lines:
+        pending = lines[lines.index("## Pending") + 1 :]
+        pending = pending[: pending.index("## Done")] if "## Done" in pending else pending
+        problems += [
+            f"{h!r} is under Pending but not in the release issue"
+            for h in pending
+            if h.startswith("### ") and h not in body
+        ]
+    return problems
+
+
+def test_the_prod_notes_check_catches_a_fence_left_open(tmp_path: Path) -> None:
+    notes = tmp_path / "prod-notes.md"
+    notes.write_text(PROD_NOTES + "\n```bash\nmake promote\n")
+    assert _prod_notes_problems(tmp_path / "run", notes) == [
+        "orchestrator: warning: prod-notes.md has a code fence at line 19 that never closes"
+    ]
+
+
+def test_the_prod_notes_check_catches_a_stray_fence_a_later_snippet_closes(
+    tmp_path: Path,
+) -> None:
+    # The stray ```text is closed by the bare ``` that ends the bash snippet (```bash is
+    # content inside it), and the hcl pair balances, so no fence is left open.
+    notes = tmp_path / "prod-notes.md"
+    notes.write_text(
+        FENCED_NOTES.replace("### Set the replica", "```text\n### Set the replica").replace(
+            "```hcl\n", "```bash\nmake promote\n```\n\n```hcl\n"
+        )
+    )
+    assert _prod_notes_problems(tmp_path / "run", notes) == [
+        "'### Set the replica count (#300)' is under Pending but not in the release issue"
+    ]
+
+
+def test_the_repos_prod_notes_show_every_pending_entry(tmp_path: Path) -> None:
+    # Failing here stops a broken file at merge, rather than at release time, when the
+    # only sign is a warning in a log Eddie doesn't read.
+    notes = SCRIPTS.parents[1] / "docs" / "prod-notes.md"
+    assert notes.is_file()
+    assert _prod_notes_problems(tmp_path, notes) == [], (
+        "fix docs/prod-notes.md so the release issue shows every Pending entry"
+    )
 
 
 def test_the_repos_prod_notes_list_the_admin_host_step(tmp_path: Path) -> None:
