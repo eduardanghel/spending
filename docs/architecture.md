@@ -224,7 +224,13 @@ transfers, flow_kind, categorise, refunds, subscriptions, trips, alerts.
   a refund too, so no stage replaces it. When he recategorises a purchase, the review
   service also gives its linked refunds the new category with `category_source=refund`,
   through `refunds.follow_purchases`, so they move at once instead of after the next sync.
-  That is the one write of `refund` outside the stage, and it uses the stage's own code.
+  That is the review services' one write of `refund` outside the stage, and it uses the
+  stage's own code. Anything that makes a transfer pair (`pair_with`, the admin's pair
+  form, the transfers stage) is the other: it drops the auto refund links on the legs, so
+  it clears the copied refund category through the refunds stage's `unlink_from` and
+  `unlink_refunds`, and gives the legs, the refunds it unlinked and the purchases it freed
+  their kinds at once through `flow.reclassify`. Those rows may lie outside the writer's
+  own window, such as a purchase months older than the credit it was linked to.
 - **Row locks.** Anything that locks transaction rows takes debits before credits, each in
   id order (`DEBITS_FIRST` in `ledger/locking.py`), and takes every row it will write in
   one statement, before it writes. Two statements can't keep that order between them,
@@ -241,8 +247,15 @@ transfers, flow_kind, categorise, refunds, subscriptions, trips, alerts.
   to write and decides them again, so a pairing or link committed after its read stands.
   A second statement may lock again rows already held, which never waits. Locking a
   single row by id needs no order, and an edit to a purchase may lock it alone and then its
-  refunds (`edit_transaction`), because a debit followed by credits keeps the order. One
-  known exception: `remove_copies`
+  refunds (`edit_transaction`), because a debit followed by credits keeps the order.
+  Refund links are locked after the transaction rows they join, never before: the refunds
+  stage locks its rows, then the auto links it decides again, and the admin's link form
+  locks the link's rows, then the link (`hold_for_link`). Anything that makes a transfer
+  pair (`pair_with`, the admin's pair form, the transfers stage) locks its legs with their
+  auto links' refunds and purchases in one statement and drops those links, and leaves
+  alone a leg Eddie linked by hand (`ledger/services/legs.py`). The transfers stage locks
+  the rows it flags or unflags in that same statement. One known exception:
+  `remove_copies`
   (`ledger/services/copies.py`) locks the copies it deletes, then runs the transfers,
   flow-kind and refunds stages again in the same transaction, which lock more rows. It
   runs under the sync lock, by hand and rarely, and the rows it holds are deleted ones, so

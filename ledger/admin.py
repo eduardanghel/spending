@@ -454,7 +454,7 @@ class RefundLinkAdminForm(forms.ModelForm[RefundLink]):
             return cleaned
         # The rows stay locked until the admin's transaction commits the link, so a
         # pairing can't commit in between: it waits, and then refuses the hand link.
-        paired = hold_for_link(refund.id, original.id)
+        paired = hold_for_link(refund.id, original.id, link_id=self.instance.pk)
         for field, row in (("refund_txn", refund), ("original_txn", original)):
             if row.id in paired:
                 self.add_error(
