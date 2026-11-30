@@ -5,13 +5,15 @@ deletes a manual link, but a manually linked refund takes its purchase's categor
 other. A manual category and a locked kind are never touched. A row locked as `refund` is
 still a candidate, because Eddie has said it is one. A linked row becomes `refund` here,
 the same kind the flow-kind stage gives any linked row, so totals are right before the next
-run. Only refunds in a purchase's own currency use up its room: a manual link across
-currencies would otherwise subtract euros from pence. Logs and results carry counts only,
-never transaction contents.
+run. Each statement takes its locks in id order, and a purchase is locked before its
+category is copied, so the copy is never of a category an edit is changing. Only refunds in a
+purchase's own currency use up its room: a manual link across currencies would otherwise
+subtract euros from pence. Logs and results carry counts only, never transaction contents.
 """
 
 import logging
 from collections import Counter
+from collections.abc import Collection
 from datetime import timedelta
 
 from django.db import transaction
@@ -124,11 +126,40 @@ def _set_refund_kind(row: Transaction) -> bool:
     return changed
 
 
+def follow_purchases(purchase_ids: Collection[int]) -> int:
+    """Give each purchase's linked refunds its category again, as this stage would.
+
+    For an edit that changed the purchases' categories, run in its transaction after the
+    purchases are locked, so the refunds move with them instead of waiting for a sync. A
+    manual category is kept, and any other is replaced, just as `link_window` does. The
+    refunds are locked in id order. Returns how many changed.
+    """
+    if not purchase_ids:
+        return 0
+    refunds = list(
+        Transaction.objects.filter(refund_of__original_txn_id__in=purchase_ids)
+        .exclude(category_source=Transaction.CategorySource.MANUAL)
+        .annotate(purchase_id=F("refund_of__original_txn_id"))
+        .select_for_update(of=("self",))
+        .order_by("id")
+    )
+    if not refunds:
+        return 0
+    purchases = Transaction.objects.in_bulk({r.purchase_id for r in refunds})
+    changed = [r for r in refunds if _set_category(r, purchases[r.purchase_id])]
+    now = timezone.now()
+    for row in changed:
+        row.updated_at = now
+    if changed:
+        Transaction.objects.bulk_update(changed, _FIELDS)
+    return len(changed)
+
+
 def link_window(ctx: StageContext) -> StageResult:
     """Link the window's refunds, refresh the links it already has and drop stale ones."""
     counts: Counter[str] = Counter(linked=0, kept=0, removed=0, cleared=0)
     with transaction.atomic():
-        rows = {r.id: r for r in _candidates(ctx).select_for_update(of=("self",))}
+        rows = {r.id: r for r in _candidates(ctx).select_for_update(of=("self",)).order_by("id")}
         # Every auto link whose refund is in the window is decided again by this run.
         redecided = {
             link.refund_txn_id: link
@@ -172,11 +203,28 @@ def link_window(ctx: StageContext) -> StageResult:
             ],
         )
 
+        # A manual link stays as Eddie made it, but its refund nets in its purchase's category.
+        manual = list(
+            RefundLink.objects.filter(method=_MANUAL, refund_txn__in=_window(ctx)).values_list(
+                "refund_txn_id", "original_txn_id"
+            )
+        )
+        # The purchases are read again under lock, so the category copied is the current one.
+        copied_from = set(links.values()) | {original_id for _, original_id in manual}
+        sources = {
+            p.id: p
+            for p in Transaction.objects.filter(id__in=copied_from)
+            .select_for_update(of=("self",))
+            .order_by("id")
+        }
+
         now = timezone.now()
         changed: dict[int, Transaction] = {}
         stale = [link for refund_id, link in redecided.items() if refund_id not in links]
         gone = {link.refund_txn_id for link in stale} - rows.keys()
-        no_longer = Transaction.objects.filter(id__in=gone).select_for_update(of=("self",))
+        no_longer = (
+            Transaction.objects.filter(id__in=gone).select_for_update(of=("self",)).order_by("id")
+        )
         stale_rows = {**{r.id: r for r in no_longer}, **rows}
         for link in stale:
             link.delete()
@@ -199,22 +247,15 @@ def link_window(ctx: StageContext) -> StageResult:
             else:
                 counts["kept"] += 1
             kind_changed = _set_refund_kind(row)
-            if _set_category(row, purchases[original_id]) or kind_changed:
+            if _set_category(row, sources[original_id]) or kind_changed:
                 changed[row.id] = row
 
-        # A manual link stays as Eddie made it, but its refund nets in its purchase's category.
-        manual = list(
-            RefundLink.objects.filter(method=_MANUAL, refund_txn__in=_window(ctx)).values_list(
-                "refund_txn_id", "original_txn_id"
-            )
-        )
         if manual:
             hand_linked = Transaction.objects.filter(id__in=[r for r, _ in manual])
-            mine = {r.id: r for r in hand_linked.select_for_update(of=("self",))}
-            originals = Transaction.objects.in_bulk([o for _, o in manual])
+            mine = {r.id: r for r in hand_linked.select_for_update(of=("self",)).order_by("id")}
             for refund_id, original_id in manual:
                 row = mine[refund_id]
-                if _set_category(row, originals[original_id]):
+                if _set_category(row, sources[original_id]):
                     changed[row.id] = row
 
         # A refund whose purchase was deleted lost its link with it: drop the copied category.
@@ -223,6 +264,7 @@ def link_window(ctx: StageContext) -> StageResult:
             .filter(category_source=_REFUND_SOURCE, refund_of__isnull=True)
             .exclude(id__in=changed)
             .select_for_update(of=("self",))
+            .order_by("id")
         )
         for row in orphans:
             _clear_category(row)

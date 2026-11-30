@@ -21,9 +21,23 @@ from ledger.domain.links import Leg, transfer_pair_errors
 from ledger.domain.rules import RuleSpec, RuleTarget, first_category, fold
 from ledger.models import Category, FlowKind, Rule, Transaction, TransferPair, Trip
 from ledger.services.categorise import CATEGORISED_KINDS, RULE_SOURCES, load_rules
+from ledger.services.refunds import follow_purchases
 from spending.errors import SafeError
 
 logger = logging.getLogger(__name__)
+
+# What `fold` treats as a gap between words: str.split's whitespace among ASCII characters.
+ASCII_SPACE = "\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f "
+# Every other character that can vanish into ASCII under `fold`: it casefolds to ASCII
+# letters (the sharp s, the long s, ligatures, the Kelvin sign) or is a gap between words.
+# A test recomputes both from the running Python's Unicode tables.
+FOLDS_INTO_ASCII = (
+    "\x85\xa0\xdf\u017f\u1680\u1e9e\u212a"  # NEL, NBSP, sharp s, long s, ..., Kelvin
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"  # spaces
+    "\u2028\u2029\u202f\u205f\u3000"  # line and paragraph separators, more spaces
+    "\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06"  # ff, fi, fl, ffi, ffl, long st, st
+)
+_NOT_ASCII = r"[^\x01-\x7f]"
 
 # set_kind is "not a transfer": a transfer is made by pairing, so it can't be chosen here.
 SETTABLE_KINDS = frozenset(k.value for k in FlowKind) - {FlowKind.TRANSFER.value}
@@ -54,7 +68,8 @@ def set_category(
 
     With `apply_to_similar`, every other row the categorise stage would handle that has the
     same folded merchant gets the category too, through the learned rule, unless a manual
-    rule claims it first. Manual and refund categories are never touched.
+    rule claims it first. Manual and refund categories are never touched, but the refunds
+    linked to a row that changed take its new category, as the refunds stage would give it.
     """
     with transaction.atomic():
         row = _locked(txn_id)
@@ -80,6 +95,7 @@ def set_category(
                 "updated_at",
             ]
         )
+        follow_purchases([row.id])
 
         merchant = fold(row.merchant)
         if not merchant:
@@ -132,15 +148,39 @@ def _learn(merchant: str, category_id: int, *, force: bool) -> Rule:
     return rule
 
 
+def _may_fold_to(merchant: str) -> Q:
+    """Rows whose merchant might fold to `merchant`: every one that does, and a few more.
+
+    Postgres can't casefold as Python does, so this only narrows the rows to lock and fold.
+    An ASCII merchant matches without regard to ASCII case, with any run of whitespace
+    between the words. A merchant with other characters can fold to an ASCII one only when
+    each of them folds into ASCII, so only those are added. A merchant that isn't ASCII
+    can't come from an ASCII one, so then every row with other characters is a candidate.
+    """
+    if not merchant.isascii():
+        return Q(merchant__regex=_NOT_ASCII)
+    gap = f"[{ASCII_SPACE}]"
+    # In a Postgres regex a backslash before a character that isn't a letter or digit
+    # makes it literal, so every word matches only itself.
+    words = ["".join(c if c.isalnum() else "\\" + c for c in w) for w in merchant.split(" ")]
+    pattern = f"^{gap}*{f'{gap}+'.join(words)}{gap}*$"
+    only_folds_into_ascii = Q(merchant__regex=_NOT_ASCII) & ~Q(
+        merchant__regex=rf"[^\x01-\x7f{FOLDS_INTO_ASCII}]"
+    )
+    return Q(merchant__iregex=pattern) | only_folds_into_ascii
+
+
 def _apply_to_similar(row: Transaction, merchant: str, rule: Rule) -> int:
     """Point the stage-owned rows with this folded merchant at the learned rule.
 
     A row goes only where the categorise stage would put it. One that a manual rule
-    claims first is left alone, because the next run would move it straight back.
+    claims first is left alone, because the next run would move it straight back. Only
+    rows that may share the merchant are locked; the exact check is `fold`, in Python.
     """
     candidates = (
         Transaction.objects.select_for_update()
         .filter(
+            _may_fold_to(merchant),
             status=Transaction.Status.BOOKED,
             flow_kind__in=CATEGORISED_KINDS,
             category_source__in=RULE_SOURCES,
@@ -148,6 +188,7 @@ def _apply_to_similar(row: Transaction, merchant: str, rule: Rule) -> int:
         .exclude(id=row.id)
         .exclude(merchant="")
         .only("id", "merchant", "account_id", "amount")
+        .order_by("id")
     )
     specs = load_rules()
     # Folding happens in Python: Postgres has no casefold that matches str.casefold.
@@ -158,7 +199,7 @@ def _apply_to_similar(row: Transaction, merchant: str, rule: Rule) -> int:
     ]
     if not ids:
         return 0
-    return Transaction.objects.filter(id__in=ids).update(
+    changed = Transaction.objects.filter(id__in=ids).update(
         category_id=rule.set_category_id,
         category_source=Transaction.CategorySource.RULE,
         category_rule=rule,
@@ -167,6 +208,8 @@ def _apply_to_similar(row: Transaction, merchant: str, rule: Rule) -> int:
         category_review=False,
         updated_at=timezone.now(),
     )
+    follow_purchases(ids)
+    return changed
 
 
 def _stage_rule(specs: list[RuleSpec], row: Transaction) -> int | None:
@@ -280,6 +323,8 @@ def edit_transaction(txn_id: int, changes: Mapping[str, object]) -> None:
             for name, value in plain.items():
                 setattr(row, name, value)
             row.save(update_fields=[*plain, "updated_at"])
+        if "category_id" in plain:
+            follow_purchases([txn_id])
         if "trip_id" in routed:
             set_trip(txn_id, cast(int | None, routed["trip_id"]))
         if "flow_kind" in routed:
