@@ -5,11 +5,15 @@ from datetime import date
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import connection, transaction
 
 from insights import selectors
 from insights.models import Budget
 from ledger.models import Category
+
+# Fixed key for pg_advisory_xact_lock, held by every budget edit. job_lock's keys come from
+# hashtext(), a 32-bit int, so a key above 2**31 can never collide with them.
+BUDGET_EDIT_LOCK = 0x6275646765747321  # "budgets!"
 
 
 def set_budgets(month: date, limits: Mapping[int, int | None]) -> None:
@@ -18,11 +22,16 @@ def set_budgets(month: date, limits: Mapping[int, int | None]) -> None:
 
     A month with no budgets of its own shows the previous month's (see `budget_limits`).
     Editing it would silently drop those, so they are copied in first. Nothing is written
-    when any category is unknown or any limit is negative."""
+    when any category is unknown or any limit is negative.
+
+    Edits queue on an advisory lock, so two first edits of a month can't both copy in:
+    the second waits, then sees the first's rows and edits on top of them."""
     if month.day != 1:
         raise ValidationError("A budget month starts on the 1st.")
     currency = settings.REPORTING_CURRENCY
     with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute("select pg_advisory_xact_lock(%s)", [BUDGET_EDIT_LOCK])
         known = set(Category.objects.filter(id__in=limits).values_list("id", flat=True))
         errors = {}
         for category_id, limit in limits.items():
