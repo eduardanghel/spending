@@ -26,6 +26,7 @@ from rest_framework.test import APIClient, APIRequestFactory
 from rest_framework.views import APIView
 
 from ledger.models import Transaction
+from ledger.services.review import SETTABLE_KINDS
 from spending.api import KeysetPagination, MoneyField
 from spending.urls import build_urlpatterns
 from tests.api.conftest import CheckedClient, assert_no_float, check_body
@@ -313,6 +314,16 @@ def test_schema_lists_what_each_resolve_action_takes() -> None:
     assert body["required"] == ["action"]
     for name in ("category_id", "apply_to_similar", "other_id", "kind"):
         assert body["properties"][name].get("description"), f"{name} says nothing"
+
+
+def test_schema_names_the_settable_kind_enum() -> None:
+    # The Swift client takes its type names from these, so a generic name won't do.
+    doc = yaml.safe_load((Path(__file__).parents[2] / "openapi.yaml").read_text())
+    schemas = doc["components"]["schemas"]
+    assert "KindEnum" not in schemas
+    assert schemas["SettableFlowKindEnum"]["enum"] == sorted(SETTABLE_KINDS)
+    kind = schemas["ReviewResolve"]["properties"]["kind"]
+    assert "#/components/schemas/SettableFlowKindEnum" in str(kind)
 
 
 def test_schema_declares_the_error_answers_each_edit_can_give() -> None:

@@ -243,6 +243,9 @@ SPECTACULAR_SETTINGS = {
     "SWAGGER_UI_DIST": "SIDECAR",
     "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
     "SWAGGER_UI_SETTINGS": {"supportedSubmitMethods": [], "deepLinking": True},
+    # The Swift client takes its type names from these, so the kinds a resolve can set get
+    # a name of their own rather than the generic KindEnum. Loaded by path, at schema time.
+    "ENUM_NAME_OVERRIDES": {"SettableFlowKindEnum": "ledger.services.review.SETTABLE_KINDS"},
 }
 
 

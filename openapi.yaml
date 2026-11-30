@@ -1071,24 +1071,6 @@ components:
         * `none` - Already in the reporting currency
         * `ecb` - ECB reference rate
         * `card` - Card scheme rate
-    KindEnum:
-      enum:
-      - debt_repayment
-      - fee
-      - income
-      - interest
-      - refund
-      - saving_investing
-      - spend
-      type: string
-      description: |-
-        * `debt_repayment` - debt_repayment
-        * `fee` - fee
-        * `income` - income
-        * `interest` - interest
-        * `refund` - refund
-        * `saving_investing` - saving_investing
-        * `spend` - spend
     Me:
       type: object
       properties:
@@ -1350,7 +1332,7 @@ components:
             the transfer''s other leg.'
         kind:
           allOf:
-          - $ref: '#/components/schemas/KindEnum'
+          - $ref: '#/components/schemas/SettableFlowKindEnum'
           description: |-
             set_kind only, and required there: the row's flow kind. Transfer is set by pairing, not here.
 
@@ -1363,6 +1345,24 @@ components:
             * `spend` - spend
       required:
       - action
+    SettableFlowKindEnum:
+      enum:
+      - debt_repayment
+      - fee
+      - income
+      - interest
+      - refund
+      - saving_investing
+      - spend
+      type: string
+      description: |-
+        * `debt_repayment` - debt_repayment
+        * `fee` - fee
+        * `income` - income
+        * `interest` - interest
+        * `refund` - refund
+        * `saving_investing` - saving_investing
+        * `spend` - spend
     SpendGroup:
       type: object
       properties:
