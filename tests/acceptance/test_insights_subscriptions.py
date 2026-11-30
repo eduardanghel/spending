@@ -96,7 +96,7 @@ def test_subscription_detected_on_staging(db_connection: BaseDatabaseWrapper) ->
             # picking any of them would show: another merchant, the day before, money in, a
             # transfer, a pending row and another currency. They go in after detection so the
             # series itself is unchanged.
-            other_currency = "EUR" if currency != "EUR" else "USD"
+            other_currency = foreign_currency()
             spend = FlowKind.SPEND
             charge(yesterday, -9000, merchant=f"{merchant} Other", flow_kind=spend)
             charge(yesterday - dt.timedelta(days=1), -8000, flow_kind=spend)
