@@ -505,3 +505,56 @@ def test_one_learned_rule_per_merchant() -> None:
         Rule.objects.create(
             source="learned", match_merchant_exact="corner grocer", set_category=groceries
         )
+
+
+# --- apply to similar defers to manual rules ------------------------------------------------
+
+
+def test_apply_to_similar_leaves_rows_a_manual_rule_categorises(acc: Account) -> None:
+    # A manual rule beats the learned rule in the stage. Pointing its rows at the learned
+    # rule would only have the next categorise run move them back, rewriting each row.
+    groceries, coffee = _cat("Groceries"), _cat("Coffee")
+    manual = Rule.objects.create(match_merchant_regex=r"^corner", set_category=coffee)
+    by_manual = _txn(acc, category=coffee, category_source="rule", category_rule=manual)
+    # Not categorised yet, but the manual rule would claim it on the next run.
+    by_model = _txn(acc, category=groceries, category_source="model")
+    row = _waiting(acc)
+
+    assert set_category(row.id, groceries.id, apply_to_similar=True) == 1
+
+    got = _fresh(by_manual)
+    assert (got.category_id, got.category_source, got.category_rule_id) == (
+        coffee.id,
+        "rule",
+        manual.id,
+    )
+    assert _fresh(by_model).category_source == "model"
+
+    categorise_window(StageContext(), categoriser=None)
+    stamp = _fresh(by_manual).updated_at
+    categorise_window(StageContext(), categoriser=None)
+    got = _fresh(by_manual)
+    assert (got.category_rule_id, got.updated_at) == (manual.id, stamp)
+    assert _fresh(by_model).category_rule_id == manual.id
+
+
+def test_apply_to_similar_then_a_sync_changes_nothing(acc: Account) -> None:
+    # A manual rule that doesn't match these rows (wrong account) must not hold them back.
+    groceries, coffee = _cat("Groceries"), _cat("Coffee")
+    Rule.objects.create(
+        match_merchant_regex=r"^corner", match_account=_account(), set_category=coffee
+    )
+    similar = _txn(acc, category=coffee, category_source="model")
+    row = _waiting(acc)
+
+    assert set_category(row.id, groceries.id, apply_to_similar=True) == 2
+    stamp = _fresh(similar).updated_at
+
+    categorise_window(StageContext(), categoriser=None)
+    got = _fresh(similar)
+    [rule] = _learned()
+    assert (got.category_id, got.category_rule_id, got.updated_at) == (
+        groceries.id,
+        rule.id,
+        stamp,
+    )
