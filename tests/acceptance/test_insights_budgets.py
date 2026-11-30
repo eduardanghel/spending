@@ -1,8 +1,17 @@
-"""A budget crossing 80% and 100% queues one alert each on the deployed stack."""
+"""Budgets on the deployed stack: alerts at 80% and 100%, and lines that count spend once."""
 
 import uuid
 
+import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
+
+from tests.acceptance.conftest import Fetch
+from tests.acceptance.insights_data import (
+    add_transaction,
+    monthly_budget,
+    synthetic_account,
+    synthetic_category,
+)
 
 
 def test_budget_alerts_on_staging(db_connection: BaseDatabaseWrapper) -> None:
@@ -96,3 +105,46 @@ def test_budget_alerts_on_staging(db_connection: BaseDatabaseWrapper) -> None:
             child.delete()
         if parent is not None:
             parent.delete()
+
+
+@pytest.mark.usefixtures("sync_lock")
+def test_budgeted_child_spend_shows_once_on_staging(fetch: Fetch, api_token: str) -> None:
+    """A parent's `unbudgeted` line leaves out what its budgeted child's line already shows.
+
+    The categories are new and tagged, so nothing else on staging spends in them and the
+    amounts are exact. The sync lock keeps a real sync from recategorising the rows."""
+    from django.utils import timezone
+
+    today = timezone.localdate()
+    month = today.replace(day=1)
+    with (
+        synthetic_category("Acceptance Budget Parent") as parent,
+        synthetic_category("Acceptance Budget Kept", parent=parent) as budgeted,
+        synthetic_category("Acceptance Budget Loose", parent=parent) as loose,
+        synthetic_account("Budget Children") as account,
+        monthly_budget(budgeted, month, 10000),
+    ):
+
+        def lines() -> dict[int, dict[str, object]]:
+            resp = fetch(
+                f"/api/v1/budgets?month={month:%Y-%m}",
+                headers={"Authorization": f"Bearer {api_token}"},
+            )
+            assert resp.status == 200, f"/api/v1/budgets got {resp.status}"
+            return {line["category"]["id"]: line for line in resp.body["lines"]}
+
+        def money(minor: int) -> dict[str, object]:
+            return {"amount": minor, "currency": account.currency}
+
+        # All of the parent's spend sits in its budgeted child: no unbudgeted line.
+        add_transaction(account, amount=-3000, day=today, merchant="Shop", category=budgeted)
+        found = lines()
+        assert found[budgeted.id]["spent"] == money(3000)
+        assert parent.id not in found, "the parent showed the budgeted child's spend again"
+
+        # Spend in the other child too: the parent's line is that child's spend only.
+        add_transaction(account, amount=-1200, day=today, merchant="Shop", category=loose)
+        found = lines()
+        assert found[budgeted.id]["spent"] == money(3000)
+        line = found[parent.id]
+        assert (line["status"], line["spent"]) == ("unbudgeted", money(1200))

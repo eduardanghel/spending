@@ -96,8 +96,9 @@ class BudgetsView(APIView):
         operation_id="budgets",
         summary="Budgets for a month",
         description=(
-            "Each category's limit and what has been spent against it. Categories with "
-            "spend but no limit come back as `unbudgeted`."
+            "Each category's limit and what has been spent against it. A top-level "
+            "category with spend but no limit comes back as `unbudgeted`, holding only the "
+            "spend that no budgeted child already shows."
         ),
     )
     def get(self, request: Request) -> Response:

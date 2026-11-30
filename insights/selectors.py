@@ -11,7 +11,7 @@ from django.db.models import Max, Min, Q
 
 from connections.models import Account, BalanceSnapshot
 from insights.domain import debt, subscriptions
-from insights.domain.budgets import BudgetLine, budget_lines, percent
+from insights.domain.budgets import BudgetLine, budget_lines, percent, unbudgeted_spend
 from insights.domain.debt import Projection, Terms
 from insights.domain.networth import (
     GROUP_OF,
@@ -527,16 +527,13 @@ class BudgetReport:
 
 
 def budget_report(month: date, *, today: date) -> BudgetReport:
-    """Budgeted categories (rolled forward), then top-level categories with spend and no budget."""
+    """Budgeted categories (rolled forward), then top-level categories with spend no budget
+    line already shows."""
     s = month_summary(month, today=today)
     parents = dict(Category.objects.values_list("id", "parent_id"))
     budgeted = {line.category_id for line in s.budgets}
     unbudgeted = sorted(
-        (
-            (cid, spent)
-            for cid, spent in s.by_category.items()
-            if cid is not None and spent > 0 and parents.get(cid) is None and cid not in budgeted
-        ),
+        unbudgeted_spend(s.by_category, parents, budgeted).items(),
         key=lambda kv: (-kv[1], kv[0]),
     )
     names = _names([*budgeted, *(cid for cid, _ in unbudgeted)])
