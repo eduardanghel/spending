@@ -44,7 +44,12 @@ class MoneyField(serializers.Field[Any, Any, Any, Any]):
         amount = getattr(value, self.amount_attr)
         if amount is None:
             return None
-        return {"amount": int(amount), "currency": getattr(value, self.currency_attr)}
+        # Not int(amount): that would quietly truncate a Decimal or a float.
+        if type(amount) is not int:
+            raise TypeError(
+                f"{self.amount_attr} must be int minor units, not {type(amount).__name__}"
+            )
+        return {"amount": amount, "currency": getattr(value, self.currency_attr)}
 
 
 @extend_schema_field(

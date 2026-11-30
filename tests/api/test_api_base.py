@@ -4,6 +4,7 @@ import datetime as dt
 import re
 import uuid
 from collections.abc import Callable
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -154,6 +155,14 @@ def test_money_field() -> None:
     }
     assert field.to_representation(SimpleNamespace(amount=None, currency="GBP")) is None
     assert field.read_only
+
+
+@pytest.mark.parametrize("amount", [Decimal("12.50"), Decimal("12"), 12.5, 12.0, True, "12"])
+def test_money_field_refuses_anything_but_an_int(amount: object) -> None:
+    # int() would quietly truncate 12.50 to 12, or pass a float through as whole pence.
+    field = MoneyField("amount", "currency")
+    with pytest.raises(TypeError, match="int minor units"):
+        field.to_representation(SimpleNamespace(amount=amount, currency="GBP"))
 
 
 def test_money_field_with_other_attribute_names() -> None:
