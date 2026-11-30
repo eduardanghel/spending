@@ -2137,6 +2137,8 @@ TRACKER_BODY = (
     "Non-blocking follow-ups.\n\n- [x] Done already (from #1)\n- [ ] Cache FX (from #2)\n"
 )
 TRIAGE = "gh workflow run agent.yml -R o/r --ref staging -f mode=triage -f number=88"
+# MAX_RUNS 3 leaves one ordinary run slot, so a single startable follow-up fills the backlog.
+BACKLOG_OF_ONE = {"MAX_RUNS": "3"}
 
 
 def _tracker(body: str = TRACKER_BODY, *labels: str, title: str = "Follow-ups") -> dict[str, Any]:
@@ -2168,7 +2170,7 @@ def test_triage_finds_the_tracker_by_title_and_label(tmp_path: Path) -> None:
 def test_no_triage_while_a_follow_up_issue_is_ready_or_building(tmp_path: Path) -> None:
     for i, labels in enumerate((("ready",), ("ready", "in-progress"))):
         issue = {**_issue(50, "follow-up", "kind:chunk", *labels), "milestone": None}
-        result, _ = _run(tmp_path / str(i), _state([_tracker(), issue]))
+        result, _ = _run(tmp_path / str(i), _state([_tracker(), issue]), **BACKLOG_OF_ONE)
         assert result.returncode == 0, result.stderr
         assert TRIAGE not in _acts(result)
         assert "follow-up issues are still waiting to be built" in result.stdout
@@ -2242,7 +2244,8 @@ def _follow_up(n: int, *labels: str) -> dict[str, Any]:
 
 def test_no_triage_while_a_follow_up_issue_is_being_built(tmp_path: Path) -> None:
     # In progress alone, with its ready label already gone.
-    result, _ = _run(tmp_path, _state([_tracker(), _follow_up(50, "in-progress")]))
+    state = _state([_tracker(), _follow_up(50, "in-progress")])
+    result, _ = _run(tmp_path, state, **BACKLOG_OF_ONE)
     assert result.returncode == 0, result.stderr
     assert TRIAGE not in _acts(result)
     assert "follow-up issues are still waiting to be built" in result.stdout
@@ -2283,7 +2286,7 @@ def test_a_follow_up_whose_dependencies_are_closed_still_holds_up_triage(tmp_pat
     issue = {**_follow_up(50, "ready"), "body": "Depends on: #60\n"}
     state = _state([_tracker(), issue])
     _in_flight(state, ("build", 50))  # so the pass doesn't start it and change the picture
-    result, _ = _run(tmp_path, state)
+    result, _ = _run(tmp_path, state, **BACKLOG_OF_ONE)
     assert result.returncode == 0, result.stderr
     assert TRIAGE not in _acts(result)
     assert "follow-up issues are still waiting to be built" in result.stdout
@@ -2297,10 +2300,56 @@ def test_a_follow_up_being_built_holds_up_triage_even_with_open_dependencies(
         {**_follow_up(50, "in-progress"), "body": "Depends on: #60\n"},
         _issue(60, "kind:chunk"),
     ]
-    result, _ = _run(tmp_path, _state(issues))
+    result, _ = _run(tmp_path, _state(issues), **BACKLOG_OF_ONE)
     assert result.returncode == 0, result.stderr
     assert TRIAGE not in _acts(result)
     assert "follow-up issues are still waiting to be built" in result.stdout
+
+
+def _building(*numbers: int) -> list[dict[str, Any]]:
+    """Follow-ups being built whose runs have ended (their PRs are in review), so they fill
+    the backlog without taking run slots."""
+    return [_follow_up(n, "in-progress") for n in numbers]
+
+
+def test_triage_starts_while_fewer_follow_ups_than_the_backlog_are_building(
+    tmp_path: Path,
+) -> None:
+    # MAX_RUNS 5 leaves 3 ordinary slots, so the backlog is 3.
+    result, _ = _run(tmp_path, _state([_tracker(), *_building(50, 51)]), MAX_RUNS="5")
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE in _acts(result)
+
+
+def test_no_triage_once_the_follow_up_backlog_is_full(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _state([_tracker(), *_building(50, 51, 52)]), MAX_RUNS="5")
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+    assert "3 follow-up issues are still waiting to be built" in result.stdout
+
+
+def test_ready_follow_ups_count_toward_the_backlog(tmp_path: Path) -> None:
+    # Two building and one ready to start fill a backlog of 3. The ready one is in flight so
+    # the pass doesn't start it and change the picture.
+    state = _state([_tracker(), *_building(50, 51), _follow_up(52, "ready")])
+    _in_flight(state, ("build", 52))
+    result, _ = _run(tmp_path, state, MAX_RUNS="5")
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+    assert "3 follow-up issues are still waiting to be built" in result.stdout
+
+
+def test_parked_and_dependent_follow_ups_dont_count_toward_the_backlog(tmp_path: Path) -> None:
+    issues = [
+        _tracker(),
+        *_building(50, 51),
+        _follow_up(52, "ready", "needs-human"),
+        {**_follow_up(53, "ready"), "body": "Depends on: #60\n"},
+        _issue(60, "kind:chunk"),
+    ]
+    result, _ = _run(tmp_path, _state(issues), MAX_RUNS="5")
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE in _acts(result)
 
 
 def test_no_triage_while_a_plan_run_alone_is_in_flight(tmp_path: Path) -> None:
