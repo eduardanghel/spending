@@ -63,7 +63,8 @@
 #      when it has unticked items the last triage didn't leave for later (or that triage
 #      was a day ago), fewer than FOLLOWUP_BACKLOG unparked follow-up issues are being
 #      built or ready to start (their dependencies closed), and no triage, plan run or plan
-#      PR is in flight.
+#      PR is in flight. FOLLOWUP_BACKLOG is MAX_RUNS minus URGENT_RESERVE, the ordinary run
+#      slots, so it is 8 with the default MAX_RUNS of 10.
 # Runs start down the list until MAX_RUNS (10) are in flight, counting every agent.yml run
 # whatever its mode. Items 5-8 leave the last URGENT_RESERVE (2) of them free, so items 1-4
 # can always start. An item is skipped when it has a run in flight or one this pass started,

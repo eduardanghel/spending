@@ -94,7 +94,10 @@ if args[:2] == ["pr", "view"] and state.get("fail_view", 0) > 0:
 if args[:2] == ["pr", "view"]:
     out = json.dumps({"body": "## Follow-ups\n- Retry the bank sync\n", "comments": []})
 elif args[:2] == ["issue", "list"]:
-    out = json.dumps([{"number": 88, "title": "Follow-ups", "body": state["body"]}])
+    open_trackers = [] if state["body"] is None else [state["body"]]
+    out = json.dumps([{"number": 88, "title": "Follow-ups", "body": b} for b in open_trackers])
+elif args[:2] == ["issue", "create"]:
+    state["body"] = args[args.index("--body") + 1]
 elif args[:2] == ["issue", "edit"]:
     if state["drop"] > 0:
         state["drop"] -= 1  # a concurrent write that lands over ours
@@ -107,16 +110,14 @@ print(out)
 
 
 def _main(
-    tmp_path: Path, drop: int, fail_view: int = 0, **env: str
+    tmp_path: Path, drop: int, fail_view: int = 0, body: str | None = TRACKER, **env: str
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "gh").write_text(FAKE_GH)
     (bin_dir / "gh").chmod(0o755)
     state = tmp_path / "state.json"
-    state.write_text(
-        json.dumps({"calls": [], "body": TRACKER, "drop": drop, "fail_view": fail_view})
-    )
+    state.write_text(json.dumps({"calls": [], "body": body, "drop": drop, "fail_view": fail_view}))
     proc = subprocess.run(
         [sys.executable, "-I", str(SCRIPT), "20"],
         capture_output=True,
@@ -138,6 +139,19 @@ def test_main_writes_again_when_its_append_was_lost(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     assert "- [ ] Retry the bank sync (from #20)" in state["body"]
     assert sum(c[:2] == ["issue", "edit"] for c in state["calls"]) == 2
+
+
+def test_a_new_tracker_states_the_backlog_rule(tmp_path: Path) -> None:
+    # Triage runs while the follow-up backlog is short, not only when nothing is being built.
+    proc, state = _main(tmp_path, drop=0, body=None)
+    assert proc.returncode == 0, proc.stderr
+    assert sum(c[:2] == ["issue", "create"] for c in state["calls"]) == 1
+    intro = state["body"].split("\n- [ ]")[0]
+    assert intro.startswith("Non-blocking follow-ups from merged PRs.")
+    rule = "fewer follow-up issues are waiting or being built than there are ordinary run slots"
+    assert rule in intro
+    assert "When no follow-up issue is being built" not in intro
+    assert "- [ ] Retry the bank sync (from #20)" in state["body"]
 
 
 def test_main_fails_when_every_write_is_lost(tmp_path: Path) -> None:
