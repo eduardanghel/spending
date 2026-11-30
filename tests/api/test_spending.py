@@ -1,4 +1,5 @@
 import datetime as dt
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -143,3 +144,18 @@ def test_endpoint_refuses_bad_params(api_client: CheckedClient, params: dict[str
 
 def test_endpoint_needs_a_token(anon_client: CheckedClient) -> None:
     assert anon_client.get("/api/v1/spending").status_code == 401
+
+
+def test_by_choices_follow_the_selector_breakdowns() -> None:
+    import yaml
+    from rest_framework.serializers import ChoiceField
+
+    from insights.api.serializers import SpendingSerializer
+    from ledger.selectors import BREAKDOWNS
+
+    by = SpendingSerializer().fields["by"]
+    assert isinstance(by, ChoiceField)
+    assert list(by.choices) == list(BREAKDOWNS)
+    doc = yaml.safe_load((Path(__file__).parents[2] / "openapi.yaml").read_text())
+    ref = doc["components"]["schemas"]["Spending"]["properties"]["by"]["$ref"]
+    assert doc["components"]["schemas"][ref.rsplit("/", 1)[1]]["enum"] == list(BREAKDOWNS)

@@ -176,3 +176,30 @@ def test_foreign_review_items_in_reporting_currency_on_staging(
             assert sub["amount_reporting"] == in_reporting(-999, currency)
 
         retry(check)
+
+
+def test_resolving_an_unknown_item_answers_what_the_schema_says(
+    fetch: Fetch, api_token: str
+) -> None:
+    # No row has this id (ids are positive and far below 2**62), and "nope" isn't an id at all.
+    headers = {"Authorization": f"Bearer {api_token}"}
+    schema = fetch("/api/v1/schema", headers=headers)
+    assert isinstance(schema.body, dict), f"/api/v1/schema got {schema.status}"
+    (resolve,) = [
+        op
+        for item in schema.body["paths"].values()
+        for op in item.values()
+        if op["operationId"] == "review_resolve"
+    ]
+    assert "409" in resolve["responses"], sorted(resolve["responses"])
+    for item_id in (f"txn:{2**62}", "sub:0", "nope"):
+        resp = fetch(
+            f"/api/v1/review/{item_id}/resolve",
+            headers=headers,
+            json_body={"action": "set_kind", "kind": "spend"}
+            if item_id.startswith("txn")
+            else {"action": "dismiss"},
+            method="POST",
+        )
+        assert resp.status == 409, f"{item_id} got {resp.status}"
+        assert isinstance(resp.body, dict) and resp.body.get("detail"), resp.body

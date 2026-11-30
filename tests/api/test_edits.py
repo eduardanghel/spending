@@ -144,6 +144,42 @@ def test_resolve_bad_params_400(make_txn: MakeTxn, api_client: CheckedClient) ->
     assert empty.status_code == 400
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"category_id": "CAT"},
+        {"category_id": 0},
+        {"category_id": 2**63},
+        {"category_id": "CAT", "apply_to_similar": "true"},
+        {"category_id": "CAT", "kind": "spend"},
+    ],
+)
+def test_resolve_body_fields_stay_strict(
+    extra: dict[str, Any], make_txn: MakeTxn, api_client: CheckedClient
+) -> None:
+    # The schema lists the action parameters, but listing them mustn't loosen the checks:
+    # a string id, a "true" string or a key the action doesn't take is still refused.
+    # "CAT" stands for a real category: its id as an int, or as a string for the first case.
+    groceries = Category.objects.create(name="Synthetic groceries")
+    body: dict[str, Any] = {"action": "set_category", **extra}
+    if body["category_id"] == "CAT":
+        body["category_id"] = groceries.id if len(extra) > 1 else str(groceries.id)
+    row = make_txn(category_review=True)
+    response = api_client.post(f"/api/v1/review/txn:{row.id}/resolve", body, format="json")
+    assert response.status_code == 400
+    assert Transaction.objects.get(id=row.id).category_id is None
+
+
+def test_resolve_refuses_transfer_as_a_kind(make_txn: MakeTxn, api_client: CheckedClient) -> None:
+    row = make_txn(category_review=True)
+    response = api_client.post(
+        f"/api/v1/review/txn:{row.id}/resolve",
+        {"action": "set_kind", "kind": "transfer"},
+        format="json",
+    )
+    assert response.status_code == 400
+
+
 def test_resolve_reserved_body_keys_are_400(make_txn: MakeTxn, api_client: CheckedClient) -> None:
     row = make_txn(category_review=True)
     for extra in ({"item_id": "x"}, {"action": "set_kind", "item_id": "x"}):
