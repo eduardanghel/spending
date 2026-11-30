@@ -2564,6 +2564,89 @@ def test_a_fenced_heading_doesnt_end_a_pending_entry(tmp_path: Path) -> None:
     assert "Already done." not in body
 
 
+def test_a_fenced_entry_heading_doesnt_count_as_a_pending_entry(tmp_path: Path) -> None:
+    # Pending has no entries, only a snippet whose `### ` line is code, so there's
+    # nothing for Eddie to do and the release issue gets no section.
+    notes = NO_PENDING.replace("Nothing yet.\n", "Nothing yet.\n\n```markdown\n### Example\n```\n")
+    result, _ = _run(tmp_path, _finished_milestone(), **_notes(tmp_path, notes))
+    assert result.returncode == 10, result.stderr
+    body = _release_body(result)
+    assert "Before you deploy" not in body
+    assert "prod-notes" not in body
+
+
+def test_a_backtick_line_indented_four_spaces_isnt_a_fence(tmp_path: Path) -> None:
+    # Four spaces of indent make an indented code block, so this ``` is code, not a
+    # fence, and the `## Done` after it still ends Pending.
+    notes = PROD_NOTES.replace(
+        '    admin_extra_hosts = ["admin-HASH-nw.a.run.app"]\n',
+        '    ```\n    admin_extra_hosts = ["admin-HASH-nw.a.run.app"]\n',
+    )
+    result, _ = _run(tmp_path, _finished_milestone(), **_notes(tmp_path, notes))
+    assert result.returncode == 10, result.stderr
+    body = _release_body(result)
+    assert "### Add the admin's older URL (#258)" in body
+    assert "An older step" not in body
+    assert "Already done." not in body
+    assert "never closes" not in result.stdout + result.stderr
+
+
+def test_a_fence_indented_three_spaces_is_still_a_fence(tmp_path: Path) -> None:
+    notes = FENCED_NOTES.replace("```hcl\n", "   ```hcl\n")
+    result, _ = _run(tmp_path, _finished_milestone(), **_notes(tmp_path, notes))
+    assert result.returncode == 10, result.stderr
+    body = _release_body(result)
+    assert "## a comment in the snippet, not a section\nreplicas = 2\n```" in body
+    assert "Already done." not in body
+
+
+UNCLOSED_NOTES = """# Prod notes
+
+## Pending
+
+### Set the replica count (#300)
+
+```hcl
+replicas = 2
+
+## Done
+
+### An older step (#100)
+
+```bash
+make promote
+```
+
+Already done.
+"""
+
+
+def test_an_unclosed_fence_doesnt_pull_done_into_the_release_issue(tmp_path: Path) -> None:
+    # The `hcl` fence never closes, so it would hide `## Done`, and Done's own fence pair
+    # then rebalances it, leaving nothing open at the end. Pending still stops at
+    # `## Done`, and the run log names the fence to close.
+    result, _ = _run(tmp_path, _finished_milestone(), **_notes(tmp_path, UNCLOSED_NOTES))
+    assert result.returncode == 10, result.stderr
+    body = _release_body(result)
+    section = body[body.index("**Before you deploy**") : body.index("**Deploy:**")]
+    assert "### Set the replica count (#300)" in section
+    assert "replicas = 2" in section
+    assert "## Done" not in body
+    assert "An older step" not in body
+    assert "Already done." not in body
+    assert "warning: prod-notes.md has a code fence at line 7 that never closes" in result.stderr
+
+
+def test_an_unclosed_fence_under_done_only_warns(tmp_path: Path) -> None:
+    notes = PROD_NOTES + "\n```bash\nmake promote\n"
+    result, _ = _run(tmp_path, _finished_milestone(), **_notes(tmp_path, notes))
+    assert result.returncode == 10, result.stderr
+    body = _release_body(result)
+    assert "### Add the admin's older URL (#258)" in body
+    assert "An older step" not in body
+    assert "has a code fence at line 19 that never closes" in result.stderr
+
+
 def _release(n: int, body: str = "", ms: str = "M1 Basics") -> dict[str, Any]:
     return {**_issue(n, "release", title=f"Release {ms.split()[0]} to prod"), "body": body}
 

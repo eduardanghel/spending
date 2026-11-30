@@ -976,24 +976,38 @@ fi
 PROD_NOTES="${PROD_NOTES:-$HERE/../../docs/prod-notes.md}"
 pending_notes() {  # the Pending section's text, or nothing when it has no entries
   [ -f "$PROD_NOTES" ] || return 0
-  local text
   # A `## ` line inside a code block is part of a snippet, not a new section, so fences
-  # are tracked as CommonMark does: a fence closes only with a bare run of its own
-  # character at least as long, and ``` with another backtick after it is inline code.
-  text=$(awk '
-    match($0, /^ *(```+|~~~+)/) {
+  # are tracked as CommonMark does: a fence is indented at most three spaces, it closes
+  # only with a bare run of its own character at least as long, and ``` with another
+  # backtick after it is inline code. Entries are the `### ` lines outside fences.
+  # A fence left open in a Pending entry would swallow `## Done`, and a later fence pair
+  # can even rebalance it, so the done steps would reach the release issue unnoticed.
+  # Done always follows Pending, so in Pending a bare `## Done` ends the section even
+  # inside a fence, and the log names the fence to close.
+  awk -v file="${PROD_NOTES##*/}" '
+    function unclosed() {
+      printf "orchestrator: warning: %s has a code fence at line %d that never closes\n", \
+        file, opened > "/dev/stderr"
+    }
+    match($0, /^ ? ? ?(```+|~~~+)/) {
       run = substr($0, RSTART, RLENGTH); sub(/^ */, "", run)
       rest = substr($0, RSTART + RLENGTH)
       if (fence == "") {
-        if (!(run ~ /^`/ && index(rest, "`"))) fence = run
+        if (!(run ~ /^`/ && index(rest, "`"))) { fence = run; opened = NR }
       } else if (substr(run, 1, 1) == substr(fence, 1, 1) && length(run) >= length(fence) \
                  && rest ~ /^[ \t]*$/) {
         fence = ""
       }
     }
+    fence != "" && p && $0 == "## Done" { unclosed(); fence = "" }
     fence == "" && /^## / { p = ($0 == "## Pending"); next }
-    p' "$PROD_NOTES" | sed -e '/./,$!d')
-  if grep -q '^### ' <<<"$text"; then printf '%s\n' "$text"; fi
+    fence == "" && p && /^### / { entries++ }
+    p { out[++n] = $0 }
+    END {
+      if (fence != "") unclosed()
+      if (!entries) exit
+      for (i = 1; i <= n; i++) if (started || out[i] != "") { started = 1; print out[i] }
+    }' "$PROD_NOTES"
 }
 notes=$(pending_notes)
 notes_marker="<!-- prod-notes: $(cksum <<<"$notes" | cut -d' ' -f1) -->"
