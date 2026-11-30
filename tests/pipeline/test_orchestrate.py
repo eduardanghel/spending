@@ -2422,3 +2422,144 @@ def test_fresh_triage_is_not_started_twice(tmp_path: Path) -> None:
     result, _ = _run(tmp_path, state)
     assert result.returncode == 11, result.stderr
     assert TRIAGE not in _acts(result)
+
+
+# --- prod notes in release issues --------------------------------------------------------
+
+PROD_NOTES = """# Prod notes
+
+Steps for the next prod deploy.
+
+## Pending
+
+### Add the admin's older URL (#258)
+
+Add this line to `infra/envs/prod.tfvars`:
+
+    admin_extra_hosts = ["admin-HASH-nw.a.run.app"]
+
+## Done
+
+### An older step (#100)
+
+Already done.
+"""
+
+NO_PENDING = PROD_NOTES.replace(
+    PROD_NOTES[PROD_NOTES.index("### Add") : PROD_NOTES.index("## Done")], "Nothing yet.\n\n"
+)
+
+
+def _notes(tmp_path: Path, text: str) -> dict[str, str]:
+    path = tmp_path / "prod-notes.md"
+    path.write_text(text)
+    return {"PROD_NOTES": str(path)}
+
+
+def _finished_milestone() -> dict[str, Any]:
+    state = _state([_issue(5, "kind:chunk", state="CLOSED")])
+    state["milestones"] = [{"title": "M1 Basics"}]
+    return state
+
+
+def _calls(result: subprocess.CompletedProcess[str], prefix: str) -> list[str]:
+    # act logs a whole call, newlines and all, so each one runs to the next log entry.
+    out, found, start = result.stdout, [], 0
+    while (start := out.find(f"orchestrator: → {prefix}", start)) != -1:
+        end = out.find("\norchestrator: ", start + 1)
+        found.append(out[start : end if end != -1 else len(out)].removeprefix("orchestrator: → "))
+        start += 1
+    return found
+
+
+def _release_body(result: subprocess.CompletedProcess[str]) -> str:
+    (body,) = _calls(result, "gh issue create -R o/r --label release")
+    return body
+
+
+def test_release_issue_lists_pending_prod_notes(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _finished_milestone(), **_notes(tmp_path, PROD_NOTES))
+    assert result.returncode == 10, result.stderr
+    body = _release_body(result)
+    assert "**Before you deploy**" in body
+    assert "### Add the admin's older URL (#258)" in body
+    assert 'admin_extra_hosts = ["admin-HASH-nw.a.run.app"]' in body
+    assert "An older step" not in body  # done steps stay out
+    # Before the deploy instructions, so it's read first.
+    assert body.index("**Before you deploy**") < body.index("**Deploy:**")
+    assert "<!-- prod-notes: " in body
+
+
+def test_release_issue_without_pending_notes_has_no_section(tmp_path: Path) -> None:
+    for i, env in enumerate((_notes(tmp_path, NO_PENDING), {"PROD_NOTES": str(tmp_path / "no")})):
+        result, _ = _run(tmp_path / str(i), _finished_milestone(), **env)
+        assert result.returncode == 10, result.stderr
+        body = _release_body(result)
+        assert "Before you deploy" not in body
+        assert "prod-notes" not in body
+
+
+def _release(n: int, body: str = "", ms: str = "M1 Basics") -> dict[str, Any]:
+    return {**_issue(n, "release", title=f"Release {ms.split()[0]} to prod"), "body": body}
+
+
+def _note_acts(result: subprocess.CompletedProcess[str]) -> list[str]:
+    return _calls(result, "gh issue comment") + _calls(result, "gh issue edit")
+
+
+def test_open_release_issue_gets_the_pending_notes_once(tmp_path: Path) -> None:
+    # Only the newest open release issue: a promotion takes everything, so that's the one
+    # Eddie deploys from, and four copies of the same note would be noise.
+    issues = [_release(85), _release(211, "Old body", ms="M4 Sync")]
+    result, _ = _run(tmp_path / "a", _state(issues), **_notes(tmp_path, PROD_NOTES))
+    assert result.returncode == 0, result.stderr
+    acts = _note_acts(result)
+    assert len(acts) == 2, acts
+    comment, edit = acts
+    assert comment.startswith("gh issue comment 211 -R o/r --body ")
+    assert "**Before you deploy**" in comment
+    assert "### Add the admin's older URL (#258)" in comment
+    # The marker goes in the body, which every pass reads anyway, so no pass reads comments.
+    assert edit.startswith("gh issue edit 211 -R o/r --body Old body")
+    marker = edit[edit.index("<!-- prod-notes: ") :]
+
+    # The next pass sees the marker and posts nothing.
+    issues = [_release(85), _release(211, f"Old body\n\n{marker}", ms="M4 Sync")]
+    result, _ = _run(tmp_path / "b", _state(issues), **_notes(tmp_path, PROD_NOTES))
+    assert result.returncode == 0, result.stderr
+    assert _note_acts(result) == []
+
+
+def test_changed_notes_are_posted_again(tmp_path: Path) -> None:
+    stale = "Old body\n\n<!-- prod-notes: 1234 -->"
+    result, _ = _run(tmp_path, _state([_release(211, stale)]), **_notes(tmp_path, PROD_NOTES))
+    assert result.returncode == 0, result.stderr
+    acts = _note_acts(result)
+    assert acts[0].startswith("gh issue comment 211 ")
+    # The old marker is replaced, not stacked.
+    assert acts[1].count("<!-- prod-notes: ") == 1
+    assert "1234" not in acts[1]
+
+
+def test_old_marker_goes_from_a_body_edited_on_the_web(tmp_path: Path) -> None:
+    # The web editor saves CRLF line endings; no stray \r is left where the marker was.
+    stale = "Old body\r\n\r\n<!-- prod-notes: 1234 -->\r\n"
+    result, _ = _run(tmp_path, _state([_release(211, stale)]), **_notes(tmp_path, PROD_NOTES))
+    assert result.returncode == 0, result.stderr
+    (edit,) = _calls(result, "gh issue edit 211")
+    assert edit.startswith("gh issue edit 211 -R o/r --body Old body\n\n<!-- prod-notes: ")
+
+
+def test_no_notes_comment_without_pending_notes(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, _state([_release(211)]), **_notes(tmp_path, NO_PENDING))
+    assert result.returncode == 0, result.stderr
+    assert _note_acts(result) == []
+
+
+def test_the_repos_prod_notes_list_the_admin_host_step(tmp_path: Path) -> None:
+    notes = SCRIPTS.parents[1] / "docs" / "prod-notes.md"
+    result, _ = _run(tmp_path, _finished_milestone(), PROD_NOTES=str(notes))
+    assert result.returncode == 10, result.stderr
+    body = _release_body(result)
+    assert "### Add the admin's older URL to `prod.tfvars` (#258)" in body
+    assert 'admin_extra_hosts = ["admin-<hash>-nw.a.run.app"]' in body
