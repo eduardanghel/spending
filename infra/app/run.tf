@@ -163,11 +163,80 @@ resource "google_cloud_run_v2_job" "migrate" {
   ]
 }
 
-# Scheduler runs this every six hours. The args carry --trigger scheduler, so a
-# manual `gcloud run jobs execute sync` also records trigger=scheduler. That is
-# accepted (spec 4.6). The provider has no description field to say so on the job.
+# POST /sync and a manual `gcloud run jobs execute sync` start this job without
+# overrides, so its runs record trigger=manual (spec 4.12). Neither the API's nor
+# the scheduler's roles/run.invoker allows an args override.
 resource "google_cloud_run_v2_job" "sync" {
   name                = "sync"
+  location            = var.region
+  deletion_protection = false
+
+  template {
+    task_count = 1
+    template {
+      service_account = google_service_account.jobs.email
+      max_retries     = 0
+      timeout         = "1800s"
+      vpc_access {
+        network_interfaces {
+          network    = google_compute_network.spending.id
+          subnetwork = google_compute_subnetwork.run.id
+        }
+        egress = "PRIVATE_RANGES_ONLY"
+      }
+      containers {
+        name    = "app"
+        image   = var.image
+        command = ["python", "-m", "spending.jobrun"]
+        args    = ["sync"]
+        dynamic "env" {
+          for_each = local.job_env
+          content {
+            name  = env.key
+            value = env.value
+          }
+        }
+        env {
+          name = "DJANGO_SECRET_KEY"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.django_secret_key.secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
+      containers {
+        name  = local.proxy_container.name
+        image = local.proxy_container.image
+        args  = local.proxy_container.args
+        resources {
+          limits = { cpu = local.proxy_container.cpu, memory = local.proxy_container.memory }
+        }
+      }
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [
+      client,
+      client_version,
+    ]
+  }
+  depends_on = [
+    google_project_iam_member.sql,
+    google_secret_manager_secret_iam_member.django_secret_key,
+    google_sql_database.spending,
+    google_sql_user.api,
+    google_sql_user.jobs,
+  ]
+}
+
+# Cloud Scheduler starts this copy every six hours instead of `sync`, so only its
+# runs record trigger=scheduler. It differs from `sync` in name and args alone
+# (tests/test_infra_run.py checks), and runs take the same `sync` lock.
+resource "google_cloud_run_v2_job" "sync_scheduled" {
+  name                = "sync-scheduled"
   location            = var.region
   deletion_protection = false
 

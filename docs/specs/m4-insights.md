@@ -549,7 +549,9 @@ where they differ. A `Money` serializer field in `spending/api.py` (glue, no dom
 - The allowance reads the spec's "4/day background allowance" as 4 on-demand runs on top of
   the 4 scheduled ones, with 8 runs a day in all as a backstop. A job started without
   overrides records itself as a `manual` run, so the 8 counts every `sync` run, and a day with
-  extra manual or acceptance runs leaves fewer on demand.
+  extra manual or acceptance runs leaves fewer on demand. Cloud Scheduler starts a copy of the
+  job, `sync-scheduled`, whose args add `--trigger scheduler`, so only scheduled runs carry that
+  label (#181).
 - The schema comes from drf-spectacular. `openapi.yaml` is committed at the repo root, and a test
   regenerates it and fails on any difference. If drf-spectacular doesn't run on Django 6.1
   (R§8), chunk 11 stops and returns `needs_approval`, instead of hand-writing a schema.

@@ -291,8 +291,9 @@ probe).
   `oauth_token`, `time_zone = "Europe/London"`, `sync` on `0 */6 * * *` and `daily` on
   `30 6 * * *`. The scheduler sends an empty body, with no container overrides. The jobs'
   own args are `sync --trigger scheduler` and `daily --trigger scheduler`. A manual
-  `gcloud run jobs execute` therefore also records `scheduler`, which is accepted. The
-  deploy needs no workflow change, because every job takes `var.image`.
+  `gcloud run jobs execute` therefore also records `scheduler`, which is accepted. (Since
+  #181 the scheduler starts a copy, `sync-scheduled`, and `sync`'s args are just `sync`, so
+  on-demand and manual syncs record `manual`.) The deploy needs no workflow change, because every job takes `var.image`.
 
 ### 4.7 IAP admin (`infra/app/iap.tf`, `spending/iap.py`, `spending/urls.py`)
 
