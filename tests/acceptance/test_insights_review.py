@@ -17,6 +17,9 @@ from tests.acceptance.insights_data import (
 )
 from tests.acceptance.test_api_insights import read, retry
 
+# A sync running mid-test could re-run stages over the synthetic rows and change them.
+pytestmark = pytest.mark.usefixtures("sync_lock")
+
 
 def test_review_inbox_on_staging(db_connection: BaseDatabaseWrapper) -> None:
     import datetime as dt
@@ -142,7 +145,6 @@ def test_review_inbox_on_staging(db_connection: BaseDatabaseWrapper) -> None:
         institution.delete()
 
 
-@pytest.mark.usefixtures("sync_lock")
 def test_foreign_review_items_in_reporting_currency_on_staging(
     fetch: Fetch, api_token: str
 ) -> None:
