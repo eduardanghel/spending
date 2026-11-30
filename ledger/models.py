@@ -5,7 +5,7 @@ from typing import Any
 
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
-from django.db import models, transaction
+from django.db import models
 from django.db.models import F, Q
 
 from ledger.domain.country import country_code
@@ -30,8 +30,9 @@ class FlowKind(models.TextChoices):
 class Category(models.Model):
     """Two-level tree. `is_spend=False` keeps a category out of spend totals.
 
-    The depth rule is also a database trigger (migration 0012), so writes that skip
-    `clean()` can't add a third level either."""
+    The depth rule and the rule that a child shares its parent's `is_spend` are also
+    database triggers (migrations 0012 and 0014), so writes that skip `clean()` can't break
+    them either. `manage.py category_check` reports rows from before the triggers that do."""
 
     name = models.CharField(max_length=100)
     parent = models.ForeignKey(
@@ -64,21 +65,21 @@ class Category(models.Model):
             )
         if self.pk is not None and self.children.exclude(is_spend=self.is_spend).exists():
             raise ValidationError(
-                {"is_spend": "Change the children's is_spend first; they disagree with this."}
+                {"is_spend": "Its children disagree; flip the whole branch with a branch action."}
             )
 
     def set_branch_is_spend(self, is_spend: bool) -> None:
         """Flip a top-level category and all its children together.
 
-        `clean()` refuses a half-flipped branch from either side, so this is the one way to
-        change it. Children inherit from the parent, so they can't be flipped on their own.
+        `clean()` and the database (migration 0014) refuse a half-flipped branch from either
+        side, so this is the one way to change it. It is one UPDATE because the database
+        checks once the statement is done, and only the whole branch agrees with itself.
+        Children inherit from the parent, so they can't be flipped on their own.
         """
         if self.parent_id is not None:
             raise ValueError("Children inherit is_spend from their parent; flip the parent.")
-        with transaction.atomic():
-            self.children.update(is_spend=is_spend)
-            self.is_spend = is_spend
-            self.save(update_fields=["is_spend"])
+        Category.objects.filter(Q(pk=self.pk) | Q(parent_id=self.pk)).update(is_spend=is_spend)
+        self.is_spend = is_spend
 
 
 class Trip(models.Model):
