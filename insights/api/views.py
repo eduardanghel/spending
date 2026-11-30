@@ -44,6 +44,14 @@ class SummaryView(APIView):
         ],
         responses=SummarySerializer,
         operation_id="summary",
+        summary="The month at a glance",
+        description=(
+            "Spend, income, money saved or invested, budget progress, top categories and "
+            "spend to the same day last month, in the reporting currency. A budget limit "
+            "keeps its own currency, and one in another currency is marked "
+            "`currency_mismatch`. The counts say how many rows were left out (unconverted "
+            "or pending) or need review."
+        ),
     )
     def get(self, request: Request) -> Response:
         today = timezone.localdate()
@@ -53,7 +61,15 @@ class SummaryView(APIView):
 
 
 class WidgetView(APIView):
-    @extend_schema(responses=WidgetSerializer, operation_id="widget")
+    @extend_schema(
+        responses=WidgetSerializer,
+        operation_id="widget",
+        summary="Widget payload",
+        description=(
+            "A tiny payload for the home-screen widget: this month's spend so far, its "
+            "share of the budget, and the top three categories."
+        ),
+    )
     def get(self, request: Request) -> Response:
         return Response(WidgetSerializer(selectors.widget(timezone.localdate())).data)
 
@@ -65,6 +81,11 @@ class BudgetsView(APIView):
         ],
         responses=BudgetsSerializer,
         operation_id="budgets",
+        summary="Budgets for a month",
+        description=(
+            "Each category's limit and what has been spent against it. Categories with "
+            "spend but no limit come back as `unbudgeted`."
+        ),
     )
     def get(self, request: Request) -> Response:
         today = timezone.localdate()
@@ -81,6 +102,12 @@ class ReviewView(APIView):
         ],
         responses=ReviewPageSerializer,
         operation_id="review",
+        summary="Review inbox",
+        description=(
+            "Things to confirm or correct: transactions flagged for review "
+            "(`kind` says why), new subscriptions and subscription price rises. `count` is "
+            "the whole inbox, for the badge."
+        ),
     )
     def get(self, request: Request) -> Response:
         limit = KeysetPagination().get_limit(request)
@@ -110,6 +137,12 @@ class NetWorthView(APIView):
         ],
         responses=NetWorthSerializer,
         operation_id="net_worth",
+        summary="Net worth over time",
+        description=(
+            "A series ending today, daily up to a year and weekly (Sundays plus today) "
+            "beyond, plus the latest breakdown by account type and by country, in the "
+            "reporting currency."
+        ),
     )
     def get(self, request: Request) -> Response:
         range_key = request.query_params.get("range", "1m")
@@ -120,13 +153,30 @@ class NetWorthView(APIView):
 
 
 class DebtsView(APIView):
-    @extend_schema(responses=DebtSerializer(many=True), operation_id="debts")
+    @extend_schema(
+        responses=DebtSerializer(many=True),
+        operation_id="debts",
+        summary="Debts",
+        description=(
+            "Each active card or loan with a balance: what is owed, its terms and promo end "
+            "date, and a payoff "
+            "projection. `promo_warning` is set when a promo rate ends within 60 days."
+        ),
+    )
     def get(self, request: Request) -> Response:
         return Response(DebtSerializer(selectors.debts(timezone.localdate()), many=True).data)
 
 
 class SubscriptionsView(APIView):
-    @extend_schema(responses=SubscriptionSerializer(many=True), operation_id="subscriptions")
+    @extend_schema(
+        responses=SubscriptionSerializer(many=True),
+        operation_id="subscriptions",
+        summary="Subscriptions",
+        description=(
+            "Detected recurring payments with their typical amount, interval, status and "
+            "monthly equivalent."
+        ),
+    )
     def get(self, request: Request) -> Response:
         return Response(SubscriptionSerializer(selectors.subscriptions_list(), many=True).data)
 
@@ -144,6 +194,11 @@ class SpendingView(APIView):
         ],
         responses=SpendingSerializer,
         operation_id="spending",
+        summary="Spend by merchant or country",
+        description=(
+            "The month's spend grouped by merchant or by country, largest first. The groups "
+            "add up to `total`."
+        ),
     )
     def get(self, request: Request) -> Response:
         today = timezone.localdate()

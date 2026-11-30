@@ -61,6 +61,12 @@ class AppleSignInView(_Anonymous):
         responses={200: _TOKEN_PAIR, 401: _REFUSAL},
         auth=[],
         operation_id="auth_apple",
+        summary="Sign in with Apple",
+        description=(
+            "Exchanges an Apple identity token and its nonce for our own tokens: a 15-minute "
+            "access JWT and a 30-day refresh token. Only allowlisted Apple users get in. "
+            "No access token is needed. A refusal never says why."
+        ),
     )
     def post(self, request: Request) -> Response:
         identity_token, nonce = (_field(request.data, n) for n in ("identity_token", "nonce"))
@@ -78,6 +84,12 @@ class RefreshView(_Anonymous):
         responses={200: _TOKEN_PAIR, 401: _REFUSAL},
         auth=[],
         operation_id="auth_refresh",
+        summary="Swap a refresh token for a new pair",
+        description=(
+            "Returns a fresh access token and a new refresh token. The old refresh token "
+            "stops working, and reusing it revokes the whole sign-in. No access token is "
+            "needed."
+        ),
     )
     def post(self, request: Request) -> Response:
         token = _field(request.data, "refresh")
@@ -95,6 +107,11 @@ class LogoutView(_Anonymous):
         responses={204: OpenApiResponse(description="Logged out")},
         auth=[],
         operation_id="auth_logout",
+        summary="Log out",
+        description=(
+            "Revokes the sign-in the refresh token belongs to. It answers 204 even for an "
+            "unknown token, so it gives nothing away. No access token is needed."
+        ),
     )
     def post(self, request: Request) -> Response:
         token = _field(request.data, "refresh")
@@ -109,6 +126,8 @@ class MeView(APIView):
     @extend_schema(
         responses=inline_serializer("Me", {"user": serializers.IntegerField()}),
         operation_id="me",
+        summary="Who the access token belongs to",
+        description="Returns the signed-in user's id. Handy for checking a token still works.",
     )
     def get(self, request: Request) -> Response:
         return Response({"user": request.user.pk})

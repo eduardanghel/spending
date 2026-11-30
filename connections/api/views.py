@@ -8,6 +8,14 @@ from connections.api.serializers import ConnectionHealthSerializer
 
 
 class ConnectionsView(APIView):
-    @extend_schema(responses=ConnectionHealthSerializer(many=True), operation_id="connections")
+    @extend_schema(
+        responses=ConnectionHealthSerializer(many=True),
+        operation_id="connections",
+        summary="Connection health",
+        description=(
+            "One entry per bank or provider link: its status, when it last synced, when its "
+            "consent expires, and the code of its last error, if any."
+        ),
+    )
     def get(self, request: Request) -> Response:
         return Response(ConnectionHealthSerializer(selectors.connection_health(), many=True).data)

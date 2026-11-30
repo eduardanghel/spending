@@ -6,6 +6,10 @@ paths:
   /api/v1/auth/apple:
     post:
       operationId: auth_apple
+      description: 'Exchanges an Apple identity token and its nonce for our own tokens:
+        a 15-minute access JWT and a 30-day refresh token. Only allowlisted Apple
+        users get in. No access token is needed. A refusal never says why.'
+      summary: Sign in with Apple
       tags:
       - auth
       requestBody:
@@ -36,6 +40,9 @@ paths:
   /api/v1/auth/logout:
     post:
       operationId: auth_logout
+      description: Revokes the sign-in the refresh token belongs to. It answers 204
+        even for an unknown token, so it gives nothing away. No access token is needed.
+      summary: Log out
       tags:
       - auth
       requestBody:
@@ -56,6 +63,9 @@ paths:
   /api/v1/auth/me:
     get:
       operationId: me
+      description: Returns the signed-in user's id. Handy for checking a token still
+        works.
+      summary: Who the access token belongs to
       tags:
       - auth
       security:
@@ -70,6 +80,10 @@ paths:
   /api/v1/auth/refresh:
     post:
       operationId: auth_refresh
+      description: Returns a fresh access token and a new refresh token. The old refresh
+        token stops working, and reusing it revokes the whole sign-in. No access token
+        is needed.
+      summary: Swap a refresh token for a new pair
       tags:
       - auth
       requestBody:
@@ -100,6 +114,9 @@ paths:
   /api/v1/budgets:
     get:
       operationId: budgets
+      description: Each category's limit and what has been spent against it. Categories
+        with spend but no limit come back as `unbudgeted`.
+      summary: Budgets for a month
       parameters:
       - in: query
         name: month
@@ -120,6 +137,9 @@ paths:
   /api/v1/connections:
     get:
       operationId: connections
+      description: 'One entry per bank or provider link: its status, when it last
+        synced, when its consent expires, and the code of its last error, if any.'
+      summary: Connection health
       tags:
       - connections
       security:
@@ -136,6 +156,10 @@ paths:
   /api/v1/debts:
     get:
       operationId: debts
+      description: 'Each active card or loan with a balance: what is owed, its terms
+        and promo end date, and a payoff projection. `promo_warning` is set when a
+        promo rate ends within 60 days.'
+      summary: Debts
       tags:
       - debts
       security:
@@ -152,6 +176,10 @@ paths:
   /api/v1/net-worth:
     get:
       operationId: net_worth
+      description: A series ending today, daily up to a year and weekly (Sundays plus
+        today) beyond, plus the latest breakdown by account type and by country, in
+        the reporting currency.
+      summary: Net worth over time
       parameters:
       - in: query
         name: range
@@ -177,6 +205,10 @@ paths:
   /api/v1/review:
     get:
       operationId: review
+      description: 'Things to confirm or correct: transactions flagged for review
+        (`kind` says why), new subscriptions and subscription price rises. `count`
+        is the whole inbox, for the badge.'
+      summary: Review inbox
       parameters:
       - in: query
         name: cursor
@@ -202,6 +234,9 @@ paths:
   /api/v1/spending:
     get:
       operationId: spending
+      description: The month's spend grouped by merchant or by country, largest first.
+        The groups add up to `total`.
+      summary: Spend by merchant or country
       parameters:
       - in: query
         name: by
@@ -230,6 +265,9 @@ paths:
   /api/v1/subscriptions:
     get:
       operationId: subscriptions
+      description: Detected recurring payments with their typical amount, interval,
+        status and monthly equivalent.
+      summary: Subscriptions
       tags:
       - subscriptions
       security:
@@ -246,6 +284,12 @@ paths:
   /api/v1/summary:
     get:
       operationId: summary
+      description: Spend, income, money saved or invested, budget progress, top categories
+        and spend to the same day last month, in the reporting currency. A budget
+        limit keeps its own currency, and one in another currency is marked `currency_mismatch`.
+        The counts say how many rows were left out (unconverted or pending) or need
+        review.
+      summary: The month at a glance
       parameters:
       - in: query
         name: month
@@ -266,6 +310,12 @@ paths:
   /api/v1/transactions:
     get:
       operationId: transactions
+      description: Newest first, 50 a page by default (`limit` up to 100), paged with
+        `cursor`. Filter by category, account or trip. `q` searches the merchant and
+        the description, though the description itself is never sent. Each row has
+        the amount in its account's currency, in the reporting currency, and as originally
+        charged.
+      summary: List transactions
       parameters:
       - in: query
         name: account
@@ -321,6 +371,8 @@ paths:
   /api/v1/trips:
     get:
       operationId: trips
+      description: Every trip, newest first, with its spend in the reporting currency.
+      summary: List trips
       tags:
       - trips
       security:
@@ -337,6 +389,9 @@ paths:
   /api/v1/widget:
     get:
       operationId: widget
+      description: 'A tiny payload for the home-screen widget: this month''s spend
+        so far, its share of the budget, and the top three categories.'
+      summary: Widget payload
       tags:
       - widget
       security:
