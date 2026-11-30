@@ -73,7 +73,12 @@ class CategoryAdmin(admin.ModelAdmin[Category]):
         self, request: HttpRequest, queryset: QuerySet[Category], *, is_spend: bool
     ) -> None:
         """A selected child stands for its parent, because a branch flips as one."""
-        count = set_branch_is_spend(list(queryset.values_list("id", flat=True)), is_spend=is_spend)
+        ids = list(queryset.values_list("id", flat=True))
+        try:
+            count = set_branch_is_spend(ids, is_spend=is_spend)
+        except ValidationError as error:
+            self.message_user(request, " ".join(error.messages), level=messages.ERROR)
+            return
         word = "spend" if is_spend else "not spend"
         self.message_user(request, f"Marked {count} branch{'es' if count != 1 else ''} as {word}.")
 

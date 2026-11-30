@@ -12,6 +12,7 @@ from django.db import connection
 
 from ledger.models import Category
 from ledger.selectors import CategoryTreeProblems, category_tree_problems
+from ledger.services.categories import check_category_tree
 
 pytestmark = pytest.mark.django_db
 
@@ -44,3 +45,16 @@ def test_breaks_are_counted_and_fail_the_command() -> None:
     with pytest.raises(CommandError, match="1 third-level, 2 is_spend mismatch"):
         call_command("category_check", stdout=out)
     assert out.getvalue().splitlines() == ["third_level=1 is_spend_mismatch=2"]
+
+
+@pytest.mark.usefixtures("no_triggers")
+def test_the_service_counts_a_seeded_bad_tree() -> None:
+    top = Category.objects.create(name="Service Top", is_spend=True)
+    child = Category.objects.create(name="Service Child", parent=top, is_spend=True)
+    grandchild = Category.objects.create(name="Service Grandchild", parent=child, is_spend=False)
+    Category.objects.create(name="Service Great", parent=grandchild, is_spend=False)
+    Category.objects.create(name="Service Odd", parent=top, is_spend=False)
+
+    # Both deeper rows are third level or below. The grandchild and the odd child
+    # disagree with their parents; the great-grandchild agrees with its own.
+    assert check_category_tree() == CategoryTreeProblems(third_level=2, is_spend_mismatch=2)
