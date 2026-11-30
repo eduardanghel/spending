@@ -26,6 +26,7 @@ from tests.factories import (
     TransactionFactory,
     TransferPairFactory,
 )
+from tests.rowlocks import backend_pid, wait_until_blocked
 
 pytestmark = pytest.mark.django_db
 
@@ -646,10 +647,14 @@ def test_linking_clears_the_transfer_item_on_a_row_locked_as_refund() -> None:
 def test_admin_edit_and_refunds_run_on_one_purchase_both_finish(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The edit holds the purchase, about to lock its refund, when the run starts. The run
+    locks the purchase before the refund, so it waits with nothing held. Were the refund
+    locked first, the run would hold it and wait for the purchase, which the edit holds
+    while it waits for the refund."""
     import threading
 
-    import ledger.services.refunds as stage
     from ledger.services import review
+    from ledger.services.refunds import follow_purchases as real_follow
 
     a = _account()
     purchase = _purchase(a)
@@ -663,38 +668,37 @@ def test_admin_edit_and_refunds_run_on_one_purchase_both_finish(
     )
     RefundLink.objects.create(refund_txn=refund, original_txn=purchase, method="auto")
     household = _category("Household")
-    edited = threading.Event()
+    stage_pid = backend_pid()
+    holding = threading.Event()
     failures: list[BaseException] = []
+
+    def follow_once_the_run_waits(*args: Any, **kwargs: Any) -> Any:
+        # In the edit, holding the purchase: let the run start, and go on once it is stuck.
+        holding.set()
+        wait_until_blocked(stage_pid)
+        return real_follow(*args, **kwargs)
+
+    monkeypatch.setattr(review, "follow_purchases", follow_once_the_run_waits)
 
     def edit() -> None:
         try:
             # What TransactionAdmin.save_model does for a new category on the purchase.
             review.edit_transaction(purchase.id, {"category_id": household.id})
-            edited.set()
         except BaseException as exc:  # reported by the main thread
             failures.append(exc)
         finally:
+            holding.set()
             connection.close()
 
-    from ledger.domain.refunds import link_refunds as real
-
     editor = threading.Thread(target=edit)
-
-    def link_during_edit(*args: Any, **kwargs: Any) -> Any:
-        if not editor.is_alive() and not edited.is_set() and not failures:
-            # The edit locks the purchase, then the refunds that follow it.
-            editor.start()
-            edited.wait(1)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(stage, "link_refunds", link_during_edit)
+    editor.start()
+    assert holding.wait(10), failures
     link_window(StageContext())
     editor.join(10)
+    assert not editor.is_alive()
     assert not failures
-    assert edited.is_set()
     assert _fresh(purchase).category_id == household.id
-    # The edit landed after the run, or the run read the edited purchase: either way the
-    # refund nets in the purchase's new category.
+    # The run read the edited purchase, so the refund nets in its new category.
     assert _fresh(refund).category_id == household.id
     assert RefundLink.objects.get().original_txn_id == purchase.id
 
