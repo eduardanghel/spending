@@ -195,7 +195,8 @@ paths:
       operationId: debts
       description: 'Each active card or loan with a balance: what is owed, its terms
         and promo end date, and a payoff projection. `promo_warning` is set when a
-        promo rate ends within 60 days.'
+        promo rate ends within 60 days. Each amount also comes in the reporting currency
+        at the current rate (null when there is no rate, which `unconverted` counts).'
       summary: Debts
       tags:
       - debts
@@ -273,8 +274,10 @@ paths:
       operationId: review
       description: 'Things to confirm or correct: transactions flagged for review
         (`kind` says why), new subscriptions and subscription price rises. `count`
-        is the whole inbox, for the badge. A malformed `cursor` or `limit` answers
-        400; start the list again without a cursor.'
+        is the whole inbox, for the badge. Each item''s `amount_reporting` is null
+        when it has no rate yet, and `unconverted` counts those across the whole inbox.
+        A malformed `cursor` or `limit` answers 400; start the list again without
+        a cursor.'
       summary: Review inbox
       parameters:
       - in: query
@@ -367,7 +370,8 @@ paths:
     get:
       operationId: subscriptions
       description: Detected recurring payments with their typical amount, interval,
-        status and monthly equivalent.
+        status and monthly equivalent, each also in the reporting currency at the
+        current rate (null when there is no rate, which `unconverted` counts).
       summary: Subscriptions
       tags:
       - subscriptions
@@ -864,12 +868,22 @@ components:
           - $ref: '#/components/schemas/Money'
           nullable: true
           readOnly: true
+        owed_reporting:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
         terms:
           allOf:
           - $ref: '#/components/schemas/DebtTerms'
           nullable: true
           readOnly: true
         monthly_payment:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        monthly_payment_reporting:
           allOf:
           - $ref: '#/components/schemas/Money'
           nullable: true
@@ -881,14 +895,21 @@ components:
           readOnly: true
         promo_warning:
           type: boolean
+        unconverted:
+          type: integer
+          description: How many of this line's amounts have no reporting-currency
+            value yet.
       required:
       - account_id
       - monthly_payment
+      - monthly_payment_reporting
       - name
       - owed
+      - owed_reporting
       - projection
       - promo_warning
       - terms
+      - unconverted
     DebtProjection:
       type: object
       properties:
@@ -909,11 +930,23 @@ components:
           - $ref: '#/components/schemas/Money'
           nullable: true
           readOnly: true
+        balance_at_promo_end_reporting:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+        total_interest_reporting:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
       required:
       - balance_at_promo_end
+      - balance_at_promo_end_reporting
       - months
       - payoff_on
       - total_interest
+      - total_interest_reporting
     DebtTerms:
       type: object
       properties:
@@ -936,9 +969,15 @@ components:
           - $ref: '#/components/schemas/Money'
           nullable: true
           readOnly: true
+        min_payment_reporting:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
       required:
       - apr
       - min_payment
+      - min_payment_reporting
       - promo_apr
       - promo_ends_on
     DeviceRegistration:
@@ -1160,6 +1199,13 @@ components:
           - $ref: '#/components/schemas/Money'
           nullable: true
           readOnly: true
+        amount_reporting:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+          description: The amount in the reporting currency; null when there is no
+            rate yet.
         suggestion_id:
           type: integer
           nullable: true
@@ -1170,6 +1216,7 @@ components:
           nullable: true
       required:
       - amount
+      - amount_reporting
       - confidence
       - created
       - id
@@ -1183,6 +1230,10 @@ components:
       properties:
         count:
           type: integer
+        unconverted:
+          type: integer
+          description: Items in the whole inbox with no reporting-currency amount
+            yet.
         next:
           type: string
           format: uri
@@ -1195,6 +1246,7 @@ components:
       - count
       - next
       - results
+      - unconverted
     ReviewResolve:
       type: object
       description: |-
@@ -1284,15 +1336,36 @@ components:
           readOnly: true
           description: 'Approximate: typical amount x 30 / interval_days, rounded
             down (30-day month).'
+        typical_reporting:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+          description: The typical amount in the reporting currency at the current
+            rate; null when there is no rate.
+        monthly_equivalent_reporting:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
+          description: The monthly equivalent in the reporting currency at the current
+            rate; null when there is no rate.
+        unconverted:
+          type: integer
+          description: How many of this line's amounts have no reporting-currency
+            value yet.
       required:
       - id
       - interval_days
       - last_seen
       - merchant
       - monthly_equivalent
+      - monthly_equivalent_reporting
       - price_rise_pending
       - status
       - typical
+      - typical_reporting
+      - unconverted
     SubscriptionEditStatusEnum:
       enum:
       - dismissed

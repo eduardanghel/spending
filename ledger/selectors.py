@@ -7,9 +7,9 @@ transactions we hold between two snapshots.
 
 from calendar import monthrange
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.conf import settings
@@ -17,6 +17,7 @@ from django.db.models import Q, QuerySet
 
 from connections.models import Account, BalanceSnapshot
 from ledger.domain.country import country_name
+from ledger.domain.fx import MAX_AGE_DAYS
 from ledger.domain.rules import fold
 from ledger.domain.totals import (
     BOOKED,
@@ -27,7 +28,7 @@ from ledger.domain.totals import (
     spend_by_key,
     totals,
 )
-from ledger.models import FlowKind, Transaction, Trip
+from ledger.models import FlowKind, FxRate, Transaction, Trip
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,6 +224,7 @@ class ReviewRow:
     review_reason: str  # blank when only the category is waiting
     suggestion_id: int | None
     confidence: Decimal | None
+    amount_reporting: int | None  # None until converted into the current reporting currency
 
 
 def review_rows() -> list[ReviewRow]:
@@ -236,12 +238,43 @@ def review_rows() -> list[ReviewRow]:
         "review_reason",
         "category_suggestion_id",
         "category_confidence",
+        "amount_reporting",
+        "reporting_currency",
     )
-    return [ReviewRow(*row) for row in rows]
+    reporting = settings.REPORTING_CURRENCY
+    # A row converted into an old reporting currency reads as unconverted, as in totals.
+    return [ReviewRow(*row[:-2], row[-2] if row[-1] == reporting else None) for row in rows]
 
 
 def review_row_count() -> int:
     return Transaction.objects.filter(_WAITING).count()
+
+
+def current_rates(currencies: Collection[str], today: date) -> dict[str, Decimal]:
+    """The newest cached rate into the reporting currency for each of `currencies`.
+
+    For amounts that belong to no single day, such as a subscription's typical charge or a
+    debt projection. A rate counts if it is dated on or before `today` and at most
+    `MAX_AGE_DAYS` older, as for a row booked today. A currency with none is left out, and
+    so is the reporting currency itself, which needs no rate.
+    """
+    reporting = settings.REPORTING_CURRENCY
+    wanted = set(currencies) - {reporting}
+    if not wanted:
+        return {}
+    rows = (
+        FxRate.objects.filter(
+            quote_currency=reporting,
+            currency__in=wanted,
+            date__range=(today - timedelta(days=MAX_AGE_DAYS), today),
+        )
+        .order_by("currency", "-date")
+        .values_list("currency", "rate")
+    )
+    rates: dict[str, Decimal] = {}
+    for currency, rate in rows:
+        rates.setdefault(currency, rate)
+    return rates
 
 
 def spend_on(day: date, currency: str) -> list[tuple[str, int]]:

@@ -42,13 +42,54 @@ def test_subscription_monthly_equivalent_integer(api_client: CheckedClient) -> N
         "status",
         "price_rise_pending",
         "monthly_equivalent",
+        "typical_reporting",
+        "monthly_equivalent_reporting",
+        "unconverted",
     }
     assert first["typical"] == {"amount": 1000, "currency": "GBP"}
+    # Already in the reporting currency: the same numbers, and nothing unconverted.
+    assert first["typical_reporting"] == first["typical"]
+    assert first["monthly_equivalent_reporting"] == first["monthly_equivalent"]
+    assert first["unconverted"] == 0
     assert first["monthly_equivalent"] == {"amount": 4285, "currency": "GBP"}
     assert first["price_rise_pending"] is True
     assert first["last_seen"] == "2026-11-01"
     assert body[1]["monthly_equivalent"]["amount"] == 329
     assert body[2]["monthly_equivalent"]["amount"] == 3000
+
+
+def test_foreign_subscription_in_the_reporting_currency(api_client: CheckedClient) -> None:
+    from decimal import Decimal
+
+    from django.utils import timezone
+
+    from ledger.models import FxRate
+
+    today = timezone.localdate()
+    FxRate.objects.create(date=today, currency="EUR", quote_currency="GBP", rate=Decimal("0.85"))
+    for merchant, currency in [("away", "EUR"), ("francs", "CHF")]:
+        Subscription.objects.create(
+            merchant=merchant,
+            interval_days=14,
+            typical_amount=1250,
+            currency=currency,
+            last_seen=today,
+            status="active",
+        )
+
+    away, francs = api_client.get("/api/v1/subscriptions").json()
+
+    assert away["typical"] == {"amount": 1250, "currency": "EUR"}
+    # 12.50 EUR at 0.85 is 1062.5p, which rounds half-even to 1062p.
+    assert away["typical_reporting"] == {"amount": 1062, "currency": "GBP"}
+    # The monthly equivalent is 1250 * 30 // 14 = 2678 cents, converted once: 2276.3p.
+    assert away["monthly_equivalent"] == {"amount": 2678, "currency": "EUR"}
+    assert away["monthly_equivalent_reporting"] == {"amount": 2276, "currency": "GBP"}
+    assert away["unconverted"] == 0
+    # No CHF rate at all: both reporting amounts are null, and the line says so.
+    assert francs["typical_reporting"] is None
+    assert francs["monthly_equivalent_reporting"] is None
+    assert francs["unconverted"] == 2
 
 
 def _account() -> Account:

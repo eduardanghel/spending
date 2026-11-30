@@ -140,7 +140,13 @@ def test_debts_payload(api_client: CheckedClient) -> None:
         "promo_apr": "0.000",
         "promo_ends_on": "2026-12-15",
         "min_payment": {"amount": 5000, "currency": "GBP"},
+        "min_payment_reporting": {"amount": 5000, "currency": "GBP"},
     }
+    assert card_line["owed_reporting"] == card_line["owed"]
+    assert card_line["monthly_payment_reporting"] == card_line["monthly_payment"]
+    assert card_line["unconverted"] == 0
+    assert bare_line["owed_reporting"] == bare_line["owed"]
+    assert bare_line["monthly_payment_reporting"] is None
     assert card_line["monthly_payment"] == {"amount": 30000, "currency": "GBP"}
     assert card_line["promo_warning"] is True
     projection = card_line["projection"]
@@ -155,5 +161,57 @@ def test_debts_payload(api_client: CheckedClient) -> None:
         "months": expected.months,
         "balance_at_promo_end": {"amount": expected.balance_at_promo_end, "currency": "GBP"},
         "total_interest": {"amount": expected.total_interest, "currency": "GBP"},
+        "balance_at_promo_end_reporting": {
+            "amount": expected.balance_at_promo_end,
+            "currency": "GBP",
+        },
+        "total_interest_reporting": {"amount": expected.total_interest, "currency": "GBP"},
     }
     assert expected.months == 8
+
+
+def test_foreign_debt_payload_has_reporting_amounts(api_client: CheckedClient) -> None:
+    from ledger.domain.fx import to_reporting
+    from ledger.models import FxRate
+
+    FxRate.objects.create(
+        date=dt.date(2026, 11, 27), currency="EUR", quote_currency="GBP", rate=Decimal("0.85")
+    )
+    card = _account("Euro Card", "card")
+    Account.objects.filter(id=card.id).update(currency="EUR")
+    for as_of, amount in [
+        (dt.date(2026, 7, 31), -300000),
+        (dt.date(2026, 8, 31), -270000),
+        (dt.date(2026, 9, 30), -240000),
+        (dt.date(2026, 10, 31), -210000),
+    ]:
+        BalanceSnapshot.objects.create(account=card, as_of=as_of, amount=amount, currency="EUR")
+    DebtTerms.objects.create(
+        account=card,
+        currency="EUR",
+        apr=Decimal("24.900"),
+        promo_apr=Decimal("0.000"),
+        promo_ends_on=dt.date(2026, 12, 15),
+        min_payment=5001,
+    )
+
+    [line] = api_client.get("/api/v1/debts").json()
+
+    def gbp(amount: int) -> dict[str, object]:
+        return {"amount": amount, "currency": "GBP"}
+
+    assert line["owed"] == {"amount": 210000, "currency": "EUR"}
+    assert line["owed_reporting"] == gbp(178500)
+    assert line["monthly_payment_reporting"] == gbp(25500)
+    # 50.01 EUR at 0.85 is 4250.85 pence: rounded once, half-even, to 4251.
+    assert line["terms"]["min_payment"] == {"amount": 5001, "currency": "EUR"}
+    assert line["terms"]["min_payment_reporting"] == gbp(4251)
+    projection = line["projection"]
+    rates = {"EUR": Decimal("0.85")}
+    for name in ("balance_at_promo_end", "total_interest"):
+        original = projection[name]
+        assert original["currency"] == "EUR"
+        want = to_reporting(original["amount"], "EUR", rates, "GBP")
+        assert want is not None
+        assert projection[f"{name}_reporting"] == gbp(want)
+    assert line["unconverted"] == 0

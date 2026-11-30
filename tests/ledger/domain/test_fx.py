@@ -104,3 +104,42 @@ def test_card_amount_is_none_without_a_usable_original() -> None:
 
 def test_card_amount_is_none_when_the_original_is_zero() -> None:
     assert card_amount(Money(-2000, "CHF"), Money(0, "GBP"), "GBP") is None
+
+
+# --- to_reporting: a derived amount into the reporting currency -------------------------
+
+
+def test_to_reporting_same_currency_needs_no_rate() -> None:
+    from ledger.domain.fx import to_reporting
+
+    assert to_reporting(-1234, "GBP", {}, "GBP") == -1234
+
+
+def test_to_reporting_foreign_converts_once_half_even() -> None:
+    from ledger.domain.fx import to_reporting
+
+    # 1.25 EUR at 0.85 is 1.0625 GBP: 106.25p rounds half-even to 106p, not 107p.
+    assert to_reporting(125, "EUR", {"EUR": Decimal("0.85")}, "GBP") == 106
+    # 1.35 EUR at 0.85 is 114.75p, which rounds half-even up to 115p.
+    assert to_reporting(135, "EUR", {"EUR": Decimal("0.85")}, "GBP") == 115
+    assert to_reporting(-135, "EUR", {"EUR": Decimal("0.85")}, "GBP") == -115
+
+
+def test_to_reporting_respects_minor_unit_exponents() -> None:
+    from ledger.domain.fx import to_reporting
+
+    # 1000 JPY (no minor unit) at 0.0052 GBP per yen is 5.20 GBP.
+    assert to_reporting(1000, "JPY", {"JPY": Decimal("0.0052")}, "GBP") == 520
+
+
+def test_to_reporting_without_a_rate_is_none() -> None:
+    from ledger.domain.fx import to_reporting
+
+    assert to_reporting(999, "CHF", {"EUR": Decimal("0.85")}, "GBP") is None
+
+
+def test_to_reporting_of_nothing_is_nothing() -> None:
+    from ledger.domain.fx import to_reporting
+
+    assert to_reporting(None, "GBP", {}, "GBP") is None
+    assert to_reporting(None, "EUR", {"EUR": Decimal("0.85")}, "GBP") is None

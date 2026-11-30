@@ -4,7 +4,18 @@ accepts the new charge's size, on the deployed stack."""
 import datetime as dt
 import uuid
 
+import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
+
+from tests.acceptance.conftest import Fetch
+from tests.acceptance.insights_data import (
+    ensure_current_rate,
+    foreign_currency,
+    in_reporting,
+    synthetic_account,
+    synthetic_subscription,
+)
+from tests.acceptance.test_api_insights import read, retry
 
 
 def test_subscription_detected_on_staging(db_connection: BaseDatabaseWrapper) -> None:
@@ -120,3 +131,38 @@ def test_subscription_detected_on_staging(db_connection: BaseDatabaseWrapper) ->
         Account.objects.filter(connection__institution=institution).delete()
         Connection.objects.filter(institution=institution).delete()
         institution.delete()
+
+
+@pytest.mark.usefixtures("sync_lock")
+def test_foreign_subscription_in_reporting_currency_on_staging(
+    fetch: Fetch, api_token: str
+) -> None:
+    from django.utils import timezone
+
+    from insights.models import Subscription
+
+    currency = foreign_currency()
+    ensure_current_rate(currency)
+    with (
+        synthetic_account("Foreign Subscription", currency=currency) as account,
+        synthetic_subscription(
+            account,
+            interval_days=14,
+            typical_amount=1250,
+            status=Subscription.Status.ACTIVE,
+            last_seen=timezone.localdate(),
+        ) as subscription,
+    ):
+
+        def check() -> None:
+            body = read(fetch, api_token, "/api/v1/subscriptions")
+            line = next((s for s in body if s["id"] == subscription.id), None)
+            assert line is not None, "the subscription is missing from /subscriptions"
+            assert line["typical"] == {"amount": 1250, "currency": currency}
+            assert line["typical_reporting"] == in_reporting(1250, currency)
+            # 1250 * 30 // 14, then converted once.
+            assert line["monthly_equivalent"] == {"amount": 2678, "currency": currency}
+            assert line["monthly_equivalent_reporting"] == in_reporting(2678, currency)
+            assert line["unconverted"] == 0
+
+        retry(check)

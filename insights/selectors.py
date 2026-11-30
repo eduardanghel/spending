@@ -8,6 +8,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db.models import Max, Min, Q
+from django.utils import timezone
 
 from connections.models import Account, BalanceSnapshot
 from insights.domain import debt, subscriptions
@@ -23,6 +24,7 @@ from insights.domain.networth import (
 )
 from insights.models import Budget, Subscription
 from ledger import selectors as ledger_selectors
+from ledger.domain.fx import to_reporting
 from ledger.domain.totals import (
     CategoryRow,
     Totals,
@@ -127,12 +129,22 @@ class DebtLine:
     monthly_payment: int | None
     projection: Projection | None
     promo_warning: bool
+    # Each amount above in `reporting_currency` at the current rate: None when the amount
+    # is unknown or there is no rate. `unconverted` counts the ones missing for want of a rate.
+    reporting_currency: str
+    owed_reporting: int | None
+    monthly_payment_reporting: int | None
+    min_payment_reporting: int | None
+    balance_at_promo_end_reporting: int | None
+    total_interest_reporting: int | None
+    unconverted: int
 
 
 def debts(today: date, *, account_ids: Collection[int] | None = None) -> list[DebtLine]:
     """Active cards and loans with a balance, with payoff projections where terms are known.
 
-    Amounts are in each account's own currency. The monthly payment is the average paydown
+    Amounts are in each account's own currency, and each is also converted once into the
+    reporting currency at the current rate. The monthly payment is the average paydown
     over the last three complete months, or the minimum payment when there is no history.
     """
     accounts = Account.objects.filter(
@@ -147,8 +159,11 @@ def debts(today: date, *, account_ids: Collection[int] | None = None) -> list[De
     ).values_list("account_id", "as_of", "amount"):
         by_account.setdefault(account_id, []).append((as_of, amount))
     ends = debt.month_ends(today)
+    listed = list(accounts)
+    reporting = settings.REPORTING_CURRENCY
+    rates = ledger_selectors.current_rates({a.currency for a in listed}, today)
     lines: list[DebtLine] = []
-    for account in accounts:
+    for account in listed:
         points = by_account.get(account.id)
         latest = debt.carried(points, today) if points else None
         if latest is None:
@@ -158,6 +173,15 @@ def debts(today: date, *, account_ids: Collection[int] | None = None) -> list[De
         row = getattr(account, "debt_terms", None)
         terms = row.as_terms() if row else None
         payment = debt.repayment(month_end_owed, terms.min_payment if terms else None)
+        projection = debt.project(owed, terms, payment, today=today) if terms else None
+        originals = (
+            owed,
+            payment,
+            terms.min_payment if terms else None,
+            projection.balance_at_promo_end if projection else None,
+            projection.total_interest if projection else None,
+        )
+        converted = [to_reporting(v, account.currency, rates, reporting) for v in originals]
         lines.append(
             DebtLine(
                 account_id=account.id,
@@ -166,8 +190,15 @@ def debts(today: date, *, account_ids: Collection[int] | None = None) -> list[De
                 owed=owed,
                 terms=terms,
                 monthly_payment=payment,
-                projection=debt.project(owed, terms, payment, today=today) if terms else None,
+                projection=projection,
                 promo_warning=terms is not None and debt.promo_warning(terms, today),
+                reporting_currency=reporting,
+                owed_reporting=converted[0],
+                monthly_payment_reporting=converted[1],
+                min_payment_reporting=converted[2],
+                balance_at_promo_end_reporting=converted[3],
+                total_interest_reporting=converted[4],
+                unconverted=_unconverted(*zip(originals, converted, strict=True)),
             )
         )
     return lines
@@ -283,6 +314,8 @@ class ReviewItem:
     """One thing waiting on Eddie. `id` is opaque to callers: `txn:<id>` or `sub:<id>`.
 
     `amount` is signed minor units of `currency`; a subscription's is negative (money out).
+    `amount_reporting` is the same in `reporting_currency`, or None when there is no rate:
+    a transaction's as the FX stage stored it, a subscription's at the current rate.
     """
 
     id: str
@@ -295,6 +328,8 @@ class ReviewItem:
     currency: str
     suggestion_id: int | None
     confidence: Decimal | None
+    amount_reporting: int | None
+    reporting_currency: str
 
 
 SortKey = tuple[int, str, int]
@@ -337,7 +372,7 @@ def new_charge_size(sub: Subscription) -> int:
     return sub.typical_amount if size is None else size
 
 
-def _subscription_item(sub: Subscription) -> ReviewItem:
+def _subscription_item(sub: Subscription, rates: dict[str, Decimal]) -> ReviewItem:
     if sub.price_rise_pending:
         kind, created = "subscription_price", sub.price_rise_on or sub.last_seen
         size = new_charge_size(sub)
@@ -355,10 +390,12 @@ def _subscription_item(sub: Subscription) -> ReviewItem:
         currency=sub.currency,
         suggestion_id=None,
         confidence=None,
+        amount_reporting=to_reporting(-size, sub.currency, rates, settings.REPORTING_CURRENCY),
+        reporting_currency=settings.REPORTING_CURRENCY,
     )
 
 
-def _all_review_items() -> list[ReviewItem]:
+def _all_review_items(today: date) -> list[ReviewItem]:
     items = [
         ReviewItem(
             id=f"txn:{row.id}",
@@ -371,31 +408,40 @@ def _all_review_items() -> list[ReviewItem]:
             currency=row.currency,
             suggestion_id=row.suggestion_id,
             confidence=row.confidence,
+            amount_reporting=row.amount_reporting,
+            reporting_currency=settings.REPORTING_CURRENCY,
         )
         for row in ledger_selectors.review_rows()
     ]
-    items += [_subscription_item(s) for s in Subscription.objects.filter(WAITING_SUBSCRIPTIONS)]
+    subs = list(Subscription.objects.filter(WAITING_SUBSCRIPTIONS))
+    rates = ledger_selectors.current_rates({s.currency for s in subs}, today)
+    items += [_subscription_item(s, rates) for s in subs]
     items.sort(key=lambda i: _key(i.created, i.id))
     return items
 
 
-def review_items(*, limit: int = 50, before: str | None = None) -> list[ReviewItem]:
+def review_items(
+    *, limit: int = 50, before: str | None = None, today: date | None = None
+) -> list[ReviewItem]:
     """Up to `limit` waiting items, newest first, starting after the `before` cursor.
 
     `before` comes from `cursor()` on the last item of the previous page, and still works
     if that item has been resolved since. A malformed cursor raises `ValueError`. Every
     waiting item is loaded and sorted in Python, which is fine at one person's scale.
+    `today` (default: the local date) picks the rate subscription amounts convert at.
     """
-    items = _all_review_items()
+    items = _all_review_items(today or timezone.localdate())
     if before is not None:
         after = _parse_cursor(before)
         items = [i for i in items if _key(i.created, i.id) > after]
     return items[:limit]
 
 
-def review_page(*, limit: int, before: str | None) -> tuple[list[ReviewItem], str | None]:
+def review_page(
+    *, limit: int, before: str | None, today: date | None = None
+) -> tuple[list[ReviewItem], str | None]:
     """One page of `review_items`, and the cursor for the next page (None on the last)."""
-    items = review_items(limit=limit + 1, before=before)
+    items = review_items(limit=limit + 1, before=before, today=today)
     page = items[:limit]
     return page, cursor(page[-1]) if len(items) > limit else None
 
@@ -406,6 +452,12 @@ def review_count() -> int:
         ledger_selectors.review_row_count()
         + Subscription.objects.filter(WAITING_SUBSCRIPTIONS).count()
     )
+
+
+def review_unconverted(*, today: date | None = None) -> int:
+    """How many waiting items have no amount in the reporting currency, inbox-wide."""
+    items = _all_review_items(today or timezone.localdate())
+    return sum(1 for i in items if i.amount_reporting is None)
 
 
 UNCATEGORISED = "Uncategorised"
@@ -598,21 +650,48 @@ class SubscriptionLine:
     status: str
     price_rise_pending: bool
     monthly_equivalent: int
+    # The two amounts in `reporting_currency` at the current rate; None with no rate.
+    typical_reporting: int | None
+    monthly_equivalent_reporting: int | None
+    reporting_currency: str
+    unconverted: int  # how many of the line's amounts have no reporting value
 
 
-def subscriptions_list() -> list[SubscriptionLine]:
-    """Every subscription, by merchant then id."""
-    return [
-        SubscriptionLine(
-            id=s.id,
-            merchant=s.merchant,
-            interval_days=s.interval_days,
-            typical_amount=s.typical_amount,
-            currency=s.currency,
-            last_seen=s.last_seen,
-            status=s.status,
-            price_rise_pending=s.price_rise_pending,
-            monthly_equivalent=subscriptions.monthly_equivalent(s.typical_amount, s.interval_days),
+def _unconverted(*pairs: tuple[int | None, int | None]) -> int:
+    """How many (original, reporting) pairs have an original but no reporting value."""
+    return sum(1 for original, reporting in pairs if original is not None and reporting is None)
+
+
+def subscriptions_list(*, today: date | None = None) -> list[SubscriptionLine]:
+    """Every subscription, by merchant then id. `today` (default: the local date) picks the
+    rate the reporting amounts convert at."""
+    subs = list(Subscription.objects.order_by("merchant", "id"))
+    reporting = settings.REPORTING_CURRENCY
+    rates = ledger_selectors.current_rates(
+        {s.currency for s in subs}, today or timezone.localdate()
+    )
+    lines = []
+    for s in subs:
+        monthly = subscriptions.monthly_equivalent(s.typical_amount, s.interval_days)
+        typical_reporting = to_reporting(s.typical_amount, s.currency, rates, reporting)
+        monthly_reporting = to_reporting(monthly, s.currency, rates, reporting)
+        lines.append(
+            SubscriptionLine(
+                id=s.id,
+                merchant=s.merchant,
+                interval_days=s.interval_days,
+                typical_amount=s.typical_amount,
+                currency=s.currency,
+                last_seen=s.last_seen,
+                status=s.status,
+                price_rise_pending=s.price_rise_pending,
+                monthly_equivalent=monthly,
+                typical_reporting=typical_reporting,
+                monthly_equivalent_reporting=monthly_reporting,
+                reporting_currency=reporting,
+                unconverted=_unconverted(
+                    (s.typical_amount, typical_reporting), (monthly, monthly_reporting)
+                ),
+            )
         )
-        for s in Subscription.objects.order_by("merchant", "id")
-    ]
+    return lines

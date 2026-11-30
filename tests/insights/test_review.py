@@ -10,9 +10,15 @@ from django.core.exceptions import ValidationError
 
 from connections.models import Account, Connection, Institution
 from insights.models import Subscription
-from insights.selectors import ReviewItem, cursor, review_count, review_items
+from insights.selectors import (
+    ReviewItem,
+    cursor,
+    review_count,
+    review_items,
+    review_unconverted,
+)
 from insights.services.review import resolve
-from ledger.models import Category, Transaction, TransferPair
+from ledger.models import Category, FxRate, Transaction, TransferPair
 from ledger.services.review import ReviewStale
 
 pytestmark = pytest.mark.django_db
@@ -119,6 +125,8 @@ def test_items_cover_all_kinds(make_txn: MakeTxn) -> None:
         currency="GBP",
         suggestion_id=row.category_suggestion_id,
         confidence=Decimal("0.400"),
+        amount_reporting=None,  # the row hasn't been through the FX stage
+        reporting_currency="GBP",
     )
     new_sub, price_sub = items[3], items[4]
     assert new_sub == ReviewItem(
@@ -132,6 +140,8 @@ def test_items_cover_all_kinds(make_txn: MakeTxn) -> None:
         currency="GBP",
         suggestion_id=None,
         confidence=None,
+        amount_reporting=-999,
+        reporting_currency="GBP",
     )
     assert price_sub.created == dt.date(2026, 11, 4)
     assert price_sub.amount == -3500  # the new charge, not the old typical amount
@@ -347,3 +357,111 @@ def test_missing_params_raise_validation_error(make_txn: MakeTxn) -> None:
     assert _code(extra.value, "surprise") == "invalid"
 
     assert review_count() == 2
+
+
+# --- reporting-currency amounts ---------------------------------------------------------
+
+TODAY = dt.date(2026, 11, 30)
+
+
+def _eur_rate(rate: str = "0.85", day: dt.date = dt.date(2026, 11, 27)) -> None:
+    FxRate.objects.create(date=day, currency="EUR", quote_currency="GBP", rate=Decimal(rate))
+
+
+def _by_id(**kw: Any) -> dict[str, ReviewItem]:
+    return {i.id: i for i in review_items(limit=1000, today=TODAY, **kw)}
+
+
+def test_transaction_item_takes_its_stored_reporting_amount(make_txn: MakeTxn) -> None:
+    _eur_rate("0.50")  # a current rate the stored amount must not be recomputed from
+    home = _category_row(make_txn, amount=-450, amount_reporting=-450, reporting_currency="GBP")
+    away = _category_row(
+        make_txn,
+        amount=-1000,
+        currency="EUR",
+        amount_reporting=-861,
+        reporting_currency="GBP",
+        fx_rate=Decimal("0.861"),
+        fx_source=Transaction.FxSource.ECB,
+    )
+
+    items = _by_id()
+    item = items[f"txn:{home.id}"]
+    assert (item.amount_reporting, item.reporting_currency) == (-450, "GBP")
+    item = items[f"txn:{away.id}"]
+    assert (item.amount, item.currency) == (-1000, "EUR")
+    assert (item.amount_reporting, item.reporting_currency) == (-861, "GBP")
+
+
+def test_unconverted_transaction_item_has_no_reporting_amount(make_txn: MakeTxn) -> None:
+    _eur_rate()
+    waiting = _category_row(make_txn, amount=-1000, currency="EUR")
+    # Converted into an old reporting currency: that number isn't in GBP, so it isn't shown.
+    stale = _category_row(
+        make_txn,
+        amount=-1000,
+        currency="USD",
+        amount_reporting=-920,
+        reporting_currency="EUR",
+        fx_rate=Decimal("0.92"),
+        fx_source=Transaction.FxSource.ECB,
+    )
+
+    items = _by_id()
+    assert items[f"txn:{waiting.id}"].amount_reporting is None
+    assert items[f"txn:{stale.id}"].amount_reporting is None
+    assert items[f"txn:{stale.id}"].reporting_currency == "GBP"
+    assert review_unconverted(today=TODAY) == 2
+
+
+def test_subscription_item_converted_at_the_current_rate() -> None:
+    _eur_rate("0.80", dt.date(2026, 11, 20))
+    _eur_rate("0.85")
+    home = _sub(merchant="home", typical_amount=999)
+    # 12.50 EUR at 0.85 is 1062.5p, which rounds half-even to 1062p.
+    away = _sub(merchant="away", typical_amount=1250, currency="EUR")
+
+    items = _by_id()
+    assert items[f"sub:{home.id}"].amount_reporting == -999
+    item = items[f"sub:{away.id}"]
+    assert (item.amount, item.currency) == (-1250, "EUR")
+    assert (item.amount_reporting, item.reporting_currency) == (-1062, "GBP")
+    assert review_unconverted(today=TODAY) == 0
+
+
+def test_subscription_item_without_a_fresh_rate_is_unconverted() -> None:
+    _eur_rate("0.85", dt.date(2026, 11, 22))  # eight days before TODAY: too old
+    sub = _sub(merchant="away", typical_amount=1250, currency="EUR")
+    _sub(merchant="francs", typical_amount=900, currency="CHF")  # never quoted at all
+
+    assert _by_id()[f"sub:{sub.id}"].amount_reporting is None
+    assert review_unconverted(today=TODAY) == 2
+
+
+def test_price_rise_item_converts_the_new_charge(make_txn: MakeTxn, account: Account) -> None:
+    _eur_rate("0.85")
+    euro = Account.objects.create(
+        connection=account.connection, external_id="eur", name="Euro", type="current",
+        currency="EUR",
+    )  # fmt: skip
+    sub = _sub(
+        merchant="gym club",
+        currency="EUR",
+        status=Subscription.Status.ACTIVE,
+        typical_amount=3000,
+        previous_amount=3000,
+        price_rise_on=dt.date(2026, 11, 4),
+        price_rise_pending=True,
+        last_seen=dt.date(2026, 11, 4),
+    )
+    make_txn(
+        account=euro,
+        booked_on=dt.date(2026, 11, 4),
+        amount=-3500,
+        currency="EUR",
+        merchant="GYM  Club",
+        flow_kind="spend",
+    )
+
+    item = _by_id()[f"sub:{sub.id}"]
+    assert (item.amount, item.amount_reporting) == (-3500, -2975)

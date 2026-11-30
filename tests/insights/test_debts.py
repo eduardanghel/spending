@@ -244,3 +244,105 @@ def test_promo_task_honours_connection_ids(monkeypatch: pytest.MonkeyPatch) -> N
 def test_daily_order_has_promo_warnings_after_subscriptions() -> None:
     names = [t.name for t in DAILY_TASKS]
     assert names.index("promo_warnings") == names.index("subscriptions") + 1
+
+
+# --- reporting-currency amounts ---------------------------------------------------------
+
+
+def _eur_rate(rate: str, day: dt.date = dt.date(2026, 11, 27)) -> None:
+    from ledger.models import FxRate
+
+    FxRate.objects.create(date=day, currency="EUR", quote_currency="GBP", rate=Decimal(rate))
+
+
+def _card_in(currency: str) -> Account:
+    card = _account(name=f"{currency} Card", currency=currency)
+    for as_of, amount in zip(MONTH_ENDS, [-300001, -270001, -240001, -210001], strict=True):
+        _snap(card, as_of, amount)
+    _terms(
+        card,
+        apr=Decimal("24.900"),
+        promo_apr=Decimal("0.000"),
+        promo_ends_on=dt.date(2027, 3, 1),
+        min_payment=2501,
+    )
+    return card
+
+
+def test_debt_in_the_reporting_currency_needs_no_rate() -> None:
+    _card_in("GBP")
+
+    [line] = debts(TODAY)
+
+    assert line.reporting_currency == "GBP"
+    assert line.owed_reporting == line.owed
+    assert line.monthly_payment_reporting == line.monthly_payment
+    assert line.min_payment_reporting == 2501
+    assert line.projection is not None
+    assert line.balance_at_promo_end_reporting == line.projection.balance_at_promo_end
+    assert line.total_interest_reporting == line.projection.total_interest
+    assert line.unconverted == 0
+
+
+def test_foreign_debt_converts_each_amount_once_at_the_current_rate() -> None:
+    from ledger.domain.fx import to_reporting
+
+    _eur_rate("0.80", dt.date(2026, 11, 20))
+    _eur_rate("0.85")
+    _card_in("EUR")
+
+    [line] = debts(TODAY)
+
+    assert (line.owed, line.currency) == (210001, "EUR")
+    # 2100.01 EUR at 0.85 is 178500.85 pence: rounded once, to 178501.
+    assert line.owed_reporting == 178501
+    # 25.01 EUR at 0.85 is 2125.85 pence, so 2126.
+    assert line.min_payment_reporting == 2126
+    assert line.monthly_payment == 30000
+    assert line.monthly_payment_reporting == 25500
+    projection = line.projection
+    assert projection is not None and projection.balance_at_promo_end is not None
+    rates = {"EUR": Decimal("0.85")}
+    # Each projection amount is the original converted, not a projection run in pounds.
+    assert line.balance_at_promo_end_reporting == to_reporting(
+        projection.balance_at_promo_end, "EUR", rates, "GBP"
+    )
+    assert line.total_interest_reporting == to_reporting(
+        projection.total_interest, "EUR", rates, "GBP"
+    )
+    assert line.unconverted == 0
+
+
+def test_foreign_debt_without_a_rate_counts_what_it_left_out() -> None:
+    _eur_rate("0.85", dt.date(2026, 11, 21))  # eight days before TODAY: too old
+    _card_in("EUR")
+    bare = _account(name="Bare EUR Loan", type_="loan", currency="EUR")
+    _snap(bare, MONTH_ENDS[-1], -5000)
+
+    lines = {line.name: line for line in debts(TODAY)}
+
+    card = lines["EUR Card"]
+    assert card.owed_reporting is None
+    assert card.monthly_payment_reporting is None
+    assert card.min_payment_reporting is None
+    assert card.balance_at_promo_end_reporting is None
+    assert card.total_interest_reporting is None
+    assert card.unconverted == 5
+    # A loan with no terms has only what is owed (its payment is unknown, not unconverted).
+    loan = lines["Bare EUR Loan"]
+    assert loan.monthly_payment is None
+    assert (loan.owed_reporting, loan.unconverted) == (None, 1)
+
+
+def test_foreign_debts_add_one_query_for_rates(
+    django_assert_num_queries: DjangoAssertNumQueries,
+) -> None:
+    _eur_rate("0.85")
+    for n in range(3):
+        card = _account(name=f"Card {n}", currency="EUR")
+        for as_of in MONTH_ENDS:
+            _snap(card, as_of, -1000)
+        _terms(card, apr=Decimal("20.000"), min_payment=100)
+
+    with django_assert_num_queries(3):
+        assert len(debts(TODAY)) == 3

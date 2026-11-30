@@ -81,6 +81,11 @@ class ReviewItemSerializer(serializers.Serializer[Any]):
     subscription_id = serializers.IntegerField(allow_null=True)
     merchant = serializers.CharField()
     amount = MoneyField("amount", "currency")
+    amount_reporting = MoneyField(
+        "amount_reporting",
+        "reporting_currency",
+        help_text="The amount in the reporting currency; null when there is no rate yet.",
+    )
     suggestion_id = serializers.IntegerField(allow_null=True)
     confidence = serializers.DecimalField(
         max_digits=4, decimal_places=3, allow_null=True, coerce_to_string=True
@@ -89,6 +94,9 @@ class ReviewItemSerializer(serializers.Serializer[Any]):
 
 class ReviewPageSerializer(serializers.Serializer[Any]):
     count = serializers.IntegerField()
+    unconverted = serializers.IntegerField(
+        help_text="Items in the whole inbox with no reporting-currency amount yet."
+    )
     next = serializers.URLField(allow_null=True)
     results = ReviewItemSerializer(many=True)
 
@@ -121,6 +129,7 @@ class DebtTermsSerializer(serializers.Serializer[Any]):
     )
     promo_ends_on = serializers.DateField(allow_null=True)
     min_payment = MoneyField("min_payment", "currency")
+    min_payment_reporting = MoneyField("min_payment_reporting", "reporting_currency")
 
 
 class DebtProjectionSerializer(serializers.Serializer[Any]):
@@ -128,38 +137,51 @@ class DebtProjectionSerializer(serializers.Serializer[Any]):
     months = serializers.IntegerField(allow_null=True)
     balance_at_promo_end = MoneyField("balance_at_promo_end", "currency")
     total_interest = MoneyField("total_interest", "currency")
+    balance_at_promo_end_reporting = MoneyField(
+        "balance_at_promo_end_reporting", "reporting_currency"
+    )
+    total_interest_reporting = MoneyField("total_interest_reporting", "reporting_currency")
 
 
 class DebtSerializer(serializers.Serializer[Any]):
     account_id = serializers.IntegerField()
     name = serializers.CharField()
     owed = MoneyField("owed", "currency")
+    owed_reporting = MoneyField("owed_reporting", "reporting_currency")
     terms = serializers.SerializerMethodField()
     monthly_payment = MoneyField("monthly_payment", "currency")
+    monthly_payment_reporting = MoneyField("monthly_payment_reporting", "reporting_currency")
     projection = serializers.SerializerMethodField()
     promo_warning = serializers.BooleanField()
+    unconverted = serializers.IntegerField(
+        help_text="How many of this line's amounts have no reporting-currency value yet."
+    )
 
     @extend_schema_field(DebtTermsSerializer(allow_null=True))
     def get_terms(self, obj: DebtLine) -> dict[str, Any] | None:
         if obj.terms is None:
             return None
-        return DebtTermsSerializer(_WithCurrency(obj.terms, obj.currency)).data
+        return DebtTermsSerializer(_WithLine(obj.terms, obj)).data
 
     @extend_schema_field(DebtProjectionSerializer(allow_null=True))
     def get_projection(self, obj: DebtLine) -> dict[str, Any] | None:
         if obj.projection is None:
             return None
-        return DebtProjectionSerializer(_WithCurrency(obj.projection, obj.currency)).data
+        return DebtProjectionSerializer(_WithLine(obj.projection, obj)).data
 
 
-class _WithCurrency:
-    """Lends a dataclass the account's currency so MoneyField can read it."""
+class _WithLine:
+    """Lends a nested dataclass its debt line's currencies and reporting amounts, so
+    MoneyField can read them beside the dataclass's own fields. Only those names come from
+    the line, so a misspelt field fails rather than showing a line-level value."""
 
-    def __init__(self, inner: object, currency: str) -> None:
+    def __init__(self, inner: object, line: DebtLine) -> None:
         self._inner = inner
-        self.currency = currency
+        self._line = line
 
     def __getattr__(self, name: str) -> Any:
+        if name in {"currency", "reporting_currency"} or name.endswith("_reporting"):
+            return getattr(self._line, name)
         return getattr(self._inner, name)
 
 
@@ -175,6 +197,21 @@ class SubscriptionSerializer(serializers.Serializer[Any]):
         "monthly_equivalent",
         "currency",
         help_text="Approximate: typical amount x 30 / interval_days, rounded down (30-day month).",
+    )
+    typical_reporting = MoneyField(
+        "typical_reporting",
+        "reporting_currency",
+        help_text="The typical amount in the reporting currency at the current rate; null "
+        "when there is no rate.",
+    )
+    monthly_equivalent_reporting = MoneyField(
+        "monthly_equivalent_reporting",
+        "reporting_currency",
+        help_text="The monthly equivalent in the reporting currency at the current rate; null "
+        "when there is no rate.",
+    )
+    unconverted = serializers.IntegerField(
+        help_text="How many of this line's amounts have no reporting-currency value yet."
     )
 
 

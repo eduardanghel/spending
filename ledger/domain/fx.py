@@ -9,11 +9,13 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 
 from connections.domain.ecb import EcbQuote
-from spending.money import FX_RATE_DECIMALS, Money, minor_exponent
+from spending.money import FX_RATE_DECIMALS, Money, convert, minor_exponent
 
 _PRECISION = 50
 _QUANTUM = Decimal(1).scaleb(-FX_RATE_DECIMALS)
 _EUR = "EUR"
+# How far back a rate may be dated and still be used for a day.
+MAX_AGE_DAYS = 7
 
 
 def _round(value: Decimal) -> Decimal:
@@ -82,3 +84,21 @@ def card_amount(
         shift = minor_exponent(amount.currency) - minor_exponent(original.currency)
         implied = Decimal(original.minor) / Decimal(amount.minor) * Decimal(10) ** shift
         return original.minor, _round(implied)
+
+
+def to_reporting(
+    amount: int | None, currency: str, rates: Mapping[str, Decimal], reporting: str
+) -> int | None:
+    """`amount` of `currency` in the reporting currency, rounded once, half-even.
+
+    An amount already in the reporting currency comes back as it is. None when there is
+    no amount, or no rate for `currency` in `rates` (reporting units per major unit).
+    """
+    if amount is None:
+        return None
+    if currency == reporting:
+        return amount
+    rate = rates.get(currency)
+    if rate is None:
+        return None
+    return convert(Money(amount, currency), rate, reporting).minor

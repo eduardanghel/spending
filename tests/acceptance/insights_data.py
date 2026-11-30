@@ -23,9 +23,14 @@ def new_tag() -> str:
 
 @contextmanager
 def synthetic_account(
-    label: str, *, kind: str = "current", connector_type: str = "manual"
+    label: str,
+    *,
+    kind: str = "current",
+    connector_type: str = "manual",
+    currency: str | None = None,
 ) -> Iterator["Account"]:
-    """An institution, connection and account of one `kind`, deleted with everything on it."""
+    """An institution, connection and account of one `kind`, deleted with everything on it.
+    The account is in the reporting currency unless `currency` says otherwise."""
     from django.conf import settings
 
     from connections.models import Account, BalanceSnapshot, Connection, Institution
@@ -43,7 +48,7 @@ def synthetic_account(
             external_id=f"acceptance-{uuid.uuid4().hex}",
             name=name,
             type=kind,
-            currency=settings.REPORTING_CURRENCY,
+            currency=currency or settings.REPORTING_CURRENCY,
         )
     finally:
         accounts = Account.objects.filter(connection__institution=institution)
@@ -116,8 +121,7 @@ def monthly_budget(category: "Category", month: dt.date, limit: int) -> Iterator
 def synthetic_subscription(
     account: "Account", *, interval_days: int, typical_amount: int, status: str, last_seen: dt.date
 ) -> Iterator[Any]:
-    from django.conf import settings
-
+    """A subscription in the account's currency."""
     from insights.models import Subscription
     from ledger.domain.rules import fold
 
@@ -125,7 +129,7 @@ def synthetic_subscription(
         merchant=fold(f"Acceptance Subscription {new_tag()}"),
         interval_days=interval_days,
         typical_amount=typical_amount,
-        currency=settings.REPORTING_CURRENCY,
+        currency=account.currency,
         last_seen=last_seen,
         status=status,
         account=account,
@@ -136,7 +140,14 @@ def synthetic_subscription(
         subscription.delete()
 
 
-def add_debt_terms(account: "Account", *, apr: str, promo_apr: str, promo_ends_on: dt.date) -> None:
+def add_debt_terms(
+    account: "Account",
+    *,
+    apr: str,
+    promo_apr: str,
+    promo_ends_on: dt.date,
+    min_payment: int | None = None,
+) -> None:
     """Terms for a card; deleted with the account by `synthetic_account`."""
     from insights.models import DebtTerms
 
@@ -145,6 +156,7 @@ def add_debt_terms(account: "Account", *, apr: str, promo_apr: str, promo_ends_o
         apr=Decimal(apr),
         promo_apr=Decimal(promo_apr),
         promo_ends_on=promo_ends_on,
+        min_payment=min_payment,
         currency=account.currency,
     )
     terms.full_clean()
@@ -167,3 +179,43 @@ def synthetic_trip(*, start: dt.date, end: dt.date, countries: list[str]) -> Ite
         yield trip
     finally:
         trip.delete()
+
+
+def foreign_currency() -> str:
+    """An ECB-quoted currency that isn't the reporting one."""
+    from django.conf import settings
+
+    return "EUR" if settings.REPORTING_CURRENCY != "EUR" else "USD"
+
+
+def ensure_current_rate(currency: str) -> None:
+    """Make sure `currency` has a rate fresh enough to convert today's amounts, fetching the
+    last week from Frankfurter if the cache has none."""
+    from django.utils import timezone
+
+    from connections.connectors.frankfurter import make_frankfurter_client
+    from ledger.domain.fx import MAX_AGE_DAYS
+    from ledger.selectors import current_rates
+    from ledger.services.fx import ensure_rates
+
+    today = timezone.localdate()
+    if currency in current_rates({currency}, today):
+        return
+    with make_frankfurter_client() as http:
+        ensure_rates(http, today - dt.timedelta(days=MAX_AGE_DAYS), today)
+    assert currency in current_rates({currency}, today), f"no current {currency} rate cached"
+
+
+def in_reporting(amount: int, currency: str) -> dict[str, Any]:
+    """`amount` of `currency` as the API should show it in the reporting currency now."""
+    from django.conf import settings
+    from django.utils import timezone
+
+    from ledger.domain.fx import to_reporting
+    from ledger.selectors import current_rates
+
+    reporting = settings.REPORTING_CURRENCY
+    rates = current_rates({currency}, timezone.localdate())
+    converted = to_reporting(amount, currency, rates, reporting)
+    assert converted is not None, f"no current {currency} rate to check against"
+    return {"amount": converted, "currency": reporting}
