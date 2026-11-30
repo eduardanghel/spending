@@ -166,7 +166,7 @@ The REST API (DRF, `/api/v1`) is shaped for screens: the server computes every t
 | GET/PUT /budgets?month | Read and set category limits |
 | GET /net-worth?range=1y | Daily series + breakdown by account type and country |
 | GET /debts | Balances, promo end dates, projected payoff |
-| GET /subscriptions, /trips | Lists with totals; PATCH to rename trips or dismiss subscriptions |
+| GET /subscriptions, /trips; PATCH /subscriptions/{id}, /trips/{id} | Lists with totals; PATCH to dismiss subscriptions or rename trips |
 | POST /valuations | Monthly balance for a manually entered account (Smart Pension today) |
 | POST /imports | Multipart upload of a statement file from the share extension; returns parse result (built in M5 with auth; M3 imports through the admin) |
 | POST /sync | Trigger sync on app open (rate-limited per connection to the 4/day background allowance); a refusal says when the next one is allowed |
