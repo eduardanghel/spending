@@ -1,5 +1,5 @@
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, cast
 
 from django import forms
 from django.contrib import admin, messages
@@ -92,6 +92,19 @@ class ShownValuesForm[M: Model](ModelForm[M]):
             field.show_hidden_initial = not self.is_bound or self.add_initial_prefix(name) in (
                 self.data
             )
+
+    def shown(self, name: str) -> Any:
+        """The value the form showed for a field when it opened, as `changed_data` uses it.
+
+        A post without the shown values (not a browser's) gets the row as it is now, so a
+        check against it passes, just as `changed_data` then sees only the posted changes.
+        """
+        bound = self[name]
+        if not (self.is_bound and bound.field.show_hidden_initial):
+            return bound.initial
+        widget = bound.field.hidden_widget()
+        posted = widget.value_from_datadict(self.data, self.files, bound.html_initial_name)
+        return bound.field.to_python(posted)
 
 
 class TripAdminForm(ShownValuesForm[Trip]):
@@ -241,12 +254,11 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
         # (clearing the trip included) goes through the review services, as in the API.
         fields = [Transaction._meta.get_field(name) for name in form.changed_data]
         changes = {f.attname: getattr(obj, f.attname) for f in fields if f.concrete}
-        if changes.get("flow_kind") == "":
-            # The form only takes a blank kind with the lock unticked (see its `clean`), so
-            # the row is handed back to the next sync unlocked, as the form showed it.
-            changes["flow_kind_locked"] = False
+        # A blank kind hands the row back unlocked, but only if no lock was set meanwhile:
+        # the service compares the lock the form showed with the row's under its lock.
+        lock_shown = bool(cast(TransactionAdminForm, form).shown("flow_kind_locked"))
         try:
-            review.edit_transaction(obj.pk, changes)
+            review.edit_transaction(obj.pk, changes, lock_shown=lock_shown)
         except IntegrityError as exc:
             raise SyncClash from exc
         obj.refresh_from_db()  # the admin's log and message describe the row as saved
@@ -268,6 +280,14 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
                 request,
                 "This row changed in a sync while you were editing. Reload it and try "
                 "again. Nothing was saved.",
+                messages.ERROR,
+            )
+            return HttpResponseRedirect(request.path)
+        except review.KindLockedSince:
+            self.message_user(
+                request,
+                "This row's flow kind was locked after you opened it, so clearing the kind "
+                "would undo that. Reload it and try again. Nothing was saved.",
                 messages.ERROR,
             )
             return HttpResponseRedirect(request.path)

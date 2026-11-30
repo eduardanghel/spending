@@ -1123,3 +1123,32 @@ def test_pairing_locks_legs_and_refunds_in_one_debits_first_statement(acc: Accou
     debits_first = 'ORDER BY "ledger_transaction"."amount" >= 0 ASC, "ledger_transaction"."id" ASC'
     assert debits_first in locks[0], locks
     assert _rows_locked_by(locks[0]) == {purchase.id, first.id, second.id, into.id}
+
+
+# --- a blank kind clears only the lock the form showed (#276) -------------------------------
+
+
+def test_edit_clearing_the_kind_unlocks_a_row_still_unlocked(acc: Account) -> None:
+    row = _txn(acc)
+    edit_transaction(row.id, {"flow_kind": ""}, lock_shown=False)
+    got = _fresh(row)
+    assert (got.flow_kind, got.flow_kind_locked) == ("", False)
+
+
+def test_edit_clearing_the_kind_of_a_row_locked_since_is_refused(acc: Account) -> None:
+    row = _txn(acc)
+    set_kind(row.id, "income", require_pending=False)
+
+    with pytest.raises(review.KindLockedSince) as raised:
+        edit_transaction(row.id, {"flow_kind": "", "description": "typed"}, lock_shown=False)
+
+    assert isinstance(raised.value, SafeError)
+    got = _fresh(row)
+    assert (got.flow_kind, got.flow_kind_locked, got.description) == ("income", True, "")
+
+
+def test_edit_that_unticks_the_lock_itself_needs_no_shown_value(acc: Account) -> None:
+    row = _txn(acc, flow_kind_locked=True)
+    edit_transaction(row.id, {"flow_kind": "", "flow_kind_locked": False})
+    got = _fresh(row)
+    assert (got.flow_kind, got.flow_kind_locked) == ("", False)

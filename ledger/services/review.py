@@ -57,6 +57,10 @@ class ReviewStale(SafeError):
     """The item was already resolved, or its row is gone. The message holds ids only."""
 
 
+class KindLockedSince(SafeError):
+    """A save would unlock a kind that was locked after the form opened. Ids only."""
+
+
 class TripMissing(ValidationError):
     """The chosen trip doesn't exist, most likely because the trips stage just deleted it.
 
@@ -335,7 +339,9 @@ def set_trip(txn_id: int, trip_id: int | None) -> None:
         logger.info("review: set_trip txn=%s", txn_id)
 
 
-def edit_transaction(txn_id: int, changes: Mapping[str, object]) -> None:
+def edit_transaction(
+    txn_id: int, changes: Mapping[str, object], *, lock_shown: bool = False
+) -> None:
     """Write only the fields Eddie changed in the admin onto the row as it is now.
 
     `changes` is keyed by attribute name, so a foreign key is its id (`trip_id`). A form
@@ -344,10 +350,18 @@ def edit_transaction(txn_id: int, changes: Mapping[str, object]) -> None:
     or `set_kind`, as in the API, which lock it and clear the transfer item. Unticking the
     matching lock in the same save wins, and then the plain values stand. A new category
     becomes Eddie's, as in `set_category`, and a cleared one goes back to the stages.
+
+    A blank kind with the lock left as it was hands the row back to the next sync unlocked.
+    `lock_shown` is the kind lock the form showed. If the row's lock has changed since, a
+    kind was set in the meantime that Eddie never saw, so `KindLockedSince` is raised and
+    nothing is saved.
     """
     plain = dict(changes)
     if "category_id" in plain:
         plain.update(_category_owner(plain["category_id"]))
+    hand_back = plain.get("flow_kind") == "" and "flow_kind_locked" not in plain
+    if hand_back:
+        plain["flow_kind_locked"] = False
     routed = {
         attname: plain.pop(attname)
         for attname, lock in (("trip_id", "trip_locked"), ("flow_kind", "flow_kind_locked"))
@@ -355,6 +369,8 @@ def edit_transaction(txn_id: int, changes: Mapping[str, object]) -> None:
     }
     with transaction.atomic():
         row = _locked(txn_id)
+        if hand_back and row.flow_kind_locked != lock_shown:
+            raise KindLockedSince(f"transaction {txn_id} kind lock changed since the form opened")
         if plain:
             for name, value in plain.items():
                 setattr(row, name, value)
