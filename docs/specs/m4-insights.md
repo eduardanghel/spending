@@ -303,10 +303,17 @@ fields. `review_count()` feeds the badge. The selector lives in `insights` becau
   `confirmations=1`. If one exists with the same category, its `confirmations` goes up by 1.
   If one exists with a different category, it switches only when this is the second
   confirmation in a row for the new category. Until then it's tracked in
-  `Rule.pending_category`. A row with a blank merchant teaches nothing. With
-  `apply_to_similar`, every other non-manual row with the same folded merchant gets the
-  category at once (`category_source=rule`, pointing at the learned rule). Manual rules
-  are never touched by learning.
+  `Rule.pending_category`. A row with a blank merchant teaches nothing. Manual rules are
+  never touched by learning.
+- With `apply_to_similar`, Eddie has said every such row is this category, so the learned
+  rule takes the new category at once (`confirmations=1`, pending cleared) instead of
+  waiting for a second choice in a row. A disabled learned rule is switched back on. The
+  other rows with the same folded merchant then get the category at once
+  (`category_source=rule`, pointing at the learned rule), but only the rows the categorise
+  stage itself handles: booked, kind spend, fee, refund, income or interest, and source
+  blank, `rule` or `model`. A row a manual rule would claim first is left alone, as are
+  manual and refund-sourced rows, and pending or moved-kind rows. See the #187 decision
+  record.
 - `pair_with(txn, other)` creates a `manual` `TransferPair` after `transfer_pair_errors`
   checks it, and clears both legs' reasons. The flow-kind stage then gives them their kinds.
 - `set_kind(txn, kind)` sets `flow_kind`, `flow_kind_locked=True` and clears the reason.
@@ -668,7 +675,7 @@ AT = acceptance test on staging. CI = unit or DB test in CI. V = verifier check 
 
 **Chunk 3, inbox**
 - [ ] CI: confirming a category creates a learned rule. Confirming the same merchant again raises `confirmations`. A different category switches the rule only on its second confirmation in a row.
-- [ ] CI: `apply_to_similar` recategorises every non-manual row of that merchant and no manual one.
+- [ ] CI: `apply_to_similar` switches the learned rule at once and recategorises the categorise stage's own rows of that merchant (booked, a categorised kind, source blank, rule or model, no manual rule claiming it first), and no manual, refund-sourced, pending or moved-kind row.
 - [ ] CI: `pair_with` makes a manual pair and both legs leave the inbox. `set_kind` locks the kind. A resolved item resolved again raises `ReviewStale`.
 - [ ] AT: on staging, a synthetic low-confidence row, an unmatched transfer and a new subscription appear in `review_items`. Resolving each removes it and has its effect (`test_insights_review.py`).
 - [ ] AT: `/admin/insights/review/` is behind IAP.
@@ -738,7 +745,8 @@ AT = acceptance test on staging. CI = unit or DB test in CI. V = verifier check 
    matcher is called from two stages.
 6. **Learned rules match exactly on the folded merchant and switch category on the second
    confirmation in a row** - this avoids regex injection from merchant text and one-off hijacks (R§2) - a merchant whose
-   descriptor varies (store numbers) needs a manual regex rule.
+   descriptor varies (store numbers) needs a manual regex rule. `apply_to_similar` is the one exception and
+   switches at once (§4.4, #187).
 7. **Only spend, fee, refund, income and interest rows are categorised** - the moved kinds are
    their own answer - a transfer has no category in the app.
 8. **Low-confidence guesses aren't applied** - "Uncategorised" is honest. The suggestion is one
