@@ -325,8 +325,11 @@ def validate_cursor(before: str) -> None:
     _parse_cursor(before)
 
 
-def _new_charge_size(sub: Subscription) -> int:
-    """The size of the charge that raised a subscription's price, else its typical amount."""
+def new_charge_size(sub: Subscription) -> int:
+    """The size of the charge that raised a subscription's price, else its typical amount.
+
+    The inbox shows this size and confirming the rise accepts it, so both read it here.
+    """
     if sub.price_rise_on is None:
         return sub.typical_amount
     charges = ledger_selectors.spend_on(sub.price_rise_on, sub.currency)
@@ -337,7 +340,7 @@ def _new_charge_size(sub: Subscription) -> int:
 def _subscription_item(sub: Subscription) -> ReviewItem:
     if sub.price_rise_pending:
         kind, created = "subscription_price", sub.price_rise_on or sub.last_seen
-        size = _new_charge_size(sub)
+        size = new_charge_size(sub)
     else:
         kind, created = "subscription_new", sub.last_seen
         size = sub.typical_amount
