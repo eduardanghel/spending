@@ -14,6 +14,7 @@ import psycopg
 import pytest
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.db import transaction
 from django.test import override_settings
 from django.utils import timezone
 
@@ -85,6 +86,29 @@ def test_starts_when_quiet(client: CheckedClient, runner: FakeRunner) -> None:
     (row,) = SyncRequest.objects.all()
     assert row.status == SyncRequest.Status.STARTED
     assert row.execution == "sync-abc12"
+
+
+def test_202_answers_with_the_execution_name_the_row_stores(
+    client: CheckedClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The column holds 200 characters. The client must get what was stored, not more.
+    fake = FakeRunner(execution="sync-" + "x" * 300)
+    monkeypatch.setattr(runjobs, "run_sync_job", fake)
+    response = client.post("/api/v1/sync")
+    assert response.status_code == 202
+    (row,) = SyncRequest.objects.all()
+    assert len(row.execution) == 200
+    assert response.json() == {"execution": row.execution}
+
+
+def test_refuses_to_run_inside_an_outer_transaction(db: None) -> None:
+    # The pending row must commit before the job starts, so a sync started while the job
+    # boots sees it. Inside an outer atomic block it wouldn't, so nothing may start.
+    runner = FakeRunner()
+    with transaction.atomic(), pytest.raises(RuntimeError):
+        _sync(runner)
+    assert runner.calls == 0
+    assert not SyncRequest.objects.exists()
 
 
 def test_429_before_job_row_exists(client: CheckedClient, runner: FakeRunner) -> None:
