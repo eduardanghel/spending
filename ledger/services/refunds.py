@@ -1,9 +1,13 @@
 """Link credits to the purchase they reverse, and give them its category (spec S4.5).
 
-The stage owns `auto` refund links and the `refund` category source. A manual link, a
-manual category and a locked kind are never touched. A linked row becomes `refund` here,
+The stage owns `auto` refund links and the `refund` category source. It never creates or
+deletes a manual link, but a manually linked refund takes its purchase's category like any
+other. A manual category and a locked kind are never touched. A row locked as `refund` is
+still a candidate, because Eddie has said it is one. A linked row becomes `refund` here,
 the same kind the flow-kind stage gives any linked row, so totals are right before the next
-run. Logs and results carry counts only, never transaction contents.
+run. Only refunds in a purchase's own currency use up its room: a manual link across
+currencies would otherwise subtract euros from pence. Logs and results carry counts only,
+never transaction contents.
 """
 
 import logging
@@ -11,7 +15,7 @@ from collections import Counter
 from datetime import timedelta
 
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import F, Q, QuerySet
 from django.utils import timezone
 
 from ledger.domain.flow import DEBT_REPAYMENT, INCOME, REFUND, SPEND, TRANSFER_UNMATCHED
@@ -23,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 NAME = "refunds"
 _AUTO = TransferPair.Method.AUTO
+_MANUAL = TransferPair.Method.MANUAL
 _REFUND_SOURCE = Transaction.CategorySource.REFUND
 _FIELDS = [
     "flow_kind",
@@ -50,7 +55,10 @@ def _window(ctx: StageContext) -> QuerySet[Transaction]:
 
 
 def _candidates(ctx: StageContext) -> QuerySet[Transaction]:
-    """Credits that may be refunds: S4.5's list, minus rows Eddie linked by hand."""
+    """Credits that may be refunds: S4.5's list, minus rows Eddie linked by hand.
+
+    A locked kind is Eddie's word, so a row locked as anything but `refund` is left out.
+    """
     kinds = Q(flow_kind__in=(REFUND, INCOME)) | Q(
         flow_kind=DEBT_REPAYMENT, review_reason=TRANSFER_UNMATCHED
     )
@@ -61,12 +69,12 @@ def _candidates(ctx: StageContext) -> QuerySet[Transaction]:
             status=Transaction.Status.BOOKED,
             amount__gt=0,
             amount_reporting__isnull=False,
-            flow_kind_locked=False,
             transfer_out__isnull=True,
             transfer_in__isnull=True,
         )
+        .exclude(Q(flow_kind_locked=True) & ~Q(flow_kind=REFUND))
         .exclude(merchant__regex=r"^\s*$")
-        .exclude(refund_of__method=TransferPair.Method.MANUAL)
+        .exclude(refund_of__method=_MANUAL)
     )
 
 
@@ -132,8 +140,11 @@ def link_window(ctx: StageContext) -> StageResult:
         purchases: dict[int, Transaction] = {}
         if rows:
             dates = [r.booked_on for r in rows.values()]
+            same_place = Q()
+            for account_id, currency in {(r.account_id, r.currency) for r in rows.values()}:
+                same_place |= Q(account_id=account_id, currency=currency)
             purchase_qs = Transaction.objects.filter(
-                account_id__in={r.account_id for r in rows.values()},
+                same_place,
                 status=Transaction.Status.BOOKED,
                 flow_kind=SPEND,
                 amount__lt=0,
@@ -143,7 +154,7 @@ def link_window(ctx: StageContext) -> StageResult:
             purchases = {p.id: p for p in purchase_qs}
         used: Counter[int] = Counter()
         for original_id, refund_id, amount in RefundLink.objects.filter(
-            original_txn_id__in=purchases
+            original_txn_id__in=purchases, refund_txn__currency=F("original_txn__currency")
         ).values_list("original_txn_id", "refund_txn_id", "refund_txn__amount"):
             if refund_id not in redecided:
                 used[original_id] += amount
@@ -190,6 +201,21 @@ def link_window(ctx: StageContext) -> StageResult:
             kind_changed = _set_refund_kind(row)
             if _set_category(row, purchases[original_id]) or kind_changed:
                 changed[row.id] = row
+
+        # A manual link stays as Eddie made it, but its refund nets in its purchase's category.
+        manual = list(
+            RefundLink.objects.filter(method=_MANUAL, refund_txn__in=_window(ctx)).values_list(
+                "refund_txn_id", "original_txn_id"
+            )
+        )
+        if manual:
+            hand_linked = Transaction.objects.filter(id__in=[r for r, _ in manual])
+            mine = {r.id: r for r in hand_linked.select_for_update(of=("self",))}
+            originals = Transaction.objects.in_bulk([o for _, o in manual])
+            for refund_id, original_id in manual:
+                row = mine[refund_id]
+                if _set_category(row, originals[original_id]):
+                    changed[row.id] = row
 
         # A refund whose purchase was deleted lost its link with it: drop the copied category.
         orphans = (

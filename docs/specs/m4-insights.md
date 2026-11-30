@@ -326,12 +326,15 @@ same actions. The admin gains the `set_branch_is_spend` action (M2 §11), taken 
 The `refunds` stage, with its logic pure in `ledger/domain/refunds.py`:
 
 - **Refund candidates.** Booked, unpaired rows with `amount > 0`, a non-blank merchant,
-  converted, not `flow_kind_locked`, and kind `refund`, `income` or `debt_repayment`
-  flagged `transfer_unmatched`. That last kind is how a card refund with no provider hint
+  converted, and kind `refund`, `income` or `debt_repayment` flagged `transfer_unmatched`.
+  A row whose kind is locked is a candidate only if it's locked as `refund`, so Eddie
+  locking a linked refund as a refund keeps its link and category (#215). That last kind is how a card refund with no provider hint
   arrives (M2 §4.7).
 - **Purchases.** Booked rows on the **same account** with `amount < 0`, kind `spend`, the
   same folded merchant, the same currency, and booked 0–120 days before the refund. The
-  room left on a purchase is `|amount|` minus the refunds already linked to it.
+  room left on a purchase is `|amount|` minus the refunds already linked to it in the
+  purchase's own currency. A manual link in another currency doesn't use up room, because
+  its amount is in a different unit (#215).
 - **Choice.** The newest purchase whose room ≥ the refund. Ties go to the higher id.
   Candidates are processed oldest first, so partial refunds fill one purchase in order. With no
   purchase that fits, nothing is linked: no fuzzy match, and no splitting across purchases.
@@ -341,7 +344,9 @@ The `refunds` stage, with its logic pure in `ledger/domain/refunds.py`:
   run keeps it (`FlowInput.is_refund`).
 - **Re-runs.** An auto link whose rows no longer qualify (amount changed, purchase deleted)
   is removed, and its row's `category_source=refund` is cleared so it's recategorised.
-  Manual links (made in the admin) are never touched. `RefundLink` gains
+  Manual links (made in the admin) are never created, moved or deleted by the stage, but a
+  manually linked refund takes its purchase's category with `category_source=refund`
+  (unless manual) like an auto-linked one, so it nets too (#215). `RefundLink` gains
   `method` (`auto`/`manual`, default `manual` for existing rows).
 - **Category netting.** Totals already count a `refund` row's positive amount against
   spend. With the purchase's category on the refund, the per-category spend (§4.8) nets
@@ -415,6 +420,9 @@ def detect(merchant, currency, charges, *, today) -> list[Series]
   open) whose country isn't the home country get `trip` (blank-country rows on those days
   included). That way a hotel paid on a home card during the trip counts, and home-country
   bills don't.
+- **Trip cost** (`ledger.selectors.trips`) is `totals().spend` over the trip's rows plus
+  any refund linked to a purchase on the trip, whatever day the refund lands. A refund
+  tagged with a trip of its own counts there instead, and is never counted twice (#215).
 - **Edits survive.** `Trip` gains `source` (`auto`/`manual`), `name_edited` and
   `auto_name`. `Transaction` gains `trip_locked`. A re-run matches each detected span to the
   existing auto trip it overlaps most, and updates its dates, countries and `auto_name`. The
@@ -569,7 +577,7 @@ where they differ. A `Money` serializer field in `spending/api.py` (glue, no dom
 # ledger/categoriser.py         Categoriser, VertexCategoriser, FakeCategoriser, make_categoriser, CategoriserError
 # ledger/services/categorise.py categorise_window(ctx, categoriser) -> StageResult
 # ledger/services/review.py     set_category, pair_with, set_kind, ReviewStale
-# ledger/domain/refunds.py      RefundCandidate, Purchase, link_refunds(candidates, purchases, existing) -> Links
+# ledger/domain/refunds.py      RefundCandidate, Purchase, link_refunds(candidates, purchases) -> dict[int, int]
 # ledger/services/refunds.py    link_window(ctx) -> StageResult
 # ledger/domain/trips.py        Span, country_counts(countries), detect_trips(days, home_on, *, today) -> list[Span], trip_name(country, start)
 # ledger/services/trips.py      tag_trips(ctx, today) -> StageResult
