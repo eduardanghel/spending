@@ -5,7 +5,7 @@ from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Model, Q, QuerySet
 from django.forms import ModelForm
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.template.response import TemplateResponse
@@ -85,20 +85,24 @@ class CategoryAdmin(admin.ModelAdmin[Category]):
         self.message_user(request, f"Marked {count} branch{'es' if count != 1 else ''} as {word}.")
 
 
-class TripAdminForm(ModelForm[Trip]):
+class ShownValuesForm[M: Model](ModelForm[M]):
     """Posts back the values it showed, so `changed_data` is what Eddie changed.
 
     Without that, every field a sync moved after the form opened looks changed, because the
-    view compares the post with the trip as it is now.
+    view compares the post with the row as it is now.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         for name, field in self.fields.items():
-            # A post without the shown values is compared with the trip as loaded, as usual.
+            # A post without the shown values is compared with the row as loaded, as usual.
             field.show_hidden_initial = not self.is_bound or self.add_initial_prefix(name) in (
                 self.data
             )
+
+
+class TripAdminForm(ShownValuesForm[Trip]):
+    pass
 
 
 @admin.register(Trip)
@@ -159,13 +163,19 @@ class FxRateAdmin(admin.ModelAdmin[FxRate]):
     date_hierarchy = "date"
 
 
-class TransactionAdminForm(ModelForm[Transaction]):
+class TransactionAdminForm(ShownValuesForm[Transaction]):
     def clean_flow_kind(self) -> str:
         kind: str = self.cleaned_data["flow_kind"]
         if "flow_kind" in self.changed_data and kind == FlowKind.TRANSFER:
             # As in the API: only a pair is a transfer, so one leg can't be marked alone.
             raise ValidationError(
                 "A transfer is made by pairing two rows. Pair them from the review inbox.",
+                code="invalid",
+            )
+        if "flow_kind" in self.changed_data and not kind:
+            # A kind set by hand is locked, and a row locked with no kind would stay unclassified.
+            raise ValidationError(
+                "Choose a flow kind. To let the next sync classify the row, untick its lock.",
                 code="invalid",
             )
         return kind
@@ -218,19 +228,43 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
     def save_model(
         self, request: HttpRequest, obj: Transaction, form: ModelForm[Transaction], change: bool
     ) -> None:
-        # A trip or kind Eddie sets by hand (clearing the trip included) goes through the
-        # review services, as in the API, which lock it so the next sync keeps it. Unticking
-        # the lock in the same save still wins, so then the plain save stands.
-        super().save_model(request, obj, form, change)
-        changed = form.changed_data
-        trip = "trip" in changed and "trip_locked" not in changed
-        kind = "flow_kind" in changed and "flow_kind_locked" not in changed
-        if trip:
-            review.set_trip(obj.pk, obj.trip_id)
-        if kind:
-            review.set_kind(obj.pk, obj.flow_kind, require_pending=False)
-        if trip or kind:
-            obj.refresh_from_db()  # the admin's log and message describe the row as saved
+        if not change:
+            super().save_model(request, obj, form, change)
+            return
+        # Only what Eddie changed is written, onto the row as it is now. A trip or kind
+        # (clearing the trip included) goes through the review services, as in the API.
+        fields = [Transaction._meta.get_field(name) for name in form.changed_data]
+        review.edit_transaction(
+            obj.pk, {f.attname: getattr(obj, f.attname) for f in fields if f.concrete}
+        )
+        obj.refresh_from_db()  # the admin's log and message describe the row as saved
+
+    def changeform_view(
+        self,
+        request: HttpRequest,
+        object_id: str | None = None,
+        form_url: str = "",
+        extra_context: dict[str, Any] | None = None,
+    ) -> HttpResponse:
+        # Both errors end the view's transaction, so nothing of the save is kept.
+        try:
+            return super().changeform_view(request, object_id, form_url, extra_context)
+        except review.TripMissing:
+            self.message_user(
+                request,
+                "The trip you chose no longer exists. A sync removed it after you opened "
+                "this page. Nothing was saved.",
+                messages.ERROR,
+            )
+            return HttpResponseRedirect(request.path)
+        except review.ReviewStale:
+            self.message_user(
+                request,
+                "This transaction no longer exists. It was removed after you opened it. "
+                "Nothing was saved.",
+                messages.ERROR,
+            )
+            return HttpResponseRedirect(reverse("admin:ledger_transaction_changelist"))
 
     def get_urls(self) -> list[URLPattern]:
         custom = path(

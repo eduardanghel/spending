@@ -7,11 +7,13 @@ import pytest
 from django.contrib.admin.sites import site
 from django.contrib.auth import get_user_model
 from django.forms.models import model_to_dict
-from django.test import RequestFactory
+from django.test import Client, RequestFactory
 
 from connections.models import Account, Connection, Institution
 from ledger.admin import TransactionAdmin
-from ledger.models import FlowKind, Transaction, Trip
+from ledger.models import Category, FlowKind, Transaction, Trip
+from ledger.services import review
+from tests.acceptance.admin_forms import form_values, page_messages
 
 pytestmark = pytest.mark.django_db
 
@@ -103,8 +105,6 @@ def test_unticking_the_lock_in_the_same_save_wins(row: Transaction) -> None:
 def test_trip_and_kind_edits_go_through_the_review_services(
     row: Transaction, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from ledger.services import review
-
     calls: list[tuple[str, object]] = []
     real_trip, real_kind = review.set_trip, review.set_kind
 
@@ -153,3 +153,131 @@ def test_choosing_transfer_by_hand_is_refused(row: Transaction) -> None:
     row.refresh_from_db()
     form = form_class({**data, "flow_kind": FlowKind.TRANSFER}, instance=row)
     assert form.is_valid(), form.errors
+
+
+# Posting through the change form, as a browser does, with the values it showed.
+
+
+@pytest.fixture
+def staff(client: Client) -> Client:
+    user = get_user_model().objects.create_superuser("staff", "staff@example.com", "pw")
+    client.force_login(user)
+    return client
+
+
+def _url(row: Transaction) -> str:
+    return f"/admin/ledger/transaction/{row.id}/change/"
+
+
+def _open(client: Client, row: Transaction) -> dict[str, str]:
+    """Open the change form and return what it would post untouched."""
+    response = client.get(_url(row))
+    assert response.status_code == 200
+    return form_values(response.content.decode())
+
+
+def test_stale_form_keeps_what_a_sync_wrote(staff: Client, row: Transaction) -> None:
+    groceries = Category.objects.create(name="Synthetic Groceries")
+    trip = Trip.objects.create(name="By hand", start=SEP, source="manual")
+    form = _open(staff, row)
+    # A sync categorises the row while the form is open.
+    review.set_category(row.id, groceries.id, require_pending=False)
+    Transaction.objects.filter(id=row.id).update(merchant="Synthetic Shop Ltd")
+
+    response = staff.post(_url(row), {**form, "trip": str(trip.id)})
+    assert response.status_code == 302
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.trip_id, saved.trip_locked) == (trip.id, True)
+    assert (saved.category_id, saved.category_source) == (groceries.id, "manual")
+    assert saved.merchant == "Synthetic Shop Ltd"
+
+
+def test_untouched_stale_form_writes_nothing_back(staff: Client, row: Transaction) -> None:
+    form = _open(staff, row)
+    Transaction.objects.filter(id=row.id).update(
+        flow_kind=FlowKind.INCOME, merchant="Synthetic Shop Ltd", needs_review=True
+    )
+    assert staff.post(_url(row), form).status_code == 302
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.flow_kind, saved.merchant, saved.needs_review) == (
+        FlowKind.INCOME,
+        "Synthetic Shop Ltd",
+        True,
+    )
+    assert (saved.flow_kind_locked, saved.trip_locked) == (False, False)
+
+
+def test_a_field_eddie_changed_on_a_stale_form_is_saved(staff: Client, row: Transaction) -> None:
+    form = _open(staff, row)
+    Transaction.objects.filter(id=row.id).update(merchant="Synthetic Shop Ltd")
+    response = staff.post(_url(row), {**form, "description": "Kept by hand"})
+    assert response.status_code == 302
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.description, saved.merchant) == ("Kept by hand", "Synthetic Shop Ltd")
+
+
+def test_a_trip_deleted_before_the_save_saves_nothing(
+    staff: Client, row: Transaction, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trip = Trip.objects.create(name="Auto", start=SEP, source="auto")
+    form = _open(staff, row)
+    real = TransactionAdmin.save_form
+
+    def delete_then_save(self: TransactionAdmin, *args: Any, **kwargs: Any) -> Any:
+        # The trips stage deletes the trip after the form validated, before the save.
+        Trip.objects.filter(id=trip.id).delete()
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(TransactionAdmin, "save_form", delete_then_save)
+    response = staff.post(
+        _url(row), {**form, "trip": str(trip.id), "merchant": "Renamed Shop"}, follow=True
+    )
+    assert response.status_code == 200
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.trip_id, saved.trip_locked, saved.merchant) == (None, False, "Synthetic Shop")
+    messages = page_messages(response.content.decode())
+    assert any("no longer exists" in m and "Nothing was saved" in m for m in messages), messages
+
+
+def test_a_row_deleted_before_the_save_is_refused(
+    staff: Client, row: Transaction, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    form = _open(staff, row)
+    real = TransactionAdmin.save_form
+
+    def delete_then_save(self: TransactionAdmin, *args: Any, **kwargs: Any) -> Any:
+        Transaction.objects.filter(id=row.id).delete()
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(TransactionAdmin, "save_form", delete_then_save)
+    response = staff.post(_url(row), {**form, "merchant": "Renamed Shop"}, follow=True)
+    assert response.status_code == 200
+    assert not Transaction.objects.filter(merchant="Renamed Shop").exists()
+    messages = page_messages(response.content.decode())
+    assert any("no longer exists" in m for m in messages), messages
+
+
+def test_kind_changed_with_the_lock_ticked_clears_the_review_item(
+    staff: Client, row: Transaction
+) -> None:
+    Transaction.objects.filter(id=row.id).update(
+        review_reason="transfer_unmatched", needs_review=True
+    )
+    row.refresh_from_db()
+    form = _open(staff, row)
+    response = staff.post(
+        _url(row), {**form, "flow_kind": FlowKind.INCOME, "flow_kind_locked": "on"}
+    )
+    assert response.status_code == 302
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.flow_kind, saved.flow_kind_locked) == (FlowKind.INCOME, True)
+    assert (saved.review_reason, saved.needs_review) == ("", False)
+
+
+def test_clearing_the_kind_by_hand_is_refused(staff: Client, row: Transaction) -> None:
+    form = _open(staff, row)
+    response = staff.post(_url(row), {**form, "flow_kind": "", "flow_kind_locked": "on"})
+    assert response.status_code == 200
+    assert b"Choose a flow kind" in response.content
+    saved = Transaction.objects.get(id=row.id)
+    assert (saved.flow_kind, saved.flow_kind_locked) == (FlowKind.SPEND, False)

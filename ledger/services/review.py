@@ -7,7 +7,9 @@ errors carry ids only, never transaction contents.
 """
 
 import logging
+from collections.abc import Mapping
 from decimal import Decimal
+from typing import cast
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -29,6 +31,13 @@ SETTABLE_KINDS = frozenset(k.value for k in FlowKind) - {FlowKind.TRANSFER.value
 
 class ReviewStale(SafeError):
     """The item was already resolved, or its row is gone. The message holds ids only."""
+
+
+class TripMissing(ValidationError):
+    """The chosen trip doesn't exist, most likely because the trips stage just deleted it.
+
+    Still a `ValidationError`, so the API answers 400, but one the admin can catch alone.
+    """
 
 
 def _locked(txn_id: int) -> Transaction:
@@ -243,8 +252,36 @@ def set_trip(txn_id: int, trip_id: int | None) -> None:
     with transaction.atomic():
         row = _locked(txn_id)
         if trip_id is not None and not Trip.objects.filter(id=trip_id).exists():
-            raise ValidationError({"trip": "This trip does not exist."}, code="invalid")
+            raise TripMissing({"trip": "This trip does not exist."}, code="invalid")
         row.trip_id = trip_id
         row.trip_locked = True
         row.save(update_fields=["trip", "trip_locked", "updated_at"])
         logger.info("review: set_trip txn=%s", txn_id)
+
+
+def edit_transaction(txn_id: int, changes: Mapping[str, object]) -> None:
+    """Write only the fields Eddie changed in the admin onto the row as it is now.
+
+    `changes` is keyed by attribute name, so a foreign key is its id (`trip_id`). A form
+    opened before a sync still shows the values the sync has since replaced, so writing
+    back only the changed ones keeps the sync's. A new trip or kind goes through `set_trip`
+    or `set_kind`, as in the API, which lock it and clear the transfer item. Unticking the
+    matching lock in the same save wins, and then the plain values stand.
+    """
+    plain = dict(changes)
+    routed = {
+        attname: plain.pop(attname)
+        for attname, lock in (("trip_id", "trip_locked"), ("flow_kind", "flow_kind_locked"))
+        if attname in plain and plain.get(lock) is not False
+    }
+    with transaction.atomic():
+        row = _locked(txn_id)
+        if plain:
+            for name, value in plain.items():
+                setattr(row, name, value)
+            row.save(update_fields=[*plain, "updated_at"])
+        if "trip_id" in routed:
+            set_trip(txn_id, cast(int | None, routed["trip_id"]))
+        if "flow_kind" in routed:
+            set_kind(txn_id, cast(str, routed["flow_kind"]), require_pending=False)
+        logger.info("review: edit_transaction txn=%s fields=%s", txn_id, sorted(changes))
