@@ -124,6 +124,7 @@ elif pos[:2] == ["api", "graphql"]:
                    "mergeCommit": {"oid": p["mergeCommit"]} if p.get("mergeCommit") else None,
                    "labels": conn(p["labels"])}
                   for p in prs if p.get("state") == "MERGED"]
+        merged = sorted(merged, key=lambda p: -p["number"])[:100]  # the newest 100, as GitHub
         repo = {"open": {"pageInfo": page, "nodes": [pr_node(p) for p in prs if is_open(p)]},
                 "merged": {"nodes": merged}}
     else:
@@ -153,6 +154,13 @@ else:
     out = subprocess.run(["jq", "-r", jq], input=json.dumps(data), text=True,
                          capture_output=True, check=True)
     sys.stdout.write(out.stdout)
+"""
+
+# collect-followups.py fails for the PRs in FAKE_COLLECT_FAIL, as the real one does when
+# gh keeps failing, and otherwise does nothing.
+FAKE_COLLECT = """import os, sys
+if sys.argv[1] in os.environ.get("FAKE_COLLECT_FAIL", "").split():
+    sys.exit(f"collect-followups: gh pr view failed: HTTP 502 for #{sys.argv[1]}")
 """
 
 FAKE_PIPELINE_BUG = """import json, os, shutil, sys
@@ -290,9 +298,11 @@ def _run(
     scripts = tmp_path / "scripts"
     scripts.mkdir(parents=True)
     shutil.copy(SCRIPTS / "orchestrate.sh", scripts / "orchestrate.sh")
-    shutil.copy(SCRIPTS / "snapshot.py", scripts / "snapshot.py")
+    for name in ("snapshot.py", "gh_retry.py"):
+        shutil.copy(SCRIPTS / name, scripts / name)
     (scripts / "pipeline_bug.py").write_text(FAKE_PIPELINE_BUG)
     (scripts / "hold.py").write_text(FAKE_HOLD)
+    (scripts / "collect-followups.py").write_text(FAKE_COLLECT)
     for name, text in (("behind.sh", FAKE_BEHIND_SH), ("owner-feedback.sh", FAKE_OWNER_FEEDBACK)):
         (scripts / name).write_text(text)
         (scripts / name).chmod(0o755)
@@ -342,8 +352,8 @@ def test_quiet_pass_reads_state_in_a_few_calls(tmp_path: Path) -> None:
     result, calls = _run(tmp_path, _state([_issue(1, "kind:chunk")]))
     assert result.returncode == 0, result.stderr
     assert "nothing to do" in result.stdout
-    # snapshot.py's eleven: agent runs are listed once per status, so none is missed.
-    assert len(calls) <= 11, calls
+    # snapshot.py's twelve: agent runs are listed once per status, so none is missed.
+    assert len(calls) <= 12, calls
 
 
 def test_pass_stops_when_rate_low(tmp_path: Path) -> None:
@@ -1315,6 +1325,51 @@ def test_skipped_follow_ups_are_collected_once_the_step_is_clear(tmp_path: Path)
     assert f"{COLLECT} 52" not in acts
 
 
+def test_follow_ups_of_an_old_merge_are_still_collected(tmp_path: Path) -> None:
+    # #50 merged before the newest 100 merged PRs, so the snapshot's merged_prs no longer
+    # has it. The catch-up has to find it anyway, or its follow-ups are lost for good.
+    state = _pending()
+    state["prs"] = [p for p in state["prs"] if p["number"] != 51]
+    state["prs"] += [_pr(n, 1000 + n, "agent-pr", state="MERGED") for n in range(100, 200)]
+    result, _ = _run(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    acts = _acts(result)
+    assert f"{COLLECT} 50" in acts, result.stdout
+    assert UNPEND.format(pr=50) in acts
+
+
+def test_catch_up_stops_at_the_first_failed_collection(tmp_path: Path) -> None:
+    # A failure files the step's bug, and the rest wait for its fix: collecting them now
+    # would only fail again, each one filing a repeat of the same bug.
+    bug_args = tmp_path / "bug-args"
+    result, _ = _run(tmp_path, _pending(), FAKE_COLLECT_FAIL="50", FAKE_BUG_ARGS=str(bug_args))
+    assert result.returncode == 0, result.stderr
+    acts = _acts(result)
+    assert f"{COLLECT} 50" in acts, result.stdout
+    assert f"{COLLECT} 51" not in acts
+    # Neither mark comes off, so a later pass collects both.
+    assert not [a for a in acts if "--remove-label followups-pending" in a]
+    assert "couldn't collect follow-ups from #50" in result.stdout
+    filed = [json.loads(ln) for ln in bug_args.read_text().splitlines()]
+    assert [a[a.index("--step") + 1] for a in filed if "--step" in a] == ["collect-followups"]
+
+
+def test_pending_follow_ups_wait_out_a_staging_deploy(tmp_path: Path) -> None:
+    # The header promises no bug filing while a deploy is in flight, and a failed
+    # collection files one, so the catch-up waits. The deploy wakes the next pass.
+    for status in ("in_progress", "queued"):
+        state = _pending()
+        _deploy_running(state, status)
+        bug_args = tmp_path / status / "bug-args"
+        result, _ = _run(
+            tmp_path / status, state, FAKE_COLLECT_FAIL="50", FAKE_BUG_ARGS=str(bug_args)
+        )
+        assert result.returncode == 0, result.stderr
+        assert not [a for a in _acts(result) if COLLECT in a or "followups-pending" in a]
+        assert "pending follow-ups wait for it" in result.stdout
+        assert "--step" not in bug_args.read_text()  # read the open bugs, filed none
+
+
 def test_skipped_follow_ups_wait_while_the_step_is_broken(tmp_path: Path) -> None:
     # Its fix's merge is the one that tests the step; until then, the marks stay.
     state = _pending(_bug(7, "collect-followups", "ready"))
@@ -1327,6 +1382,19 @@ def test_merge_collects_follow_ups_when_no_bug_is_open(tmp_path: Path) -> None:
     result, _ = _run(tmp_path, _approved((42, 3), issues=[_issue(3, "kind:chunk")]))
     assert result.returncode == 0, result.stderr
     assert f"{COLLECT} 42" in _acts(result)
+
+
+def test_a_failed_collection_at_merge_marks_the_pr(tmp_path: Path) -> None:
+    state = _approved((42, 3), issues=[_issue(3, "kind:chunk")])
+    bug_args = tmp_path / "bug-args"
+    result, _ = _run(tmp_path, state, FAKE_COLLECT_FAIL="42", FAKE_BUG_ARGS=str(bug_args))
+    assert result.returncode == 0, result.stderr
+    assert _merged(result) == ["42"]  # the merge stands, and its deploy still goes out
+    acts = _acts(result)
+    assert acts.index(f"{COLLECT} 42") < acts.index(PENDING.format(pr=42))
+    assert DEPLOY in acts
+    assert "HTTP 502 for #42" in result.stderr  # what the collector said reaches the log
+    assert "collect-followups" in bug_args.read_text()
 
 
 def test_merge_oldest_ready_only(tmp_path: Path) -> None:

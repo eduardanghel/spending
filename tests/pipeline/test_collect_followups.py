@@ -107,7 +107,7 @@ print(out)
 
 
 def _main(
-    tmp_path: Path, drop: int, fail_view: int = 0
+    tmp_path: Path, drop: int, fail_view: int = 0, **env: str
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -127,6 +127,7 @@ def _main(
             "GITHUB_REPOSITORY": "owner/repo",
             "FAKE_STATE": str(state),
             "RETRY_SLEEP": "0",
+            **env,
         },
     )
     return proc, json.loads(state.read_text())
@@ -158,3 +159,10 @@ def test_main_reports_what_gh_said_when_a_read_keeps_failing(tmp_path: Path) -> 
     assert "HTTP 502: Bad Gateway" in proc.stderr
     assert "gh pr view" in proc.stderr
     assert state["body"] == TRACKER
+
+
+def test_main_touches_nothing_in_a_dry_run(tmp_path: Path) -> None:
+    # The orchestrator's dry runs call the real script, so it must not read or write.
+    proc, state = _main(tmp_path, drop=0, DRY_RUN="true")
+    assert proc.returncode == 0, proc.stderr
+    assert state["calls"] == []

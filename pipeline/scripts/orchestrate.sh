@@ -21,7 +21,8 @@
 #      (a rebase of the next PR in line still goes out, so it's ready when the deploy ends)
 #   2. Release work blocked by a pipeline bug that has since closed, or whose fix merged.
 #      Collect the follow-ups of merged PRs labelled followups-pending, which a merge
-#      skipped or failed to collect, once that step has no open bug. Hold or release work
+#      skipped or failed to collect, once that step has no open bug and no deploy is in
+#      flight (a failure would file a bug, which step 1 rules out). Hold or release work
 #      around Eddie's priority issue (hold.py): held PRs and partial builds take no steps,
 #      and items whose run was in flight when the hold began are held too. Then each agent
 #      PR's next step is worked out, and at most one PR merges: the oldest approved one
@@ -175,11 +176,13 @@ own_bug() {  # $1 = step, $2 = issue number
 
 # Put a merged PR's follow-ups on the tracker. If that fails, file the step's pipeline bug
 # and return 1. Only ever called after a merge, so it must not stop the pass itself.
+# collect-followups.py honours DRY_RUN itself (it writes nothing), so a dry run still goes
+# down the failure path when the script fails.
 collect_followups() {  # $1 = PR
   local err rc bug
-  if [ "$DRY_RUN" = true ]; then log "→ python3 collect-followups.py $1"; return 0; fi
+  if [ "$DRY_RUN" = true ]; then log "→ python3 collect-followups.py $1"; fi
   err=$(mktemp)
-  rc=0; python3 -I "$HERE/collect-followups.py" "$1" 2>"$err" || rc=$?
+  rc=0; DRY_RUN="$DRY_RUN" python3 -I "$HERE/collect-followups.py" "$1" 2>"$err" || rc=$?
   cat "$err" >&2   # either way: a retry that then succeeded still says what failed
   if [ "$rc" -ne 0 ]; then
     { echo "collect-followups: collect-followups.py failed"; echo; cat "$err"; } > "$err.error"
@@ -423,9 +426,15 @@ if [ -n "$open_steps" ]; then log "open pipeline bugs for: $(tr '\n' ' ' <<<"$op
 
 # Follow-ups that a merge didn't collect, because the step's bug was open or the step failed
 # (merge_pr marked them). Once the step works again they're collected here. A failure files
-# the bug again, so the rest wait for its fix.
-if side_step_ok collect-followups; then
-  for pr in $(snap '.merged_prs[] | select(any(.labels[]?; .name == "followups-pending")) | .number'); do
+# the bug again, so the rest wait for its fix. A pass during a deploy files no bugs (step
+# 1), so they wait for that too: the deploy wakes the next pass, and nothing is lost.
+if [ "$deploy_busy" = true ]; then
+  if [ -n "$(snap '.followups_pending[]')" ]; then
+    log "a staging deploy is in flight; pending follow-ups wait for it"
+  fi
+elif side_step_ok collect-followups; then
+  # Their own search in the snapshot, not merged_prs: that's only the newest 100 merges.
+  for pr in $(snap '.followups_pending[]'); do
     log "collecting follow-ups from #$pr, which its merge didn't"
     collect_followups "$pr" || break
     # Collecting twice adds nothing, so a label left on is retried harmlessly next pass.

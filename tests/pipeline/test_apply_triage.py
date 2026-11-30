@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from tests.pipeline.flaky_gh import ERROR, make_flaky
+
 SCRIPT = Path(__file__).resolve().parents[2] / "pipeline/scripts/apply-triage.py"
 
 TRACKER = """Non-blocking follow-ups from merged PRs.
@@ -176,11 +178,14 @@ def _main(
     items: str | None = None,
     existing: list[dict[str, Any]] | None = None,
     drop: int = 0,
+    flaky: tuple[str, int] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "gh").write_text(FAKE_GH)
     (bin_dir / "gh").chmod(0o755)
+    if flaky:
+        make_flaky(bin_dir, *flaky)
     state = tmp_path / "state.json"
     state.write_text(
         json.dumps(
@@ -423,3 +428,26 @@ def triage_later(body: str) -> tuple[set[int], int | None]:
     assert found, body
     items, at = found[-1]
     return {int(n) for n in items.split(",") if n}, int(at)
+
+
+def test_main_retries_a_call_that_fails_for_a_moment(tmp_path: Path) -> None:
+    proc, calls = _main(tmp_path, GOOD, [TRACKER], flaky=("issue view", 1))
+    assert proc.returncode == 0, proc.stderr
+    assert ERROR in proc.stderr  # the failure that was retried is still reported
+    assert len([c for c in calls if c[:2] == ["issue", "create"]]) == 1
+
+
+def test_main_reports_what_gh_said_when_a_call_keeps_failing(tmp_path: Path) -> None:
+    proc, calls = _main(tmp_path, GOOD, [TRACKER], flaky=("issue view", 99))
+    assert proc.returncode != 0
+    assert f"apply-triage: gh issue view failed: {ERROR}" in proc.stderr
+    assert not [c for c in calls if c[:2] == ["issue", "create"]]
+
+
+def test_main_does_not_repeat_a_create_that_failed(tmp_path: Path) -> None:
+    # The create may have landed anyway, so a retry could open a second issue. A rerun of
+    # the whole step finds the first one by its markers instead.
+    proc, _ = _main(tmp_path, GOOD, [TRACKER], flaky=("issue create", 99))
+    assert proc.returncode != 0
+    assert proc.stderr.count(ERROR) == 2  # one failed try, then the exit message
+    assert (tmp_path / "bin" / "gh-failures-left").read_text() == "98"

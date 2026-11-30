@@ -8,20 +8,32 @@ their reason. New human tasks @-mention the owner so they arrive by email.
 Usage: python3 apply-plan.py PLAN_JSON   (env: GITHUB_REPOSITORY, OWNER, GH_TOKEN)
 """
 
+import importlib.util
 import json
 import os
 import re
-import subprocess
 import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 R = os.environ["GITHUB_REPOSITORY"]
 OWNER = os.environ.get("OWNER", "eduardanghel")
 MARKER = re.compile(r"<!-- plan-key: (\S+) -->")
 
 
-def gh(*args: str) -> str:
-    cmd = ["gh", *args]  # gh is resolved from PATH on the runner
-    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()  # noqa: S603
+def _sibling(name: str) -> Any:
+    # python3 -I leaves this script's directory off sys.path, so load it by path.
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_gh_retry = _sibling("gh_retry")
+# Tries again when a call fails for a moment; creating an issue passes retry=False.
+gh: Callable[..., str] = _gh_retry.caller("apply-plan")
 
 
 def dep_number(dep: str | int, numbers: dict[str, int], known: dict[str, int]) -> int:
@@ -77,6 +89,7 @@ def main(path: str) -> None:
             numbers[key] = known[key]
         else:
             placeholder = f"(being written from the plan)\n\n<!-- plan-key: {key} -->"
+            # Not repeated: a create that failed may have landed. A rerun finds it by its key.
             url = gh(
                 "issue",
                 "create",
@@ -88,6 +101,7 @@ def main(path: str) -> None:
                 milestone,
                 "--body",
                 placeholder,
+                retry=False,
             )
             numbers[key] = int(url.rsplit("/", 1)[1])
             if it.get("human"):
@@ -110,8 +124,9 @@ def main(path: str) -> None:
             args += ["--add-label", "kind:chunk", "--add-label", "ready"]
             args += ["--remove-label", "draft"]
         try:
-            gh(*args)
-        except subprocess.CalledProcessError:
+            # Once only: this fails for good when the label isn't on the issue.
+            gh(*args, retry=False)
+        except _gh_retry.GhFailed:
             # --remove-label fails if the label isn't on the issue; retry without removals.
             kept = [
                 a

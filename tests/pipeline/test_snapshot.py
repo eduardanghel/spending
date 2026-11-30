@@ -10,6 +10,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from tests.pipeline.flaky_gh import ERROR, make_flaky
+
 SCRIPT = Path(__file__).resolve().parents[2] / "pipeline" / "scripts" / "snapshot.py"
 
 FAKE_GH = r"""#!/usr/bin/env python3
@@ -34,6 +36,8 @@ elif args[:2] == ["run", "list"]:
     key = "runs_" + opt("--workflow")
 elif args[:2] == ["run", "view"]:
     key = "jobs_" + args[2]
+elif args[:2] == ["pr", "list"]:
+    key = "pr_list_" + opt("--state") + "_" + opt("--label")
 else:
     sys.exit(f"fake gh: unexpected call {args}")
 if key not in responses:
@@ -100,6 +104,8 @@ def _responses() -> dict[str, Any]:
     ]
     return {
         "rate_limit": _rate(800),
+        # #3 merged long ago, so it isn't among the newest merged PRs, but it still waits.
+        "pr_list_merged_followups-pending": [{"number": 9}, {"number": 3}],
         "graphql_prs_first": {
             "data": {
                 "repository": {
@@ -244,10 +250,20 @@ def _responses() -> dict[str, Any]:
 def _run(
     tmp_path: Path, responses: dict[str, Any], *args: str
 ) -> tuple[dict[str, Any], list[list[str]]]:
+    result, calls = _call(tmp_path, responses, *args)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout), calls
+
+
+def _call(
+    tmp_path: Path, responses: dict[str, Any], *args: str, flaky: tuple[str, int] | None = None
+) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "gh").write_text(FAKE_GH)
     (bin_dir / "gh").chmod(0o755)
+    if flaky:
+        make_flaky(bin_dir, *flaky)
     (tmp_path / "responses.json").write_text(json.dumps(responses))
     log = tmp_path / "calls.log"
     log.touch()
@@ -262,11 +278,11 @@ def _run(
             "GITHUB_REPOSITORY": "o/r",
             "FAKE_LOG": str(log),
             "FAKE_RESPONSES": str(tmp_path / "responses.json"),
+            "RETRY_SLEEP": "0",
         },
     )
-    assert result.returncode == 0, result.stderr
     calls = [json.loads(ln) for ln in log.read_text().splitlines()]
-    return json.loads(result.stdout), calls
+    return result, calls
 
 
 def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
@@ -305,8 +321,7 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
     # No statuses on the head, and no CI run in the listing for it.
     assert pr20["statuses"] == {"agent-review": None, "agent-arbiter": None, "rebase-clean": None}
     assert pr20["ci"] is None
-    # The merge commit tells the orchestrator whether a deploy has taken the PR yet, and
-    # followups-pending that its merge didn't collect its follow-ups.
+    # The merge commit tells the orchestrator whether a deploy has taken the PR yet.
     assert snap["merged_prs"] == [
         {
             "number": 9,
@@ -321,6 +336,11 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
             "labels": [{"name": "agent-pr"}],
         },
     ]
+
+    # Every merged PR still waiting for its follow-ups, however old, oldest first.
+    assert snap["followups_pending"] == [3, 9]
+    search = ["pr", "list", "-R", "o/r", "--state", "merged", "--label", "followups-pending"]
+    assert [c[: len(search)] for c in calls if c[:2] == ["pr", "list"]] == [search]
 
     # Both pages of issues, newest first as GitHub gave them.
     assert snap["issues"] == [
@@ -399,11 +419,11 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
 
     assert snap["runs_complete"] is True
 
-    # Eleven batch calls (the issues took two pages here, so twelve), plus one per run in
+    # Twelve batch calls (the issues took two pages here, so 13), plus one per run in
     # flight. Agent runs are listed once per status that hasn't completed, so a long run
     # can't fall off the end of one listing of every run.
     batch = [c for c in calls if c[:2] != ["run", "view"]]
-    assert len(batch) == 12
+    assert len(batch) == 13
     assert [c[2] for c in calls if c[:2] == ["run", "view"]] == ["402", "401"]
     agent = [c for c in calls if c[:2] == ["run", "list"] and "agent.yml" in c]
     statuses = [(c[c.index("--status") + 1], c[c.index("--limit") + 1]) for c in agent]
@@ -462,6 +482,7 @@ def test_snapshot_stops_after_the_budget_when_it_is_low(tmp_path: Path) -> None:
     assert snap["rate_remaining"] == 150
     assert snap["rate_reset"] == 1800000900
     assert snap["prs"] == [] and snap["issues"] == [] and snap["runs"] == []
+    assert snap["followups_pending"] == []
     # Nothing was listed, so nothing may be read as "no run in flight".
     assert snap["runs_complete"] is False
     assert calls == [["api", "rate_limit"]]
@@ -510,3 +531,17 @@ def test_statuses_only_from_the_head(tmp_path: Path) -> None:
     responses["graphql_prs_first"]["data"]["repository"]["open"]["nodes"] = [stale, gone]
     snap, _ = _run(tmp_path, responses)
     assert [p["statuses"] for p in snap["prs"]] == [None, None]
+
+
+def test_snapshot_retries_a_call_that_fails_for_a_moment(tmp_path: Path) -> None:
+    result, _ = _call(tmp_path, _responses(), flaky=("api graphql", 1))
+    assert result.returncode == 0, result.stderr
+    assert ERROR in result.stderr  # the failure that was retried is still reported
+    assert [p["number"] for p in json.loads(result.stdout)["prs"]]
+
+
+def test_snapshot_reports_what_gh_said_when_a_call_keeps_failing(tmp_path: Path) -> None:
+    result, _ = _call(tmp_path, _responses(), flaky=("api graphql", 99))
+    assert result.returncode != 0
+    assert f"snapshot: gh api graphql failed: {ERROR}" in result.stderr
+    assert result.stdout == ""  # no half-read state for the orchestrator to act on

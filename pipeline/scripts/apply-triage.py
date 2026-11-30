@@ -33,7 +33,6 @@ import importlib.util
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
@@ -60,23 +59,18 @@ RETRIES = 2
 RETRY_SLEEP = float(os.environ.get("RETRY_SLEEP", "2"))
 
 
-def _sanitize() -> Any:
+def _sibling(name: str) -> Any:
     # python3 -I leaves this script's directory off sys.path, so load it by path.
-    spec = importlib.util.spec_from_file_location(
-        "sanitize", Path(__file__).with_name("sanitize.py")
-    )
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-clean: Callable[[str], str] = _sanitize().clean
-
-
-def gh(*args: str) -> str:
-    cmd = ["gh", *args]  # gh is resolved from PATH on the runner
-    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()  # noqa: S603
+clean: Callable[[str], str] = _sibling("sanitize").clean
+# Tries again when a call fails for a moment; creating an issue passes retry=False.
+gh: Callable[..., str] = _sibling("gh_retry").caller("apply-triage")
 
 
 def _lines(body: str) -> list[str]:
@@ -280,7 +274,8 @@ def main(result_path: str, tracker: str, run_url: str) -> int:
         args = ["issue", "create", "-R", R, "--title", clean(key), "--body-file", _body_file(body)]
         for label in LABELS:
             args += ["--label", label]
-        url = gh(*args)
+        # Not repeated: a create that failed may have landed. A rerun finds it by its markers.
+        url = gh(*args, retry=False)
         created[key] = int(url.rsplit("/", 1)[1])
 
     # Read again just before writing: a merge may have appended items during the run. Items
