@@ -409,6 +409,8 @@ def review_count() -> int:
 
 
 UNCATEGORISED = "Uncategorised"
+# A category deleted between the month's sums and the name lookup.
+MISSING_CATEGORY = "Deleted category"
 WIDGET_CATEGORY_COUNT = 3
 
 
@@ -462,7 +464,9 @@ class Widget:
 
 
 def _names(ids: Collection[int | None]) -> dict[int | None, str]:
-    names: dict[int | None, str] = {None: UNCATEGORISED}
+    """A name for every id asked for, even one whose category has just been deleted."""
+    names: dict[int | None, str] = {i: MISSING_CATEGORY for i in ids}
+    names[None] = UNCATEGORISED
     names.update(
         Category.objects.filter(id__in=[i for i in ids if i is not None]).values_list("id", "name")
     )

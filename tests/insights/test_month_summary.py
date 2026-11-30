@@ -180,3 +180,33 @@ def test_budget_limits_rejects_a_month_not_on_the_1st(day: int) -> None:
 def test_month_summary_rejects_a_month_not_on_the_1st(day: int) -> None:
     with pytest.raises(ValueError, match="1st"):
         month_summary(dt.date(2026, 1, day), today=dt.date(2026, 2, 10))
+
+
+@pytest.mark.parametrize("report", ["summary_report", "budget_report", "widget"])
+def test_a_category_deleted_mid_request_gets_a_fallback_name(account: Account, report: str) -> None:
+    # The month's sums are taken, then the category goes before its name is looked up.
+    import insights.selectors as selectors
+
+    food = Category.objects.create(name="Food")
+    today = dt.date(2026, 3, 31)
+    _txn(account, dt.date(2026, 3, 2), -600, category=food)
+    _budget(food, dt.date(2026, 3, 1), 1000)
+    real = selectors.month_summary
+
+    def then_delete(*args: object, **kwargs: object) -> selectors.MonthSummary:
+        summary = real(*args, **kwargs)  # type: ignore[arg-type]
+        Transaction.objects.filter(category=food).update(category=None)
+        Budget.objects.filter(category=food).delete()
+        food.delete()
+        return summary
+
+    with mock.patch.object(selectors, "month_summary", then_delete):
+        if report == "widget":
+            names = [c.name for c in selectors.widget(today).top_categories]
+        elif report == "summary_report":
+            r = selectors.summary_report(dt.date(2026, 3, 1), today=today)
+            names = [c.name for c in r.top_categories] + [b.category.name for b in r.budgets]
+        else:
+            b = selectors.budget_report(dt.date(2026, 3, 1), today=today)
+            names = [line.category.name for line in b.lines]
+    assert names and set(names) == {selectors.MISSING_CATEGORY}
