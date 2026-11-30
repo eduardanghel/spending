@@ -137,6 +137,32 @@ def test_sync_endpoint_on_staging(fetch: Fetch, api_token: str) -> None:
     assert second.body == {"code": "rate_limited"}
 
 
+def test_stale_pending_sync_request_is_cleared_on_staging(fetch: Fetch, api_token: str) -> None:
+    # A row left pending by an API that died mid-call. Backdated past the cutoff but inside
+    # the hour, so if it still counted it would refuse the call on its own.
+    from django.utils import timezone
+
+    from ops.models import SyncRequest
+    from ops.services import PENDING_CUTOFF, SYNC_GAP, sync_wait
+
+    stale = SyncRequest.objects.create(
+        requested_at=timezone.now() - PENDING_CUTOFF - dt.timedelta(minutes=1),
+        status=SyncRequest.Status.PENDING,
+        execution=f"acceptance-stale-{uuid.uuid4().hex[:8]}",
+    )
+    assert stale.requested_at > timezone.now() - SYNC_GAP
+    try:
+        response = fetch("/api/v1/sync", headers=auth(api_token), method="POST")
+        assert response.status in (202, 429), f"POST got {response.status}"
+        stale.refresh_from_db()
+        assert stale.status == SyncRequest.Status.FAILED, f"stale row is {stale.status}"
+        if response.status == 429:
+            # Refused for another reason: the limits still refuse with the stale row gone.
+            assert sync_wait(timezone.now()) is not None, "429 caused only by the stale row"
+    finally:
+        SyncRequest.objects.filter(pk=stale.pk).delete()
+
+
 def test_device_register_on_staging(fetch: Fetch, api_token: str) -> None:
     from notify.models import Device
 

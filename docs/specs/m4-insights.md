@@ -542,12 +542,16 @@ where they differ. A `Money` serializer field in `spending/api.py` (glue, no dom
   it writes a `pending` `SyncRequest` and commits, so the next call already sees it, then
   calls `jobs.run`. On success the row becomes `started` with the execution name, and the API
   returns 202. On a Run API error the row becomes `failed`, which doesn't count, so the app can
-  retry, and the API returns 502 with a code and no body echo. `api-runtime` gets
+  retry, and the API returns 502 with a code and no body echo. A `pending` row older than
+  10 minutes is one whose API call died before the Run API answered: each call marks such
+  rows `failed` first, so they don't hold the hour or the day (#181). `api-runtime` gets
   `roles/run.invoker` on the `sync` job only (IAM on that one resource).
 - The allowance reads the spec's "4/day background allowance" as 4 on-demand runs on top of
   the 4 scheduled ones, with 8 runs a day in all as a backstop. A job started without
   overrides records itself as a `manual` run, so the 8 counts every `sync` run, and a day with
-  extra manual or acceptance runs leaves fewer on demand.
+  extra manual or acceptance runs leaves fewer on demand. Cloud Scheduler starts a copy of the
+  job, `sync-scheduled`, whose args add `--trigger scheduler`, so only scheduled runs carry that
+  label (#181).
 - The schema comes from drf-spectacular. `openapi.yaml` is committed at the repo root, and a test
   regenerates it and fails on any difference. If drf-spectacular doesn't run on Django 6.1
   (R§8), chunk 11 stops and returns `needs_approval`, instead of hand-writing a schema.

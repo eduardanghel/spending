@@ -15,7 +15,7 @@ One Django codebase, one container image, four ways to run it:
 | --- | --- | --- | --- |
 | `api` | service, public | `api` | `/health`, `/ready`, `/api/v1/*`, `/callbacks/*`. Never `/admin`. |
 | `admin` | service, IAP-protected | `admin` | `/admin/*`, `/static/*`, `/health`, `/ready`. Nothing else. |
-| `sync`, `sync-push`, `daily`, `migrate` | jobs | `job` | Management commands. No HTTP. `sync-push` is `sync --push-only` (section 5a). |
+| `sync`, `sync-scheduled`, `sync-push`, `daily`, `migrate` | jobs | `job` | Management commands. No HTTP. `sync-push` is `sync --push-only` (section 5a). `sync-scheduled` is `sync --trigger scheduler`, the copy Cloud Scheduler starts, so only scheduled runs carry that label. |
 | `acceptance` | job, staging only | `job` | `pytest tests/acceptance` against the deployed services. |
 
 `spending/urls.py` builds its URL list from `settings.SERVICE_ROLE`. A route that isn't in
@@ -398,8 +398,8 @@ gets a 403, even if IAP let it through. There is no password login.
   | Identity | Used by | Database | Secrets |
   | --- | --- | --- | --- |
   | `api-runtime` | `api`, `admin` services | DML on app tables | Django key; provider secrets only where a callback writes them; the BankSync webhook secret (read). Can start the `sync` and `sync-push` jobs only |
-  | `jobs-runtime` | `migrate`, `sync`, `sync-push`, `daily`, `acceptance` | owner (DDL + DML) | Django key; provider secrets (read + add, list and destroy versions); on staging only, the BankSync webhook secret (read), so acceptance tests can sign deliveries; Vertex AI (`roles/aiplatform.user`), to call Gemini for categorisation |
-  | `scheduler` | Cloud Scheduler | none | none. Can only start the `sync` and `daily` jobs. |
+  | `jobs-runtime` | `migrate`, `sync`, `sync-scheduled`, `sync-push`, `daily`, `acceptance` | owner (DDL + DML) | Django key; provider secrets (read + add, list and destroy versions); on staging only, the BankSync webhook secret (read), so acceptance tests can sign deliveries; Vertex AI (`roles/aiplatform.user`), to call Gemini for categorisation |
+  | `scheduler` | Cloud Scheduler | none | none. Can only start the `sync-scheduled` and `daily` jobs. |
   | `ci-deployer` / `ci-reader` | GitHub Actions | none | none (bootstrap layer) |
 
 - Every image change goes through `terraform apply -var image=…`, so a service and its

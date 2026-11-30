@@ -12,6 +12,7 @@ from django.core.management.base import CommandError
 from ledger.pipeline import StageContext, StageResult
 from ops import stages
 from ops.models import JobRun
+from tests.test_infra_run import job_command_args
 
 pytestmark = pytest.mark.django_db
 
@@ -29,6 +30,17 @@ class FakeStage:
         if self.raises:
             raise RuntimeError("secret merchant text")
         return StageResult(self.name, self.ok, self.counts)
+
+
+@pytest.mark.parametrize(("job", "trigger"), [("sync", "manual"), ("sync_scheduled", "scheduler")])
+def test_each_sync_job_records_its_trigger(
+    monkeypatch: pytest.MonkeyPatch, job: str, trigger: str
+) -> None:
+    # Runs the command with the args Terraform gives each job: POST /sync starts `sync`
+    # without overrides, and Cloud Scheduler starts `sync-scheduled` (spec 4.12).
+    monkeypatch.setattr(stages, "SYNC_STAGES", [])
+    call_command(*job_command_args(job))
+    assert JobRun.objects.get().trigger == trigger
 
 
 def test_sync_with_no_stages_records_ok_run(monkeypatch: pytest.MonkeyPatch) -> None:

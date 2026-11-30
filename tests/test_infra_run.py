@@ -55,6 +55,7 @@ def test_finds_every_cloud_run_workload() -> None:
         "google_cloud_run_v2_service.admin",
         "google_cloud_run_v2_job.migrate",
         "google_cloud_run_v2_job.sync",
+        "google_cloud_run_v2_job.sync_scheduled",
         "google_cloud_run_v2_job.daily",
         "google_cloud_run_v2_job.acceptance",
     }
@@ -110,7 +111,7 @@ def test_jobs_get_categoriser_env() -> None:
     assert re.search(r"(?m)^\s*CATEGORISER_MODEL\s*=\s*var\.categoriser_model\b", job_env)
     assert re.search(r"(?m)^\s*CATEGORISER_LOCATION\s*=\s*var\.categoriser_location\b", job_env)
     resources = _resources()
-    for name in ("migrate", "sync", "daily", "acceptance"):
+    for name in ("migrate", "sync", "sync_scheduled", "daily", "acceptance"):
         assert "for_each = local.job_env" in resources[f"google_cloud_run_v2_job.{name}"]
 
 
@@ -144,3 +145,63 @@ def test_api_knows_its_region() -> None:
     main = (APP_DIR / "main.tf").read_text()
     (api_env,) = _blocks(main, r"api_env\s*=\s*merge\([^\n]*")
     assert re.search(r"(?m)^\s*GOOGLE_CLOUD_REGION\s*=\s*var\.region\b", api_env)
+
+
+def _args(body: str) -> list[str]:
+    match = re.search(r"(?m)^\s*args\s*=\s*\[([^\]]*)\]", body)
+    assert match, f"no args in:\n{body}"
+    return [a.strip().strip('"') for a in match.group(1).split(",") if a.strip()]
+
+
+def job_command_args(resource: str) -> list[str]:
+    """The args of a Cloud Run job's app container, as `spending.jobrun` receives them."""
+    (app, *_) = _blocks(_resources()[f"google_cloud_run_v2_job.{resource}"], "containers")
+    assert _container_name(app) == "app"
+    return _args(app)
+
+
+def test_only_scheduled_sync_runs_carry_the_scheduler_label() -> None:
+    # Spec 4.12: a sync started without overrides, by POST /sync or by hand, records itself
+    # as manual (the command's default). Neither the API's nor the scheduler's role allows
+    # an args override, so the scheduler starts its own copy of the job, whose args say so.
+    resources = _resources()
+    (sync_app, _) = _blocks(resources["google_cloud_run_v2_job.sync"], "containers")
+    (scheduled_app, _) = _blocks(resources["google_cloud_run_v2_job.sync_scheduled"], "containers")
+    assert _args(sync_app) == ["sync"]
+    assert _args(scheduled_app) == ["sync", "--trigger", "scheduler"]
+
+
+def test_scheduled_sync_job_matches_the_sync_job() -> None:
+    # Two copies of one job drift unless something checks them. Only the name and the
+    # trigger may differ.
+    resources = _resources()
+    sync = resources["google_cloud_run_v2_job.sync"]
+    scheduled = resources["google_cloud_run_v2_job.sync_scheduled"]
+    assert re.search(r'(?m)^\s*name\s*=\s*"sync-scheduled"\s*$', scheduled)
+    assert (
+        scheduled.replace('"sync-scheduled"', '"sync"').replace(
+            '"sync", "--trigger", "scheduler"', '"sync"'
+        )
+        == sync
+    )
+
+
+def _scheduler_targets() -> dict[str, str]:
+    """The Cloud Scheduler job names and the Cloud Run job resource each one starts."""
+    text = (APP_DIR / "scheduler.tf").read_text()
+    (local_block,) = _blocks(text, "locals")
+    (jobs,) = _blocks(local_block, r"scheduled_jobs\s*=")
+    found = re.findall(r"(?m)^\s*(\w+)\s*=\s*\{\s*job\s*=\s*google_cloud_run_v2_job\.(\w+)", jobs)
+    return dict(found)
+
+
+def test_scheduler_starts_the_scheduled_sync_job_only() -> None:
+    assert _scheduler_targets() == {"sync": "sync_scheduled", "daily": "daily"}
+    text = (APP_DIR / "scheduler.tf").read_text()
+    # The URL names the Cloud Run job, not the Scheduler job's key.
+    assert "/jobs/${each.value.job.name}:run" in text
+    assert "/jobs/${each.key}:run" not in text
+    # The invoker grant follows the same map, so scheduler can't start the plain sync job.
+    grant = _blocks(text, r'resource\s+"google_cloud_run_v2_job_iam_member"\s+"scheduler"')[0]
+    assert "for_each = local.scheduled_jobs" in grant
+    assert "name     = each.value.job.name" in grant

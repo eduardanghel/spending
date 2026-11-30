@@ -75,6 +75,11 @@ def _run_locked(name: str, stages: Sequence[Stage], ctx: StageContext, trigger: 
 SYNC_GAP = dt.timedelta(minutes=60)
 ON_DEMAND_PER_DAY = 4
 RUNS_PER_DAY = 8
+# A `pending` SyncRequest older than this is one whose API call died before the Run API
+# answered, so it counts as failed. The call takes seconds: the Run API request has a 10 s
+# httpx timeout and the token refresh its own, so a live call is never this old. If one
+# were, its late save sets the row back to `started`, which is the truth.
+PENDING_CUTOFF = dt.timedelta(minutes=10)
 # Fixed key for pg_advisory_xact_lock. job_lock's keys come from hashtext(), which is a
 # 32-bit int, so a key above 2**31 can never collide with them.
 SYNC_REQUEST_LOCK = 0x73796E635F726571  # "sync_req"
@@ -92,7 +97,7 @@ def _seconds_until(now: dt.datetime, then: dt.datetime) -> int:
     return max(1, math.ceil((then - now).total_seconds()))
 
 
-def _wait(now: dt.datetime) -> int | None:
+def sync_wait(now: dt.datetime) -> int | None:
     """Seconds until a sync may start, or None if one may start now."""
     zone = ZoneInfo(settings.TIME_ZONE)
     today = now.astimezone(zone).date()
@@ -122,12 +127,19 @@ def request_sync(*, now: dt.datetime, runner: Callable[[], str]) -> SyncOutcome:
     The check and the `pending` row share one transaction under an advisory lock, so two
     concurrent calls queue and the second sees the first's row. The row is committed
     before `runner` is called, so a call made while the job is starting sees it too.
-    A `RunApiError` marks the row failed, which frees the slot, and is re-raised.
+    A `RunApiError` marks the row failed, which frees the slot, and is re-raised. A row
+    left `pending` past `PENDING_CUTOFF` (the API died mid-call) is marked failed here
+    first, even when the call is then refused, so it never holds the hour or the day.
     """
     with transaction.atomic():
         with connection.cursor() as cur:
             cur.execute("select pg_advisory_xact_lock(%s)", [SYNC_REQUEST_LOCK])
-        wait = _wait(now)
+        stale = SyncRequest.objects.filter(
+            status=SyncRequest.Status.PENDING, requested_at__lt=now - PENDING_CUTOFF
+        ).update(status=SyncRequest.Status.FAILED)
+        if stale:
+            logger.warning("marked %d stale pending sync requests failed", stale)
+        wait = sync_wait(now)
         if wait is not None:
             return SyncOutcome(started=False, execution=None, retry_after=wait)
         row = SyncRequest.objects.create(requested_at=now, status=SyncRequest.Status.PENDING)
