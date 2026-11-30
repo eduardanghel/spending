@@ -165,6 +165,9 @@ uv run python manage.py makemigrations   # CI fails if models and migrations dri
   needs them. No approval needed.
 - `infra/bootstrap/`: WIF, CI identities, the prod gate, the registry and the budget.
   Human-only (approval category 6).
+- **A PR that needs a manual step around the next prod deploy** (a `prod.tfvars` line, a
+  secret value, a URL that changes) adds an entry under Pending in `docs/prod-notes.md`,
+  naming the PR. The release issue shows Eddie the pending entries before he promotes.
 - The image is the Terraform variable `image`, so code and config roll out together.
   Deploy order: build, then `terraform apply -var image=…`, then the `migrate` job, then
   `/health` smoke, then the `acceptance` job (staging only). Plan by hand with the live

@@ -2554,3 +2554,12 @@ def test_no_notes_comment_without_pending_notes(tmp_path: Path) -> None:
     result, _ = _run(tmp_path, _state([_release(211)]), **_notes(tmp_path, NO_PENDING))
     assert result.returncode == 0, result.stderr
     assert _note_acts(result) == []
+
+
+def test_the_repos_prod_notes_list_the_admin_host_step(tmp_path: Path) -> None:
+    notes = SCRIPTS.parents[1] / "docs" / "prod-notes.md"
+    result, _ = _run(tmp_path, _finished_milestone(), PROD_NOTES=str(notes))
+    assert result.returncode == 10, result.stderr
+    body = _release_body(result)
+    assert "### Add the admin's older URL to `prod.tfvars` (#258)" in body
+    assert 'admin_extra_hosts = ["admin-<hash>-nw.a.run.app"]' in body
