@@ -896,3 +896,17 @@ def test_the_fold_character_sets_match_this_python() -> None:
         for i in range(0x80, sys.maxunicode + 1)
         if chr(i).casefold().isascii() or chr(i).isspace()
     }
+
+
+def test_pair_with_locks_the_debit_leg_first(acc: Account) -> None:
+    # Every writer locks debits before credits (ledger.locking), so a pairing can't deadlock
+    # with the flow-kind stage. Here the credit has the lower id.
+    into = _txn(_account(), 2500, flow_kind="income")
+    out = _txn(acc, -2500, review_reason="transfer_unmatched", needs_review=True)
+    assert into.id < out.id
+    with CaptureQueriesContext(connection) as ctx:
+        pair_with(out.id, into.id)
+    locks = [q["sql"] for q in ctx.captured_queries if "FOR UPDATE" in q["sql"]]
+    assert locks
+    order = locks[0].split("ORDER BY", 1)[1]
+    assert order.index('"amount" >= 0') < order.index('"id"')

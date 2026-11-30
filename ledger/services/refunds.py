@@ -5,8 +5,9 @@ deletes a manual link, but a manually linked refund takes its purchase's categor
 other. A manual category and a locked kind are never touched. A row locked as `refund` is
 still a candidate, because Eddie has said it is one. A linked row becomes `refund` here,
 the same kind the flow-kind stage gives any linked row, so totals are right before the next
-run. Each statement takes its locks in id order, and a purchase is locked before its
-category is copied, so the copy is never of a category an edit is changing. Only refunds in a
+run. Purchases are locked before refunds, the order an edit to a purchase takes them in
+(`ledger.locking`), and each statement locks in id order. So a run and an edit never
+deadlock, and the category copied is never one an edit is changing. Only refunds in a
 purchase's own currency use up its room: a manual link across currencies would otherwise
 subtract euros from pence. Logs and results carry counts only, never transaction contents.
 """
@@ -14,7 +15,7 @@ subtract euros from pence. Logs and results carry counts only, never transaction
 import logging
 from collections import Counter
 from collections.abc import Collection
-from datetime import timedelta
+from datetime import date, timedelta
 
 from django.db import transaction
 from django.db.models import F, Q, QuerySet
@@ -77,6 +78,21 @@ def _candidates(ctx: StageContext) -> QuerySet[Transaction]:
         .exclude(Q(flow_kind_locked=True) & ~Q(flow_kind=REFUND))
         .exclude(merchant__regex=r"^\s*$")
         .exclude(refund_of__method=_MANUAL)
+    )
+
+
+def _purchases_near(credits: Collection[tuple[int, str, date]]) -> Q:
+    """Purchases that credits booked in these (account, currency, day)s may refund."""
+    dates = [day for _, _, day in credits]
+    same_place = Q()
+    for account_id, currency in {(a, c) for a, c, _ in credits}:
+        same_place |= Q(account_id=account_id, currency=currency)
+    return same_place & Q(
+        status=Transaction.Status.BOOKED,
+        flow_kind=SPEND,
+        amount__lt=0,
+        booked_on__gte=min(dates) - timedelta(days=WINDOW_DAYS),
+        booked_on__lte=max(dates),
     )
 
 
@@ -159,6 +175,16 @@ def link_window(ctx: StageContext) -> StageResult:
     """Link the window's refunds, refresh the links it already has and drop stale ones."""
     counts: Counter[str] = Counter(linked=0, kept=0, removed=0, cleared=0)
     with transaction.atomic():
+        # Purchases first: the ones the candidates, as read now, may refund, and those
+        # already linked to a refund in the window.
+        seen = list(_candidates(ctx).values_list("account_id", "currency", "booked_on"))
+        linked_to = RefundLink.objects.filter(refund_txn__in=_window(ctx))
+        first = Q(id__in=list(linked_to.values_list("original_txn_id", flat=True)))
+        if seen:
+            first |= _purchases_near(seen)
+        held = Transaction.objects.filter(first).select_for_update(of=("self",)).order_by("id")
+        list(held.only("id"))
+
         rows = {r.id: r for r in _candidates(ctx).select_for_update(of=("self",)).order_by("id")}
         # Every auto link whose refund is in the window is decided again by this run.
         redecided = {
@@ -170,19 +196,8 @@ def link_window(ctx: StageContext) -> StageResult:
 
         purchases: dict[int, Transaction] = {}
         if rows:
-            dates = [r.booked_on for r in rows.values()]
-            same_place = Q()
-            for account_id, currency in {(r.account_id, r.currency) for r in rows.values()}:
-                same_place |= Q(account_id=account_id, currency=currency)
-            purchase_qs = Transaction.objects.filter(
-                same_place,
-                status=Transaction.Status.BOOKED,
-                flow_kind=SPEND,
-                amount__lt=0,
-                booked_on__gte=min(dates) - timedelta(days=WINDOW_DAYS),
-                booked_on__lte=max(dates),
-            )
-            purchases = {p.id: p for p in purchase_qs}
+            near = _purchases_near([(r.account_id, r.currency, r.booked_on) for r in rows.values()])
+            purchases = {p.id: p for p in Transaction.objects.filter(near)}
         used: Counter[int] = Counter()
         for original_id, refund_id, amount in RefundLink.objects.filter(
             original_txn_id__in=purchases, refund_txn__currency=F("original_txn__currency")
@@ -210,6 +225,8 @@ def link_window(ctx: StageContext) -> StageResult:
             )
         )
         # The purchases are read again under lock, so the category copied is the current one.
+        # Most are held already. One that isn't, because a candidate changed after the first
+        # read, may have been deleted since: its refund is left for the next run.
         copied_from = set(links.values()) | {original_id for _, original_id in manual}
         sources = {
             p.id: p
@@ -217,6 +234,11 @@ def link_window(ctx: StageContext) -> StageResult:
             .select_for_update(of=("self",))
             .order_by("id")
         }
+        for refund_id, original_id in [*sorted(links.items()), *manual]:
+            if original_id not in sources:
+                logger.debug("refunds: purchase %s of refund %s is gone", original_id, refund_id)
+        links = {r: o for r, o in links.items() if o in sources}
+        manual = [(r, o) for r, o in manual if o in sources]
 
         now = timezone.now()
         changed: dict[int, Transaction] = {}
@@ -229,8 +251,8 @@ def link_window(ctx: StageContext) -> StageResult:
         for link in stale:
             link.delete()
             counts["removed"] += 1
-            row = stale_rows[link.refund_txn_id]
-            if _clear_category(row):
+            row = stale_rows.get(link.refund_txn_id)
+            if row is not None and _clear_category(row):
                 changed[row.id] = row
         for refund_id, original_id in sorted(links.items()):
             row = rows[refund_id]
@@ -254,8 +276,8 @@ def link_window(ctx: StageContext) -> StageResult:
             hand_linked = Transaction.objects.filter(id__in=[r for r, _ in manual])
             mine = {r.id: r for r in hand_linked.select_for_update(of=("self",)).order_by("id")}
             for refund_id, original_id in manual:
-                row = mine[refund_id]
-                if _set_category(row, sources[original_id]):
+                row = mine.get(refund_id)
+                if row is not None and _set_category(row, sources[original_id]):
                     changed[row.id] = row
 
         # A refund whose purchase was deleted lost its link with it: drop the copied category.

@@ -221,6 +221,13 @@ transfers, flow_kind, categorise, refunds, subscriptions, trips, alerts.
   source is `manual`, or a row that's `flow_kind_locked` or `trip_locked`, is never
   overwritten by a stage. Review services (`ledger/services/review.py`) are how Eddie's
   choices are written.
+- **Row locks.** Anything that locks transaction rows takes debits before credits, each in
+  id order (`ledger/locking.py`). An edit to a purchase locks it and then its refunds, so
+  the refunds stage locks the purchases it may copy from before its candidates. A stage
+  that reads without locks, as the flow-kind stage does, locks the rows it is about to
+  write and decides them again, so a pairing or link committed after its read stands.
+  One known exception: `set_category` with "apply to similar" locks the edited row and its
+  refunds before the similar rows. Postgres breaks a deadlock there by rolling one side back.
 - **External model calls** (the categoriser) are the one cross-account stage that doesn't stop
   the run on failure: a provider outage isn't a bug. The rows wait for the next run.
 
