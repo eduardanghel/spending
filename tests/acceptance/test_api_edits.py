@@ -8,6 +8,7 @@ import datetime as dt
 import uuid
 from typing import Any
 
+from tests.acceptance.api_helpers import started_sync_request
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
     add_transaction,
@@ -126,21 +127,14 @@ def test_sync_endpoint_on_staging(fetch: Fetch, api_token: str) -> None:
     # start (or a refusal) and the hourly limit counts them.
     from django.utils import timezone
 
-    from ops.models import SyncRequest
-
     before = timezone.now()
     first = fetch("/api/v1/sync", headers=auth(api_token), method="POST")
     assert first.status in (202, 429), f"first POST got {first.status}"
     if first.status == 202:
         execution = first.body["execution"]
         assert execution, "202 without an execution name"
-        # A 202 refuses any other start within the hour, so this is the one row it wrote.
-        (stored,) = SyncRequest.objects.filter(
-            requested_at__gte=before, status=SyncRequest.Status.STARTED
-        )
-        assert stored.execution == execution, (
-            f"202 said {execution!r} but the row stores {stored.execution!r}"
-        )
+        # The one STARTED row this 202 wrote, found by its execution name.
+        started_sync_request(before, execution)
     else:
         assert int(first.headers["Retry-After"]) > 0
     # Even if the first started nothing, a request made in the last hour blocks this one.

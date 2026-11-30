@@ -4,14 +4,22 @@ Staging holds other data and a sync can write while a test runs, so checks that 
 data go through `retry`, and only the last failure counts.
 """
 
+import datetime as dt
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tests.acceptance.conftest import Fetch
 
+if TYPE_CHECKING:
+    from ops.models import SyncRequest
+
 ATTEMPTS = 3
 RETRY_PAUSE_SECONDS = 2
+# How far the API container's clock may run behind the acceptance job's. NTP keeps Cloud
+# Run clocks far closer than this; a 202 blocks other starts for an hour, so widening the
+# window this much can't pull in another run's row.
+CLOCK_SKEW_MARGIN = dt.timedelta(seconds=30)
 
 
 def retry(check: Callable[[], None]) -> None:
@@ -43,3 +51,22 @@ def read(fetch: Fetch, token: str, path: str) -> Any:
     assert resp.status == 200, f"{path} got {resp.status}"
     money_is_int(resp.body)
     return resp.body
+
+
+def started_sync_request(before: dt.datetime, execution: str) -> "SyncRequest":
+    """The STARTED row a 202 from POST /sync wrote for `execution`.
+
+    `before` is read on this job's clock but the API stamps `requested_at` with its own, so
+    the window opens `CLOCK_SKEW_MARGIN` early, and the execution name picks the one row.
+    """
+    from ops.models import SyncRequest
+
+    rows = list(
+        SyncRequest.objects.filter(
+            requested_at__gte=before - CLOCK_SKEW_MARGIN,
+            status=SyncRequest.Status.STARTED,
+            execution=execution,
+        )
+    )
+    assert len(rows) == 1, f"202 said {execution!r} but {len(rows)} STARTED rows store it"
+    return rows[0]

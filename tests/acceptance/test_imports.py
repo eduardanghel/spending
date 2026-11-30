@@ -21,6 +21,7 @@ from tests.acceptance.statements import (
     STATEMENTS_DIR,
     Throwaway,
     plant_pre_210_rows,
+    retry_while_sync_locked,
     statement_account_ids,
     throwaway_import,
 )
@@ -316,7 +317,8 @@ def test_mt940_copies_command_on_staging(
         assert _state(throwaway) == before
 
         applied = io.StringIO()
-        call_command("mt940_copies", "--connection", connection, "--apply", stdout=applied)
+        args = ("mt940_copies", "--connection", connection, "--apply")
+        retry_while_sync_locked(lambda: call_command(*args, stdout=applied))
         lines = applied.getvalue().splitlines()
         assert f"removed transactions={copies} transfer_pairs=0 refund_links=0" in lines, lines
         assert sorted(txns.values_list("id", "dedupe_hash")) == single
