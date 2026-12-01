@@ -81,6 +81,7 @@ def test_ubs_month_totals(monkeypatch: pytest.MonkeyPatch) -> None:
             t.flow_kind,
             t.status,
             t.needs_review,
+            account_type=t.account.type,
         )
         for t in Transaction.objects.filter(
             booked_on__gte=date(2026, 10, 1), booked_on__lte=date(2026, 10, 31)

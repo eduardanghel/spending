@@ -90,7 +90,13 @@ def _spend(rows: list[Transaction]) -> int:
     return totals(
         (
             TotalRow(
-                r.amount_reporting, r.reporting_currency, r.amount, r.flow_kind, r.status, False
+                r.amount_reporting,
+                r.reporting_currency,
+                r.amount,
+                r.flow_kind,
+                r.status,
+                False,
+                account_type=r.account.type,
             )
             for r in rows
         ),

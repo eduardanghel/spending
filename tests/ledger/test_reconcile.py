@@ -17,10 +17,15 @@ END = date(2010, 3, 31)
 
 
 def _account(
-    *, currency: str = "GBP", active: bool = True, status: str = "active", name: str = "Main"
+    *,
+    currency: str = "GBP",
+    active: bool = True,
+    status: str = "active",
+    name: str = "Main",
+    type: str = Account.Type.CURRENT,
 ) -> Account:
     return AccountFactory.create(
-        connection__status=status, name=name, currency=currency, is_active=active
+        connection__status=status, name=name, currency=currency, is_active=active, type=type
     )
 
 
@@ -71,6 +76,27 @@ def test_overall_equals_sum_of_accounts() -> None:
     assert result.overall.pending_excluded == sum(t.pending_excluded for t in per) == 1
     assert result.overall.needs_review == sum(t.needs_review for t in per) == 1
     assert result.overall.moved["transfer"] == -700
+
+
+def test_month_with_a_paired_move_into_savings_reads_saved_once() -> None:
+    # Both legs of current -> savings are saving_investing; only the current leg counts.
+    # Savings -> current is a transfer on both legs; only the savings leg counts. Rows read
+    # as spending accounts would give the savings account -60000 saved (its deposit leg
+    # counted as paying out) and drop the withdrawal, so this fails unless reconcile passes
+    # each row's account type.
+    current = _account(name="Current")
+    savings = _account(name="Savings", type=Account.Type.SAVINGS)
+    _txn(current, date(2010, 3, 2), -60000, flow_kind="saving_investing")
+    _txn(savings, date(2010, 3, 2), 60000, flow_kind="saving_investing")
+    _txn(savings, date(2010, 3, 20), -15000, flow_kind="transfer")
+    _txn(current, date(2010, 3, 20), 15000, flow_kind="transfer")
+    _txn(current, date(2010, 3, 21), -4000)
+    result = reconcile(START, END)
+    by_name = {a.name: a.totals for a in result.accounts}
+    assert (by_name["Current"].saved, by_name["Savings"].saved) == (60000, -15000)
+    assert result.overall.saved == 45000
+    assert (result.overall.spend, result.overall.income) == (4000, 0)
+    assert result.overall.moved == {"transfer": 0, "debt_repayment": 0, "saving_investing": 0}
 
 
 def test_drift_zero_when_balances_agree() -> None:
