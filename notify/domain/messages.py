@@ -9,8 +9,10 @@ Facts per type: payload keys the queues already write, plus names task 3.4 resol
   +category (name or None)
 - sync_issue: institution, code
 - weekly_digest: spend (the week), currency, +month_spend (month so far), +month_name
-- month_end: month (YYYY-MM), spend, currency, moved (dict of signed nets; "saved" is
-  `saving_investing` negated, as money paid into savings is an outflow. Left out unless positive)
+- month_end: month (YYYY-MM), spend, currency, saved (net paid into savings and investing),
+  moved (dict of signed nets). Rows queued before `saved` existed fall back to the
+  `saving_investing` net, negated, as money paid into savings is an outflow. "saved" is left
+  out of the text unless positive
 - pension_reminder: month (YYYY-MM)
 - subscription_new, subscription_price: +amount, +currency, +period ("week", "month", "year")
 - promo_ending: promo_ends_on (ISO date), days_left, +account_type (a name such as "Savings")
@@ -117,7 +119,9 @@ def _month_end(facts: Mapping[str, object]) -> Message:
     month = str(facts["month"])
     moved = facts.get("moved")
     saved = 0
-    if isinstance(moved, Mapping):
+    if "saved" in facts:
+        saved = int(facts["saved"])  # type: ignore[call-overload]
+    elif isinstance(moved, Mapping):
         saved = -int(moved.get("saving_investing", 0))
     body = f"Spent {_money(facts, 'spend')}"
     if saved > 0:

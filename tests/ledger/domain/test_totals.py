@@ -101,6 +101,7 @@ def test_total_equals_sum_of_rows() -> None:
                 status=rng.choice(["booked", "booked", "pending"]),
                 needs_review=rng.random() < 0.2,
                 reporting_currency=rng.choice([GBP, GBP, GBP, "EUR"]),
+                account_type=rng.choice(["", "current", "card", "savings", "broker", "pension"]),
             )
         )
     t = run(*rows)
@@ -125,6 +126,18 @@ def test_total_equals_sum_of_rows() -> None:
         for k in ("transfer", "debt_repayment", "saving_investing")
     }
     assert (t.spend, t.income, t.moved) == (spend, income, moved)
+    wealth = ("savings", "broker", "pension")
+    paid_in = sum(
+        r.amount_reporting or 0
+        for r in counted
+        if r.flow_kind == "saving_investing" and r.account_type not in wealth
+    )
+    taken_out = sum(
+        r.amount_reporting or 0
+        for r in counted
+        if r.flow_kind in ("transfer", "debt_repayment") and r.account_type in wealth
+    )
+    assert t.saved == -paid_in + taken_out
     assert sum(r.amount_reporting or 0 for r in counted) == income - spend + sum(moved.values())
     assert t.unconverted == sum(
         1
@@ -297,3 +310,96 @@ def test_groups_always_add_up_to_the_spend_total() -> None:
         groups = spend_by_key(rows, currency=GBP)
         assert sum(g.spend for g in groups) == totals(rows, currency=GBP).spend, seed
         assert len({g.key for g in groups}) == len(groups), seed
+
+
+# --- saved (issue #329) ---------------------------------------------------------------------
+# Each case also pins `spend` and `moved`, which `saved` must leave exactly as they were.
+
+
+def test_paired_move_into_tracked_savings_is_saved_once() -> None:
+    t = run(
+        row(-60000, "saving_investing", account_type="current"),
+        row(60000, "saving_investing", account_type="savings"),
+    )
+    assert t.saved == 60000
+    assert (t.spend, t.moved["saving_investing"]) == (0, 0)
+
+
+def test_unpaired_move_into_untracked_isa_is_saved() -> None:
+    t = run(row(-60000, "saving_investing", account_type="current"))
+    assert t.saved == 60000
+    assert (t.spend, t.moved["saving_investing"]) == (0, -60000)
+
+
+def test_withdrawal_from_savings_reduces_saved() -> None:
+    # The flow stage gives both legs of savings -> current the in-leg's kind: transfer.
+    t = run(
+        row(-60000, "saving_investing", account_type="current"),
+        row(60000, "saving_investing", account_type="savings"),
+        row(-25000, "transfer", account_type="savings"),
+        row(25000, "transfer", account_type="current"),
+    )
+    assert t.saved == 35000
+    assert (t.spend, t.moved["saving_investing"], t.moved["transfer"]) == (0, 0, 0)
+
+
+def test_withdrawal_can_take_saved_below_zero() -> None:
+    t = run(
+        row(-40000, "transfer", account_type="broker"),
+        row(40000, "transfer", account_type="current"),
+    )
+    assert t.saved == -40000
+
+
+def test_savings_paying_a_card_is_a_withdrawal() -> None:
+    t = run(
+        row(-30000, "debt_repayment", account_type="savings"),
+        row(30000, "debt_repayment", account_type="card"),
+    )
+    assert t.saved == -30000
+    assert (t.spend, t.moved["debt_repayment"]) == (0, 0)
+
+
+def test_move_between_savings_accounts_is_not_saved() -> None:
+    t = run(
+        row(-90000, "saving_investing", account_type="savings"),
+        row(90000, "saving_investing", account_type="broker"),
+        row(-5000, "saving_investing", account_type="pension"),  # to an untracked fund
+    )
+    assert t.saved == 0
+    assert (t.spend, t.moved["saving_investing"]) == (0, -5000)
+
+
+def test_interest_and_spend_on_savings_are_not_saved() -> None:
+    t = run(
+        row(1200, "interest", account_type="savings"),
+        row(-800, "fee", account_type="broker"),
+        row(5000, "income", account_type="savings"),
+    )
+    assert t.saved == 0
+    assert (t.spend, t.income) == (800, 6200)
+
+
+def test_unconverted_leg_is_counted_not_saved() -> None:
+    t = run(
+        row(None, "saving_investing", amount=-60000, account_type="current"),
+        row(-70000, "saving_investing", reporting_currency="EUR", account_type="current"),
+        row(-1000, "saving_investing", account_type="current"),
+    )
+    assert (t.saved, t.unconverted) == (1000, 2)
+    assert (t.spend, t.moved["saving_investing"]) == (0, -1000)
+
+
+def test_pending_leg_is_not_saved() -> None:
+    t = run(
+        row(-60000, "saving_investing", status="pending", account_type="current"),
+        row(60000, "saving_investing", status="pending", account_type="savings"),
+    )
+    assert (t.saved, t.pending_excluded) == (0, 2)
+    assert (t.spend, t.moved["saving_investing"]) == (0, 0)
+
+
+def test_row_without_account_type_counts_as_a_spending_account() -> None:
+    # Older callers build rows without an account type; they keep the old reading.
+    t = run(row(-2000, "saving_investing"))
+    assert t.saved == 2000

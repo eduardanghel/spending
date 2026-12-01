@@ -163,6 +163,7 @@ def queue_digests(today: date) -> dict[str, int]:
                         "spend": summary.totals.spend,
                         "income": summary.totals.income,
                         "moved": dict(summary.totals.moved),
+                        "saved": summary.totals.saved,
                         "unconverted": summary.totals.unconverted,
                         "previous_spend_to_date": summary.previous_spend_to_date,
                         "uncategorised": summary.uncategorised,

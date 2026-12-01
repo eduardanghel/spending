@@ -38,6 +38,7 @@ class SummarySerializer(serializers.Serializer[Any]):
     income = MoneyField("income", "currency")
     previous_spend_to_date = MoneyField("previous_spend_to_date", "currency")
     moved = MoneyMapField()
+    saved = MoneyField("saved", "currency")
     top_categories = TopCategorySerializer(many=True)
     budgets = BudgetSerializer(many=True)
     unconverted = serializers.IntegerField()

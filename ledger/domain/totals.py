@@ -6,11 +6,21 @@ keeps transfers, debt repayments and saving/investing apart, each signed, and ne
 spend. A row with no amount in the reporting currency is counted in `unconverted` and
 never treated as zero. Pending rows are only counted. A booked row with a blank kind is
 not classified yet, so it is in no sum until the classifier gives it one.
+
+`saved` is what went into savings and investing, net of what came back out (spec
+"Investing and savings"). It reads one leg of each move, so a pair is never counted twice:
+- a `saving_investing` row on any other account counts, negated (paying in is an outflow);
+- a `transfer` or `debt_repayment` row on a savings, broker or pension account counts as
+  it is. The flow stage gives both legs of a pair the kind of its inflow account, so money
+  leaving savings for a current account or a card lands here, as a negative.
+A `saving_investing` row on a savings, broker or pension account is never counted: it is
+either the inflow leg of a pair already counted from the other side, or a move between two
+savings accounts, which saves nothing.
 """
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ledger.domain.flow import (
     DEBT_REPAYMENT,
@@ -27,6 +37,9 @@ PENDING = "pending"
 BOOKED = "booked"
 MOVED_KINDS = (TRANSFER, DEBT_REPAYMENT, SAVING_INVESTING)
 _SPEND_KINDS = frozenset({SPEND, FEE, REFUND})
+# Account types money is saved in. Matches the flow stage's investing accounts.
+WEALTH_ACCOUNTS = frozenset({"savings", "broker", "pension"})
+_OUT_OF_WEALTH_KINDS = frozenset({TRANSFER, DEBT_REPAYMENT})
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +50,9 @@ class TotalRow:
     flow_kind: str
     status: str
     needs_review: bool
+    # Type of the row's own account. Keyword-only, so positional callers keep working;
+    # "" reads as an ordinary spending account.
+    account_type: str = field(default="", kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +86,7 @@ class Totals:
     unconverted: int
     pending_excluded: int
     needs_review: int
+    saved: int  # net paid into savings and investing; see the module docstring
 
 
 def _spend_value(row: TotalRow, currency: str) -> int | None:
@@ -94,8 +111,14 @@ def contributes_to_spend(row: TotalRow, currency: str) -> bool:
     return _spend_value(row, currency) is not None
 
 
+def _saved_value(kind: str, account_type: str, value: int) -> int:
+    if account_type in WEALTH_ACCOUNTS:
+        return value if kind in _OUT_OF_WEALTH_KINDS else 0
+    return -value if kind == SAVING_INVESTING else 0
+
+
 def totals(rows: Iterable[TotalRow], *, currency: str) -> Totals:
-    spend = income = unconverted = pending_excluded = needs_review = 0
+    spend = income = unconverted = pending_excluded = needs_review = saved = 0
     moved = dict.fromkeys(MOVED_KINDS, 0)
     for row in rows:
         if row.status == PENDING:
@@ -115,7 +138,10 @@ def totals(rows: Iterable[TotalRow], *, currency: str) -> Totals:
             income += value
         elif kind in moved:
             moved[kind] += value
-    return Totals(currency, spend, income, moved, unconverted, pending_excluded, needs_review)
+            saved += _saved_value(kind, row.account_type, value)
+    return Totals(
+        currency, spend, income, moved, unconverted, pending_excluded, needs_review, saved
+    )
 
 
 def spend_by_category(

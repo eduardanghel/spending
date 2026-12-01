@@ -126,3 +126,13 @@ def test_link_refuses_unknown_route() -> None:
 def test_routes_match_shared_list() -> None:
     path = Path(__file__).resolve().parents[3] / "ios" / "deeplinks.json"
     assert set(json.loads(path.read_text())["routes"]) == ROUTES
+
+
+def test_month_end_reads_saved_when_the_payload_has_it() -> None:
+    # A paired move into tracked savings nets `moved` to zero; `saved` still has it (#329).
+    facts = {**FACTS["month_end"], "moved": {"saving_investing": 0}, "saved": 60000}
+    assert render("month_end", facts).body == "Spent 2,310.00 GBP, saved 600.00 GBP"
+    # Once `saved` is there it wins, even when the old net would have shown something.
+    for saved in (0, -25000):
+        facts = {**FACTS["month_end"], "moved": {"saving_investing": -60000}, "saved": saved}
+        assert render("month_end", facts).body == "Spent 2,310.00 GBP"

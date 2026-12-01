@@ -253,8 +253,9 @@ def _category_rows(start: date, end: date) -> list[CategoryRow]:
         "status",
         "needs_review",
         "category_id",
+        "account__type",
     )
-    return [CategoryRow(*v) for v in values]
+    return [CategoryRow(*v[:-1], account_type=v[-1]) for v in values]
 
 
 def totals_between(start: date, end: date) -> Totals:
@@ -519,6 +520,7 @@ class SummaryReport:
     income: int
     previous_spend_to_date: int
     moved: dict[str, Amount]
+    saved: int  # net paid into savings and investing (`Totals.saved`)
     top_categories: list[TopCategory]
     budgets: list[BudgetItem]
     unconverted: int
@@ -562,6 +564,7 @@ def summary_report(month: date, *, today: date) -> SummaryReport:
         income=s.totals.income,
         previous_spend_to_date=s.previous_spend_to_date,
         moved={kind: Amount(v, s.currency) for kind, v in s.totals.moved.items()},
+        saved=s.totals.saved,
         top_categories=_top(s, TOP_CATEGORY_COUNT),
         budgets=[
             BudgetItem(
