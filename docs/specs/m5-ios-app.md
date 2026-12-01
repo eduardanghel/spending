@@ -19,8 +19,8 @@ M5 delivers:
 - **iOS:** a SwiftUI app (iOS 17+) with Sign in with Apple, Face ID lock and the five tabs; a
   home-screen widget (small and medium); a share extension for CSV, MT940 and PDF files;
   push registration and deep links.
-- **Shipping:** builds signed and uploaded to TestFlight. *How* (Xcode Cloud or GitHub's
-  macOS runners) is Eddie's call, asked on #54 (section 2).
+- **Shipping:** builds signed and uploaded to TestFlight by Xcode Cloud, the build path
+  Eddie chose on #54 (section 2).
 
 **Non-goals.** No offline mode or local database of transactions (the spec forbids caching
 transaction data outside the app's container, and the server computes every total). No
@@ -32,7 +32,7 @@ App Store release; TestFlight only.
 out because two of its own processes refreshed at once, and never push a backlog of stale
 alerts on the day sending is switched on.
 
-## 2. The build path (needs Eddie)
+## 2. The build path (decided: C)
 
 No agent can compile SwiftUI: agent runs are Linux. Spikes in this run (research §1) show
 how far Linux gets: Swift 6.2 in Docker on the agent runner builds the generated API
@@ -40,16 +40,19 @@ client, `@Observable` view models and Foundation code, and XcodeGen generates th
 project. What Linux can't do is compile the views, widget, share extension, Keychain and
 Face ID code, or sign and upload.
 
-| | A. Xcode Cloud only | B. GitHub macOS runners | **C. Linux package + Xcode Cloud (recommended)** |
+| | A. Xcode Cloud only | B. GitHub macOS runners | **C. Linux package + Xcode Cloud (chosen)** |
 | --- | --- | --- | --- |
 | What builds the app | Xcode Cloud, on PRs and on merge | `macos-15` runners in Actions | Logic in a Swift package tested on Linux in every agent run and in `make check`; Xcode Cloud compiles the app on PRs touching `ios/` and ships to TestFlight on merge to `staging` |
 | Cost | £0 (25 h/month included) | about $0.60–0.95 a build, so roughly £0–35 a month depending on iOS PR volume | £0 |
 | Eddie's setup | Connect the repo to Xcode Cloud once, from Xcode on a Mac (as far as I could find) | No Mac needed. An App Store Connect API key in GitHub secrets, and new workflow YAML that only he can push | As A |
 | Agent feedback | Only after a push, in App Store Connect / a GitHub check | Full logs with `gh` | Instant for logic on Linux; view compile errors from the Xcode Cloud check on the PR |
 
-**Recommendation: C**, falling back to B if Eddie has no Mac. Every chunk below is written
-so only chunk 10 (shipping) changes between A, B and C. The question is in the run's
-`needs_approval` answer on #54.
+**Decided: C.** Eddie chose it on #54 (1 Dec 2026), and he has a Mac for the one-time
+Xcode Cloud setup (M5-H1, step 6). The app's logic is tested on Linux in `make check`,
+Xcode Cloud compiles the app on every PR that touches `ios/`, and it archives both schemes
+and uploads them to TestFlight on every push to `staging` that touches `ios/`. No workflow
+YAML and no GitHub macOS runner are needed. B stays the fallback if Xcode Cloud ever can't
+build the project; only chunk 10 would change.
 
 ## 3. How the iOS code is laid out
 
@@ -68,7 +71,7 @@ ios/
   App/                        SwiftUI views, the App, Keychain, Face ID, push registration
   Widget/                     WidgetKit extension
   Share/                      share extension
-  ci_scripts/                 Xcode Cloud scripts (option A/C only)
+  ci_scripts/                 Xcode Cloud scripts
 ```
 
 - **Views are thin.** A view renders a store's state and calls its methods. Every decision a
@@ -215,10 +218,9 @@ staging rows.
 Logs carry ids, types, statuses and counts. Never a token, a title or a body.
 
 **What a push says.** Titles and bodies carry category names, institution names, amounts
-and dates. Never a merchant, a description or an account number. The wording is a
-recommendation in the #54 question, because the text passes through Apple's servers and
-shows on the lock screen. If Eddie prefers generic text ("Budget alert"), it changes only
-`render`.
+and dates. Never a merchant, a description or an account number. Eddie approved this
+wording on #54, knowing the text passes through Apple's servers and shows on the lock
+screen. If he later prefers generic text ("Budget alert"), it changes only `render`.
 
 | Type | Title / body (example) | Link |
 | --- | --- | --- |
@@ -458,18 +460,19 @@ human verification issue, because nothing on staging can run the app).
 
 | Risk | Mitigation |
 | --- | --- |
-| SwiftUI written without a compiler fails to build | Logic in `SpendingKit` (compiled and tested on Linux); views thin; the Xcode build check on PRs (options A/C) or macOS runner (B) before merge |
+| SwiftUI written without a compiler fails to build | Logic in `SpendingKit` (compiled and tested on Linux); views thin; the Xcode Cloud build check on PRs touching `ios/` before merge |
 | Apple scopes the provider-token limit per key across environments | 40-minute buckets keep both environments well inside "once per 20 minutes"; a 429 is logged by reason and the row retried |
 | Background pushes throttled, so the widget lags | 30-minute timeline; iOS 26 widget pushes are a follow-up |
-| Xcode Cloud's first setup needs a Mac Eddie doesn't have | Option B needs none; only chunk 10 changes |
+| Xcode Cloud can't build the project, or its 25 free hours run out | Builds run only when `ios/` changes; option B (macOS runners) is the fallback, and only chunk 10 changes |
 | XcodeGen or the generator changes output between versions | Both pinned; regenerate-and-diff in `make ios-check` |
 | Staging TestFlight app holds the one real BankSync account's data | The same data staging already holds (decisions, #1); phone storage stays inside the app container |
-| A push text leaks more than intended | `render` is the only place text is built; a test checks merchants and descriptions never appear; wording approved on #54 |
+| A push text leaks more than intended | `render` is the only place text is built; a test checks merchants and descriptions never appear; wording approved by Eddie on #54 |
 
 ## 10. Rulings
 
-1. **Recommend option C for the build path, and ask** - Eddie's brief on #54 says to raise it,
-   and it decides cost and workflow YAML - if wrong, only chunk 10 changes.
+1. **Build path C: a Linux-tested Swift package plus Xcode Cloud** - Eddie chose it on #54;
+   it costs nothing beyond the membership and needs no workflow YAML - if Xcode Cloud falls
+   short, only chunk 10 changes to option B.
 2. **Logic lives in a Linux-tested Swift package; views stay thin** - it's the only part agents
    can compile and test - costs a store layer per screen, which is also what makes views simple.
 3. **The Swift client is generated by the CLI and committed, with a drift check** - avoids
@@ -498,8 +501,8 @@ human verification issue, because nothing on staging can run the app).
 13. **`daily` moves to 09:00 and the weekly digest rides the 18:00 sync** - lands both spec times
     without a paid Scheduler job - a test ties the settings to `scheduler.tf`.
 14. **Push text has category and institution names and amounts, never merchants or
-    descriptions** - useful on the lock screen, and the text goes through Apple - in the #54
-    question; generic text is a one-function change.
+    descriptions** - useful on the lock screen, and the text goes through Apple - Eddie
+    approved it on #54; generic text is a one-function change.
 15. **Widget refresh is a background push that wakes the app, not an iOS 26 widget push** - the
     spec targets iOS 17 - follow-up if Eddie's phone is on 26 and pushes lag.
 16. **The widget fetches `/widget` itself and stores nothing in the App Group** - keeps the spec's

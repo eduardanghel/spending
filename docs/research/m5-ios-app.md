@@ -59,8 +59,8 @@ LocalAuthentication code, or sign and upload a build.
   agent-written code on his own machine. Not considered further.
 
 **For the design:** whatever builds the app, do as much as possible in a Linux-testable
-Swift package, and generate the Xcode project with XcodeGen and commit it. The build path is
-Eddie's call (cost, and new workflow YAML); see the spec's §2.
+Swift package, and generate the Xcode project with XcodeGen and commit it. Eddie chose
+option C on #54 (Linux package plus Xcode Cloud); see the spec's §2.
 
 ## 2. The Swift API client
 
