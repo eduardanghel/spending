@@ -140,9 +140,9 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
 **Files:**
 - Create: `tests/acceptance/test_api_contract.py`
 
-- [ ] **Step 1: Write** `test_deployed_schema_writes_are_json_only` (fetch `/api/v1/schema` with `api_token`, same rule as 1.1) and `test_money_carries_exponent_on_staging` (walk `/summary`, `/transactions?limit=5` and `/widget`; every object with `amount` and `currency` has `exponent == minor_exponent(currency)`).
-- [ ] **Step 2: Run** `uv run pytest tests/acceptance/test_api_contract.py --collect-only -q`. Expected: 2 tests collected.
-- [ ] **Step 3: Commit** "Check the client contract on staging".
+- [x] **Step 1: Write** `test_deployed_schema_writes_are_json_only` (fetch `/api/v1/schema` with `api_token`, same rule as 1.1) and `test_money_carries_exponent_on_staging` (walk `/summary`, `/transactions?limit=5` and `/widget`; every object with `amount` and `currency` has `exponent == minor_exponent(currency)`).
+- [x] **Step 2: Run** `uv run pytest tests/acceptance/test_api_contract.py --collect-only -q`. Expected: 2 tests collected.
+- [x] **Step 3: Commit** "Check the client contract on staging".
 
 ## Chunk 2: `POST /api/v1/imports`
 
