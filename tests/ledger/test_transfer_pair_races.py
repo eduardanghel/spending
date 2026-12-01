@@ -28,6 +28,7 @@ from tests.ledger.test_refund_link_race import (
     _other_session,
     _run,
     _staff_client,
+    _wait_until_blocked,
 )
 
 NOVEMBER = StageContext(since=date(2026, 11, 1), until=date(2026, 11, 30))
@@ -282,3 +283,155 @@ def test_an_admin_pair_delete_during_the_transfers_stage_on_the_same_legs_finish
     assert list(TransferPair.objects.values_list("out_txn_id", "in_txn_id")) == [(out.id, spare.id)]
     assert _kinds(stale) == ["income"]
     connection.close()
+
+
+def _lock_row_and_wait(row_id: int, got: threading.Event, done: threading.Event) -> None:
+    """In a session of its own, lock a transaction row, note when it has it, then commit."""
+    session = _other_session()
+    try:
+        with session.transaction():
+            session.execute("select id from ledger_transaction where id = %s for update", (row_id,))
+            got.set()
+            done.wait(10)
+    finally:
+        session.close()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_session_waiting_on_a_leg_gets_it_when_the_release_rolls_back_to_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An edit moves the pair from `into` to `spare` between the delete's read and its
+    # locks, so the first try locks `into` and then lets it go to read again. A session
+    # stuck on `into` must get it then, not only once the delete commits.
+    out, into, spare = _leg(-2500), _leg(2500), _leg(2500)
+    pair = _pair(out, into)
+    watcher = _other_session()
+    got, done = threading.Event(), threading.Event()
+    waiter = threading.Thread(target=_lock_row_and_wait, args=(into.id, got, done))
+    seen: dict[str, bool] = {}
+    real = legs.hold_legs
+
+    def hold_legs(*args: Any, **kwargs: Any) -> dict[int, Transaction]:
+        if "first" not in seen:
+            other = _other_session()
+            try:
+                _move(other, pair, into, spare)
+            finally:
+                other.close()
+            held = real(*args, **kwargs)
+            seen["first"] = True
+            waiter.start()
+            seen["blocked"] = _wait_until_blocked(watcher)
+            seen["got_while_held"] = got.is_set()
+            return held
+        # The second try: the first rolled back to its savepoint, and the delete has not
+        # committed yet.
+        seen["got_after_rollback"] = got.wait(5)
+        done.set()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(legs, "hold_legs", hold_legs)
+    outcomes: dict[str, object] = {}
+    release = _run(
+        "release", lambda: legs.release_pairs(TransferPair.objects.filter(id=pair.id)), outcomes
+    )
+    release.start()
+    release.join(30)
+    done.set()
+    if waiter.ident is not None:  # started
+        waiter.join(15)
+    watcher.close()
+
+    assert outcomes.get("release", "missing") is None, outcomes
+    assert seen == {
+        "first": True,
+        "blocked": True,
+        "got_while_held": False,
+        "got_after_rollback": True,
+    }
+    assert not TransferPair.objects.exists()
+    assert _kinds(out, into, spare) == ["spend", "income", "income"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_admin_pair_delete_waiting_on_legs_the_transfers_stage_holds_finishes_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The other order from the test above: the stage already holds the legs of the stale
+    # auto pair (out, stale) when the admin deletes that pair, so the delete waits for the
+    # stage to commit and must then finish cleanly on what the stage left.
+    out, stale, spare = _leg(-2500), _leg(2400), _leg(2500)
+    pair = _pair(out, stale, method="auto")
+    watcher = _other_session()
+    holding = threading.Event()
+    deleted = threading.Event()
+    seen: dict[str, bool] = {}
+    real = legs.hold_legs
+
+    def hold_legs(*args: Any, **kwargs: Any) -> dict[int, Transaction]:
+        held = real(*args, **kwargs)
+        if threading.current_thread().name == "stage" and not holding.is_set():
+            holding.set()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not deleted.is_set():
+                row = watcher.execute(_WAITING).fetchone()
+                if row and row[0]:
+                    seen["admin_waited"] = True
+                    break
+                time.sleep(0.02)
+        return held
+
+    monkeypatch.setattr(legs, "hold_legs", hold_legs)
+    client = _staff_client()
+    outcomes: dict[str, object] = {}
+
+    def delete() -> object:
+        try:
+            return client.post(
+                reverse("admin:ledger_transferpair_delete", args=[pair.id]), {"post": "yes"}
+            )
+        finally:
+            deleted.set()
+
+    stage = _run("stage", lambda: match_window(NOVEMBER), outcomes)
+    admin = _run("admin", delete, outcomes)
+    stage.start()
+    assert holding.wait(10), outcomes
+    admin.start()
+    stage.join(30)
+    admin.join(30)
+    watcher.close()
+
+    assert seen == {"admin_waited": True}
+    response = outcomes["admin"]
+    assert isinstance(response, HttpResponse), response
+    assert response.status_code == 302, response.content
+    assert getattr(outcomes["stage"], "ok", None) is True, outcomes["stage"]
+    pairs = list(TransferPair.objects.values_list("out_txn_id", "in_txn_id"))
+    assert pairs == [(out.id, spare.id)]
+    paired = {i for p in pairs for i in p}
+    transfers = set(Transaction.objects.filter(flow_kind="transfer").values_list("id", flat=True))
+    assert transfers <= paired
+    assert _kinds(stale) == ["income"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_releasing_two_pairs_when_one_vanished_before_the_lock_still_reclassifies_its_legs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Something deletes the second pair's row between the read and the lock and leaves its
+    # legs marked as transfers. They are in no pair now, so they must not stay transfers.
+    a_out, a_in, b_out, b_in = _leg(-2500), _leg(2500), _leg(-1200), _leg(1200)
+    first, second = _pair(a_out, a_in), _pair(b_out, b_in)
+    _before_the_lock(
+        monkeypatch,
+        lambda other, _: other.execute(
+            "delete from ledger_transferpair where id = %s", (second.id,)
+        ),
+    )
+
+    legs.release_pairs(TransferPair.objects.filter(id__in=[first.id, second.id]))
+
+    assert not TransferPair.objects.exists()
+    assert _kinds(a_out, a_in, b_out, b_in) == ["spend", "income", "spend", "income"]
