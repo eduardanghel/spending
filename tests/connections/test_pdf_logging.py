@@ -23,9 +23,13 @@ DRAWN = re.compile(rb"\(((?:[^()\\]|\\.)*)\) Tj")
 
 
 def _page_text(data: bytes) -> set[str]:
-    """Every string drawn on the fixture's pages that is long enough to mean something."""
+    """Every string drawn on the fixture's pages that could identify a transaction.
+
+    Short words such as a currency code are dropped, because they turn up in ordinary log
+    text. A short string with a digit in it is kept, because it may be an amount like 5.0.
+    """
     found = {m.decode("latin-1") for m in DRAWN.findall(data)}
-    return {text for text in found if len(text) >= 4}
+    return {text for text in found if len(text) >= 4 or any(c.isdigit() for c in text)}
 
 
 def _as_operand(data: bytes, text: str) -> bytes:
@@ -70,6 +74,12 @@ def _leaks(records: list[logging.LogRecord], text: set[str]) -> list[str]:
 def test_the_fixtures_draw_merchants_and_amounts() -> None:
     texts = set().union(*(text for _, _, text in CASES))
     assert {"A. Example", "B. Example", "150.00", "$1,234.56"} <= texts
+
+
+def test_short_amounts_are_checked_but_short_words_are_not() -> None:
+    """A short amount still belongs to a transaction. A short word like GBP is ordinary log text."""
+    data = b"BT (5.0) Tj (\xa35) Tj (GBP) Tj (Cafe) Tj ET"
+    assert _page_text(data) == {"5.0", "\N{POUND SIGN}5", "Cafe"}
 
 
 @pytest.mark.parametrize(
