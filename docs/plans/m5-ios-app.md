@@ -267,7 +267,7 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
 - Produces:
   - `notify.services.claim_pending(now: datetime, limit: int = 200, *, notification_ids: Collection[int] | None = None) -> list[Notification]` (when `notification_ids` is given, every step below, ageing and superseding included, touches only those rows; marks `sending`, sets `claimed_at`; first marks rows older than 48 h `skipped`/`stale` and `sending` rows claimed over 10 minutes ago `failed`/`unknown`; supersedes 80% budget rows paired with a 100% in the claim). `mark_sent(n)`, `mark_retry(n, code)` (attempts + 1, `failed` at 5), `mark_config_error(n, code)` (back to `pending`, attempts unchanged), `mark_skipped(n, code)`, `deactivate_device(device)`.
   - `insights.services.push.deliver(now: datetime, *, client: ApnsClient | None = None, notification_ids: Collection[int] | None = None, device_ids: Collection[int] | None = None) -> dict[str, int]`. Scheduled runs pass neither id set. Acceptance tests always pass both, so a synthetic row never reaches a real device registered on staging and real pending rows are never sent by a test (S§4.3, "Scoped delivery"). It returns counts `sent`, `retry`, `failed`, `skipped`, `superseded`, `devices_dropped`, `config_error`, `disabled`. When `apns_enabled()` is false it logs one WARNING and returns `{"disabled": 1}` without claiming anything. `resolve_facts(n: Notification) -> Mapping[str, object]` builds the facts `render` needs.
-- [ ] **Step 1: Write failing tests** (fake client from `tests/fakes/apns.py` that records calls and answers per token)
+- [x] **Step 1: Write failing tests** (fake client from `tests/fakes/apns.py` that records calls and answers per token)
   - `test_sends_to_every_active_device_and_marks_sent`.
   - `test_rows_older_than_48h_are_skipped_not_sent`.
   - `test_stuck_sending_row_becomes_failed_unknown`.
@@ -282,10 +282,10 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
   - `test_logs_carry_no_token_title_or_body` (caplog).
   - `test_scoped_run_touches_only_given_rows_and_devices`: two pending rows and two active devices; `deliver(notification_ids=[a], device_ids=[d1])` sends `a` to `d1` only, and row `b` stays `pending` with `claimed_at` null.
   - `test_scoped_claim_does_not_age_or_supersede_other_rows`: a 49-hour-old row and an 80% row outside the scope are left `pending`.
-- [ ] **Step 2: Run** `uv run pytest tests/notify tests/insights/test_push.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Each send's outcome is written in its own short transaction, so a crash loses at most the row in flight (which then becomes `failed`/`unknown`).
-- [ ] **Step 4: Run** `make check`. Expected: PASS.
-- [ ] **Step 5: Commit** "Deliver queued pushes at most once".
+- [x] **Step 2: Run** `uv run pytest tests/notify tests/insights/test_push.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Each send's outcome is written in its own short transaction, so a crash loses at most the row in flight (which then becomes `failed`/`unknown`).
+- [x] **Step 4: Run** `make check`. Expected: PASS.
+- [x] **Step 5: Commit** "Deliver queued pushes at most once".
 
 ### Task 3.5: Acceptance
 

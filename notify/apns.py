@@ -56,6 +56,10 @@ class ApnsClient:
             self._jwt = (iat, token)
         return self._jwt[1]
 
+    def check(self, now: datetime) -> None:
+        """Sign the provider token, so a key that can't sign fails before any row is claimed."""
+        self._provider_token(now)
+
     def send(self, token: str, environment: str, push: Push, now: datetime) -> ApnsResult:
         headers = {
             "authorization": f"bearer {self._provider_token(now)}",

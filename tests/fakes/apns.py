@@ -24,6 +24,9 @@ class FakeApnsClient:
     def answer(self, token: str, status: int, reason: str = "") -> None:
         self.answers[token] = ApnsResult(status, reason, outcome(status, reason))
 
+    def check(self, now: datetime) -> None:
+        pass
+
     def send(self, token: str, environment: str, push: Push, now: datetime) -> ApnsResult:
         self.sent.append(Sent(token, environment, push))
         return self.answers.get(token, ApnsResult(200, "", Outcome.SENT))
