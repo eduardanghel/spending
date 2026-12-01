@@ -371,7 +371,7 @@ def test_schema_declares_the_error_answers_each_edit_can_give() -> None:
     assert "action that doesn't fit the item" in resolve, resolve
 
 
-# Operations allowed a non-JSON request body (a file upload). Chunk 2 adds import_statement.
+# Operations allowed a non-JSON request body: the statement upload is multipart.
 NON_JSON_BODY_OPERATIONS = {"import_statement"}
 
 

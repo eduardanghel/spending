@@ -142,5 +142,9 @@ def logging_config(level: str, fmt: Literal["json", "text"]) -> dict[str, Any]:
             "httpcore": {"handlers": [], "level": "WARNING", "propagate": True},
             # Only this one: other django.security loggers keep their level.
             "django.security.DisallowedHost": {"filters": ["to_warning"], "propagate": True},
+            # The MT940 parser logs a tag it can't read, raw value and all, at ERROR: a
+            # statement row's amount and merchant. The importer refuses such a file as
+            # bad_file and logs that instead.
+            "mt940": {"level": "CRITICAL", "propagate": True},
         },
     }

@@ -81,6 +81,27 @@ def test_planned_schemas_do_not_shadow_live_ones() -> None:
     assert not clash, f"openapi.yaml now defines these, so drop them from planned: {clash}"
 
 
+def test_merging_adds_planned_operations_and_schemas() -> None:
+    # The planned file can be empty between milestones, so this uses a made-up one.
+    live_doc: dict[str, Any] = {
+        "paths": {"/a": {"get": {"summary": "x"}}},
+        "components": {"schemas": {"Money": {}}},
+    }
+    planned_doc: dict[str, Any] = {
+        "paths": {"/b": {"post": {"summary": "y", "tags": ["planned"]}}},
+        "components": {"schemas": {"Upload": {"type": "object"}}},
+    }
+    merged = api_docs.merge(live_doc, planned_doc)
+    assert merged["paths"]["/a"] == {"get": {"summary": "x"}}
+    assert merged["paths"]["/b"]["post"] == {
+        "summary": "y",
+        "tags": ["planned"],
+        "security": [{"bearerAuth": []}],
+    }
+    assert merged["components"]["schemas"] == {"Money": {}, "Upload": {"type": "object"}}
+    assert "/b" not in live_doc["paths"]
+
+
 def test_merging_refuses_a_clash() -> None:
     live_doc: dict[str, Any] = {
         "paths": {"/a": {"get": {"summary": "x"}}},
