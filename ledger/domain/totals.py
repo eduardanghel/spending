@@ -16,6 +16,11 @@ not classified yet, so it is in no sum until the classifier gives it one.
 A `saving_investing` row on a savings, broker or pension account is never counted: it is
 either the inflow leg of a pair already counted from the other side, or a move between two
 savings accounts, which saves nothing.
+
+An unpaired row on a savings, broker or pension account is not a move, so it never
+changes `saved`: the flow stage makes an outflow `spend` (flagged `transfer_unmatched`
+when the provider called it a transfer) and an inflow `income`. Pairing it, or a rule of
+Eddie's that gives it a move kind, turns it into a withdrawal or deposit (issue #336).
 """
 
 from collections import Counter

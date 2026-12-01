@@ -3,6 +3,7 @@ from typing import Any
 
 import pytest
 
+from ledger.domain.flow import TRANSFER_UNMATCHED, FlowInput, classify
 from ledger.domain.totals import (
     CategoryRow,
     KeyedRow,
@@ -422,3 +423,69 @@ def test_row_without_account_type_is_refused(cls: type[TotalRow]) -> None:
     extra = extras.get(cls, {})
     with pytest.raises(TypeError, match="account_type"):
         cls(-1000, GBP, -1000, "saving_investing", "booked", False, **extra)
+
+
+# --- unpaired rows on savings, broker and pension accounts (issue #336) --------------------
+# The flow stage decides the kind; these run its decision through `totals`, so the rule is
+# pinned end to end. An unpaired row is not a move: it stays spend or income, and `saved`
+# only changes once it is paired or Eddie's rule gives it a move kind.
+
+
+def _unpaired(amount: int, account_type: str, hint: str = "") -> TotalRow:
+    flow = FlowInput(
+        amount=amount,
+        account_type=account_type,
+        descriptor="SYNTHETIC PAYEE",
+        hint=hint,
+        pair_in_account_type=None,
+        current_reason="",
+    )
+    kind, reason = classify(flow, frozenset())
+    return row(amount, kind, account_type=account_type, needs_review=bool(reason))
+
+
+@pytest.mark.parametrize("account_type", ["savings", "broker", "pension"])
+def test_unpaired_outflow_from_savings_is_spend_and_leaves_saved(account_type: str) -> None:
+    r = _unpaired(-25000, account_type)
+    assert (r.flow_kind, r.needs_review) == ("spend", False)
+    t = run(r)
+    assert (t.saved, t.spend, t.income) == (0, 25000, 0)
+    assert t.moved == {"transfer": 0, "debt_repayment": 0, "saving_investing": 0}
+
+
+@pytest.mark.parametrize("account_type", ["savings", "broker", "pension"])
+def test_unmatched_transfer_out_of_savings_is_spend_and_leaves_saved(account_type: str) -> None:
+    flow = FlowInput(-25000, account_type, "SYNTHETIC PAYEE", "transfer", None, "")
+    assert classify(flow, frozenset()) == ("spend", TRANSFER_UNMATCHED)
+    t = run(_unpaired(-25000, account_type, hint="transfer"))
+    assert (t.saved, t.spend, t.income, t.needs_review) == (0, 25000, 0, 1)
+    assert t.moved == {"transfer": 0, "debt_repayment": 0, "saving_investing": 0}
+
+
+@pytest.mark.parametrize("hint", ["", "transfer"])
+def test_unpaired_inflow_to_savings_is_income_and_leaves_saved(hint: str) -> None:
+    r = _unpaired(40000, "savings", hint=hint)
+    assert r.flow_kind == "income"
+    t = run(r)
+    assert (t.saved, t.spend, t.income) == (0, 0, 40000)
+    assert t.moved == {"transfer": 0, "debt_repayment": 0, "saving_investing": 0}
+
+
+def test_unpaired_savings_outflow_beside_a_paired_move_counts_each_once() -> None:
+    t = run(
+        row(-60000, "saving_investing", account_type="current"),
+        row(60000, "saving_investing", account_type="savings"),
+        _unpaired(-10000, "savings", hint="transfer"),
+        _unpaired(3000, "savings"),
+    )
+    assert (t.saved, t.spend, t.income) == (60000, 10000, 3000)
+    assert t.moved == {"transfer": 0, "debt_repayment": 0, "saving_investing": 0}
+
+
+def test_rule_marking_a_savings_outflow_as_a_transfer_lowers_saved() -> None:
+    # Eddie's rule is how an unpaired withdrawal becomes one: it then leaves spend.
+    flow = FlowInput(-25000, "savings", "SYNTHETIC PAYEE", "transfer", None, "", "transfer")
+    kind, reason = classify(flow, frozenset())
+    assert (kind, reason) == ("transfer", "")
+    t = run(row(-25000, kind, account_type="savings"))
+    assert (t.saved, t.spend, t.moved["transfer"]) == (-25000, 0, -25000)
