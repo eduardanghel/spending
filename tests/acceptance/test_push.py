@@ -196,3 +196,141 @@ def test_pre_existing_rows_skipped(db_connection: BaseDatabaseWrapper) -> None:
         f"{old_pending.count()} rows older than the delivery-state migration are still pending: "
         f"ids {list(old_pending.values_list('pk', flat=True)[:20])}"
     )
+
+
+@pytest.mark.parametrize("change", ["deactivated", "retyped"])
+def test_promo_for_a_closed_account_is_skipped_on_staging(
+    db_connection: BaseDatabaseWrapper, record_property: Callable[[str, object], None], change: str
+) -> None:
+    import datetime as dt
+
+    from django.utils import timezone
+
+    from connections.models import Account
+    from insights.services.push import deliver
+    from notify.models import Device, Notification
+    from notify.services import register_device
+    from tests.acceptance.insights_data import add_debt_terms, synthetic_account
+
+    today = timezone.localdate()
+    ends = today + dt.timedelta(days=30)
+    token = secrets.token_hex(32)
+    dedupe_key = f"acceptance-push-{uuid.uuid4().hex}"
+    with synthetic_account("Promo push", kind="card", connector_type="file") as card:
+        try:
+            add_debt_terms(card, apr="24.900", promo_apr="0", promo_ends_on=ends)
+            device, _ = register_device(token)
+            row = Notification.objects.create(
+                type=Notification.Type.PROMO_ENDING,
+                payload={
+                    "account_id": card.pk,
+                    "promo_ends_on": ends.isoformat(),
+                    "days_left": 30,
+                },
+                dedupe_key=dedupe_key,
+            )
+            if change == "deactivated":
+                Account.objects.filter(pk=card.pk).update(is_active=False)
+            else:
+                Account.objects.filter(pk=card.pk).update(type=Account.Type.CURRENT)
+            before = _snapshot([row.pk], [device.pk])
+            with _delivery_client(record_property) as client:
+                counts = deliver(
+                    timezone.now(),
+                    client=client,
+                    notification_ids=[row.pk],
+                    device_ids=[device.pk],
+                )
+            row.refresh_from_db()
+            device.refresh_from_db()
+            assert (row.status, row.last_error) == (
+                Notification.Status.SKIPPED,
+                "account_gone",
+            ), f"the row for a {change} account is {row.status}/{row.last_error}; counts={counts}"
+            assert counts.get("skipped") == 1, f"counts={counts}"
+            # Nothing was sent, so the fake device was never refused and stays active.
+            assert device.is_active, f"the row reached the device; counts={counts}"
+            assert _untouched(before, [row.pk], [device.pk]), "a scoped run touched other rows"
+        finally:
+            Notification.objects.filter(dedupe_key=dedupe_key).delete()
+            Device.objects.filter(apns_token=token).delete()
+
+
+def test_promo_date_moved_and_moved_back_warns_once_on_staging(
+    db_connection: BaseDatabaseWrapper, record_property: Callable[[str, object], None]
+) -> None:
+    import datetime as dt
+
+    from django.utils import timezone
+
+    from insights.models import DebtTerms
+    from insights.services.alerts import queue_promo_warnings
+    from insights.services.push import deliver
+    from notify.models import Device, Notification
+    from notify.services import register_device
+    from tests.acceptance.insights_data import add_debt_terms, synthetic_account
+
+    today = timezone.localdate()
+    first, second = today + dt.timedelta(days=30), today + dt.timedelta(days=40)
+    token = secrets.token_hex(32)
+    with synthetic_account("Promo moved", kind="card", connector_type="file") as card:
+        keys = [f"promo:{card.pk}:{day.isoformat()}" for day in (first, second)]
+        try:
+            add_debt_terms(card, apr="24.900", promo_apr="0", promo_ends_on=first)
+            device, _ = register_device(token)
+
+            def queue() -> int:
+                return queue_promo_warnings(today, account_ids=[card.pk])
+
+            def move_to(day: dt.date) -> None:
+                DebtTerms.objects.filter(account=card).update(promo_ends_on=day)
+
+            def send() -> dict[str, int]:
+                ids = list(
+                    Notification.objects.filter(dedupe_key__in=keys).values_list("pk", flat=True)
+                )
+                with _delivery_client(record_property) as client:
+                    return deliver(
+                        timezone.now(), client=client, notification_ids=ids, device_ids=[device.pk]
+                    )
+
+            def state(day: dt.date) -> tuple[str, str]:
+                row = Notification.objects.get(dedupe_key=f"promo:{card.pk}:{day.isoformat()}")
+                return row.status, row.last_error
+
+            assert queue() == 1, "no warning queued for the first date"
+            move_to(second)
+            first_run = send()
+            assert state(first) == ("skipped", "promo_changed"), f"{state(first)}; {first_run}"
+            assert queue() == 1, "no warning queued for the second date"
+            move_to(first)
+            second_run = send()
+            assert state(second) == ("skipped", "promo_changed"), f"{state(second)}; {second_run}"
+            assert (
+                first_run.get("devices_dropped", 0) + second_run.get("devices_dropped", 0) == 0
+            ), f"a stale warning reached the device: {first_run} {second_run}"
+
+            assert queue() == 1, "the first date's warning was not queued again"
+            assert state(first) == ("pending", ""), f"first date's row is {state(first)}"
+            assert queue() == 0, "the first date's warning was queued twice"
+            before = _snapshot(
+                list(Notification.objects.filter(dedupe_key__in=keys).values_list("pk", flat=True)),
+                [device.pk],
+            )
+            last_run = send()
+            # The fake device is refused, so the row that reached it ends skipped/no_device
+            # and the device is dropped. Only the first date's row may get that far.
+            assert last_run.get("devices_dropped") == 1, f"the warning never went out: {last_run}"
+            assert state(first) == ("skipped", "no_device"), f"first date's row is {state(first)}"
+            assert state(second) == ("skipped", "promo_changed"), f"{state(second)}"
+            assert (
+                Notification.objects.filter(dedupe_key__startswith=f"promo:{card.pk}:").count() == 2
+            )
+            assert _untouched(
+                before,
+                list(Notification.objects.filter(dedupe_key__in=keys).values_list("pk", flat=True)),
+                [device.pk],
+            ), "a scoped run touched other rows"
+        finally:
+            Notification.objects.filter(dedupe_key__startswith=f"promo:{card.pk}:").delete()
+            Device.objects.filter(apns_token=token).delete()

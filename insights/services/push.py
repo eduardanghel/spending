@@ -18,6 +18,7 @@ from connections.models import Account
 from connections.secrets import get_secret_store
 from insights.models import DebtTerms, Subscription
 from insights.selectors import totals_between
+from insights.services.alerts import PROMO_ACCOUNT_TYPES
 from ledger.models import Category, Transaction
 from notify import services
 from notify.apns import ApnsClient, ApnsResult, apns_enabled, build_http
@@ -39,6 +40,7 @@ COUNTS = (
     "disabled",
     "out_of_time",
 )
+OUT_OF_TIME = "out_of_time"
 _PERIODS = {7: "week", 30: "month", 91: "quarter", 365: "year"}
 
 
@@ -87,12 +89,19 @@ def resolve_facts(n: Notification, today: date) -> Mapping[str, object]:
             facts["amount"], facts["currency"] = sub.typical_amount, sub.currency
             facts["period"] = period_name(sub.interval_days)
         case Type.PROMO_ENDING:
-            account = Account.objects.get(pk=p["account_id"])
+            # The same filter `queue_promo_warnings` uses: no warning for a closed account.
+            account = Account.objects.filter(
+                pk=p["account_id"], is_active=True, type__in=PROMO_ACCOUNT_TYPES
+            ).first()
+            if account is None:
+                raise Skip("account_gone")
             ends = date.fromisoformat(p["promo_ends_on"])
             terms = DebtTerms.objects.filter(account=account).first()
             # A moved date queues a fresh warning under its own dedupe key, so this one is stale.
-            if terms is None or terms.promo_ends_on != ends or terms.promo_apr is None:
+            if terms is None or terms.promo_ends_on != ends:
                 raise Skip("promo_changed")
+            if terms.promo_apr is None:
+                raise Skip("promo_unknown")
             if today > ends:
                 raise Skip("promo_ended")
             facts["account_type"] = account.get_type_display()
@@ -158,7 +167,7 @@ def _deliver(
     """Send the claimed rows until they run out or the run's time budget does.
 
     The claim stamps `claimed_at=now`, so the budget counts from `now`. `clock` reads the
-    time before each row; tests pass a fake one."""
+    time before each row and before each device; tests pass a fake one."""
     deadline = now + services.RUN_BUDGET
     counts = dict.fromkeys(COUNTS, 0)
     claimed = services.claim_pending(now, notification_ids=notification_ids)
@@ -172,15 +181,10 @@ def _deliver(
             counts["superseded"] += 1
             continue
         if clock() >= deadline:
-            # Rows left `sending` would turn failed/unknown at the next run's claim. These
-            # were never tried, so they go back without costing an attempt.
-            rest = claimed[index:]
-            counts["superseded"] += sum(r.status != Notification.Status.SENDING for r in rest)
-            counts["out_of_time"] += _put_back(rest, "out_of_time")
-            log.warning("push delivery out of time; put back=%d", counts["out_of_time"])
+            _out_of_time(claimed[index:], counts)
             break
         try:
-            config_error = _send_one(now, client, n, devices, counts)
+            stop = _send_one(now, client, n, devices, counts, lambda: clock() >= deadline)
         except BaseException:
             # Something unexpected, such as a key that can't sign. The row in flight may
             # have gone out, so it stays `sending` and later turns failed/unknown. The rows
@@ -188,12 +192,23 @@ def _deliver(
             log.error("push delivery aborted at id=%d", n.pk)
             _put_back(claimed[index + 1 :], "aborted")
             raise
-        if config_error:
-            _put_back(claimed[index + 1 :], config_error)
+        if stop == OUT_OF_TIME:
+            _out_of_time(claimed[index + 1 :], counts)
+            break
+        if stop:
+            _put_back(claimed[index + 1 :], stop)
             break
 
     _log_counts(counts)
     return counts
+
+
+def _out_of_time(rest: list[Notification], counts: dict[str, int]) -> None:
+    # Rows left `sending` would turn failed/unknown at the next run's claim. These were
+    # never tried, so they go back without costing an attempt.
+    counts["superseded"] += sum(r.status != Notification.Status.SENDING for r in rest)
+    counts["out_of_time"] += _put_back(rest, OUT_OF_TIME)
+    log.warning("push delivery out of time; put back=%d", counts["out_of_time"])
 
 
 def _put_back(rows: Collection[Notification], code: str) -> int:
@@ -206,25 +221,39 @@ def _put_back(rows: Collection[Notification], code: str) -> int:
 
 
 def _send_one(
-    now: datetime, client: Sender, n: Notification, devices: list[Device], counts: dict[str, int]
+    now: datetime,
+    client: Sender,
+    n: Notification,
+    devices: list[Device],
+    counts: dict[str, int],
+    out_of_time: Callable[[], bool],
 ) -> str:
-    """Send one row to every device and record its outcome. Returns the code of a config
-    error that must stop the batch, else an empty string."""
+    """Send one row to every device it hasn't reached yet and record its outcome.
+
+    Returns OUT_OF_TIME when the run's budget ran out between devices, or the code of a
+    config error; either one must stop the batch. Else an empty string."""
+    reached = set(n.sent_to)
     try:
         push = render_push(n, timezone.localdate(now))
-    except Skip as skip:
-        log.info("push skipped id=%d type=%s code=%s", n.pk, n.type, skip.code)
-        counts["skipped"] += services.mark_skipped(n, skip.code)
-        return ""
     except Exception as exc:
-        # The exception's text can quote a payload figure, so log only its class.
-        log.error("push render failed id=%d type=%s error=%s", n.pk, n.type, type(exc).__name__)
-        counts["failed"] += services.mark_failed(n, "render_error")
+        if reached:
+            # A phone already has it, so it went out whatever it says now.
+            counts["sent"] += services.mark_sent(n, now=now)
+        elif isinstance(exc, Skip):
+            log.info("push skipped id=%d type=%s code=%s", n.pk, n.type, exc.code)
+            counts["skipped"] += services.mark_skipped(n, exc.code)
+        else:
+            # The exception's text can quote a payload figure, so log only its class.
+            log.error("push render failed id=%d type=%s error=%s", n.pk, n.type, type(exc).__name__)
+            counts["failed"] += services.mark_failed(n, "render_error")
         return ""
 
-    took = False
     retry_code = ""
-    for device in list(devices):
+    for device in [d for d in devices if d.pk not in reached]:
+        if out_of_time():
+            # The devices not reached get it from the next run; the ones reached never again.
+            counts["out_of_time"] += services.mark_partly_sent(n, reached, OUT_OF_TIME)
+            return OUT_OF_TIME
         result = client.send(device.apns_token, device.environment, push, now)
         if result.outcome == Outcome.CONFIG_ERROR:
             log.error(
@@ -233,7 +262,7 @@ def _send_one(
                 result.reason,
             )
             code = result.reason or str(result.status)
-            if took:  # a phone already has it, so putting it back would send it twice
+            if reached:  # a phone already has it, so putting it back would send it twice
                 counts["sent"] += services.mark_sent(n, now=now)
             else:
                 services.mark_config_error(n, code)
@@ -247,9 +276,9 @@ def _send_one(
         elif result.outcome == Outcome.RETRY:
             retry_code = retry_code or result.reason or "retries"
         else:
-            took = True
+            reached.add(device.pk)
 
-    if took:
+    if reached:
         counts["sent"] += services.mark_sent(n, now=now)
     elif retry_code:
         # Count only what was recorded: a later run may have marked the row failed/unknown.

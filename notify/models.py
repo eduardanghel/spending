@@ -64,6 +64,9 @@ class Notification(models.Model):
     last_error = models.CharField(max_length=40, blank=True, default="", db_default="")
     send_after = models.DateTimeField(null=True, blank=True)
     claimed_at = models.DateTimeField(null=True, blank=True)
+    # Device ids a run that ran out of time had already reached, so the next run sends
+    # only to the rest and a phone never gets the row twice.
+    sent_to = models.JSONField(default=list, blank=True, db_default=[])
 
     class Meta:
         ordering = ["-created_at"]

@@ -3,6 +3,7 @@ from decimal import Decimal
 
 import pytest
 from django.core.exceptions import ValidationError
+from django.utils import timezone
 from pytest_django.fixtures import DjangoAssertNumQueries
 
 from connections.models import Account
@@ -224,6 +225,94 @@ def test_promo_warning_skips_inactive_account() -> None:
     Account.objects.filter(pk=card.pk).update(is_active=False)
 
     assert queue_promo_warnings(TODAY) == 0
+
+
+def _skipped_at_send(card: Account, ends: dt.date, code: str, *, age_days: int = 3) -> Notification:
+    """The row for `ends`, as the push run left it after skipping it `age_days` ago."""
+    note = Notification.objects.get(dedupe_key=f"promo:{card.id}:{ends.isoformat()}")
+    Notification.objects.filter(pk=note.pk).update(
+        status=Notification.Status.SKIPPED,
+        last_error=code,
+        attempts=1,
+        claimed_at=timezone.now() - dt.timedelta(days=age_days),
+        created_at=timezone.now() - dt.timedelta(days=age_days),
+    )
+    return note
+
+
+@pytest.mark.parametrize("code", ["promo_changed", "promo_unknown", "account_gone"])
+def test_promo_warning_skipped_as_stale_is_queued_again_when_terms_match(code: str) -> None:
+    ends = dt.date(2026, 12, 20)
+    card = _promo_card(ends)
+    assert queue_promo_warnings(TODAY) == 1
+    note = _skipped_at_send(card, ends, code)
+
+    assert queue_promo_warnings(TODAY + dt.timedelta(days=2)) == 1
+
+    note.refresh_from_db()
+    assert (note.status, note.last_error, note.attempts, note.claimed_at) == (
+        Notification.Status.PENDING,
+        "",
+        0,
+        None,
+    )
+    assert note.payload == {"account_id": card.id, "promo_ends_on": "2026-12-20", "days_left": 19}
+    # A row created days ago would be aged out as stale by the next claim before it went.
+    assert note.created_at > timezone.now() - dt.timedelta(minutes=1)
+    assert Notification.objects.count() == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (Notification.Status.SENT, ""),
+        (Notification.Status.FAILED, "unknown"),
+        (Notification.Status.SKIPPED, "stale"),
+        (Notification.Status.SKIPPED, "promo_ended"),
+        (Notification.Status.SKIPPED, "no_device"),
+        (Notification.Status.PENDING, "out_of_time"),
+    ],
+)
+def test_promo_warning_with_another_outcome_is_left_alone(status: str, code: str) -> None:
+    ends = dt.date(2026, 12, 20)
+    card = _promo_card(ends)
+    assert queue_promo_warnings(TODAY) == 1
+    note = _skipped_at_send(card, ends, code)
+    Notification.objects.filter(pk=note.pk).update(status=status)
+    before = Notification.objects.filter(pk=note.pk).values().get()
+
+    assert queue_promo_warnings(TODAY + dt.timedelta(days=2)) == 0
+
+    assert Notification.objects.filter(pk=note.pk).values().get() == before
+
+
+def test_promo_warning_skipped_as_stale_stays_skipped_while_terms_differ() -> None:
+    ends = dt.date(2026, 12, 20)
+    card = _promo_card(ends)
+    assert queue_promo_warnings(TODAY) == 1
+    note = _skipped_at_send(card, ends, "promo_changed")
+    DebtTerms.objects.filter(account=card).update(promo_ends_on=dt.date(2027, 1, 5))
+
+    assert queue_promo_warnings(TODAY + dt.timedelta(days=1)) == 1  # the new date's row
+
+    note.refresh_from_db()
+    assert (note.status, note.last_error) == (Notification.Status.SKIPPED, "promo_changed")
+
+
+def test_promo_warning_without_a_rate_is_not_queued_again_until_one_is_set() -> None:
+    # The push run skips it as promo_unknown; queueing it again each sync would only flap.
+    ends = dt.date(2026, 12, 20)
+    card = _promo_card(ends)
+    assert queue_promo_warnings(TODAY) == 1
+    note = _skipped_at_send(card, ends, "promo_unknown")
+    DebtTerms.objects.filter(account=card).update(promo_apr=None)
+
+    assert queue_promo_warnings(TODAY + dt.timedelta(days=1)) == 0
+    note.refresh_from_db()
+    assert (note.status, note.last_error) == (Notification.Status.SKIPPED, "promo_unknown")
+
+    DebtTerms.objects.filter(account=card).update(promo_apr=Decimal("0"))
+    assert queue_promo_warnings(TODAY + dt.timedelta(days=2)) == 1
 
 
 def test_promo_task_honours_connection_ids(monkeypatch: pytest.MonkeyPatch) -> None:

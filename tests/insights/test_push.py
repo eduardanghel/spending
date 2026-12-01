@@ -14,6 +14,7 @@ from django.utils import timezone
 from connections.models import Account
 from insights.models import DebtTerms, Subscription
 from insights.services import push
+from insights.services.alerts import queue_promo_warnings
 from insights.services.push import deliver, resolve_facts
 from ledger.models import FlowKind
 from notify.domain.apns import collapse_id
@@ -539,6 +540,106 @@ def test_superseded_rows_are_not_put_back_when_time_runs_out() -> None:
     assert _state(hundred) == (Status.PENDING, 0, "out_of_time")
 
 
+class TestBudgetBetweenDevices:
+    """Each send takes 5 minutes, so with three devices the 8-minute budget runs out after
+    the second: A goes at 0, B at 5, and C would start at 10."""
+
+    PER_SEND = timedelta(minutes=5)
+
+    @pytest.fixture(autouse=True)
+    def _devices(self) -> None:
+        self.devices = [_device(t) for t in (TOKEN_A, TOKEN_B, TOKEN_C)]
+
+    def _run(self, client: FakeApnsClient | None = None) -> tuple[dict[str, int], _SlowClient]:
+        start = timezone.now()
+        clock = _Clock(start)
+        slow = _SlowClient(clock, self.PER_SEND)
+        if client is not None:
+            slow.answers = client.answers
+        return push._deliver(start, slow, None, None, clock=clock), slow
+
+    def test_row_stops_between_devices_and_goes_back_with_progress(self) -> None:
+        n = _row()
+        counts, client = self._run()
+        assert counts == _counts(out_of_time=1)
+        assert [s.token for s in client.sent] == [TOKEN_A, TOKEN_B]
+        assert _state(n) == (Status.PENDING, 0, "out_of_time")
+        assert n.sent_to == [self.devices[0].pk, self.devices[1].pk]
+
+    def test_next_run_sends_only_to_devices_not_reached(self) -> None:
+        n = _row()
+        self._run()
+        counts, client = self._run()
+        assert counts == _counts(sent=1)
+        assert [s.token for s in client.sent] == [TOKEN_C]
+        assert _state(n) == (Status.SENT, 0, "")
+
+    def test_rows_behind_go_back_untouched(self) -> None:
+        first = _row(age=timedelta(minutes=2))
+        behind = _row(age=timedelta(minutes=1))
+        counts, client = self._run()
+        assert counts == _counts(out_of_time=2)
+        assert len(client.sent) == 2
+        assert _state(first)[0] == Status.PENDING
+        assert _state(behind) == (Status.PENDING, 0, "out_of_time")
+        assert behind.sent_to == []
+        assert not Notification.objects.filter(status=Status.SENDING).exists()
+
+    def test_retry_answer_before_the_budget_runs_out_costs_no_attempt(self) -> None:
+        # A was busy (429), B took it, and C was never reached: the row goes back.
+        n = _row()
+        answers = FakeApnsClient()
+        answers.answer(TOKEN_A, 429, "TooManyRequests")
+        counts, _ = self._run(answers)
+        assert counts == _counts(out_of_time=1)
+        assert _state(n) == (Status.PENDING, 0, "out_of_time")
+        assert n.sent_to == [self.devices[1].pk]
+        # The next run tries A again, and C, but never B.
+        _, client = self._run()
+        assert [s.token for s in client.sent] == [TOKEN_A, TOKEN_C]
+        assert _state(n)[0] == Status.SENT
+
+    def test_row_a_phone_has_is_sent_when_the_rest_are_dropped(self) -> None:
+        n = _row()
+        self._run()
+        answers = FakeApnsClient()
+        answers.answer(TOKEN_C, 410, "Unregistered")
+        counts, client = self._run(answers)
+        assert counts == _counts(sent=1, devices_dropped=1)
+        assert [s.token for s in client.sent] == [TOKEN_C]
+        assert _state(n)[0] == Status.SENT
+
+    def test_row_a_phone_has_is_sent_when_no_device_is_left(self) -> None:
+        n = _row()
+        self._run()
+        Device.objects.filter(apns_token=TOKEN_C).update(is_active=False)
+        counts, client = self._run()
+        assert counts == _counts(sent=1)
+        assert client.sent == []
+        assert _state(n)[0] == Status.SENT
+
+    def test_row_a_phone_has_is_sent_even_if_it_went_out_of_date(self) -> None:
+        card = AccountFactory.create(type=Account.Type.CARD)
+        ends = timezone.localdate() + timedelta(days=20)
+        DebtTermsFactory.create(account=card, promo_apr=Decimal("0"), promo_ends_on=ends)
+        n = _row(
+            Notification.Type.PROMO_ENDING,
+            {"account_id": card.pk, "promo_ends_on": ends.isoformat(), "days_left": 20},
+        )
+        self._run()
+        Account.objects.filter(pk=card.pk).update(is_active=False)
+        counts, client = self._run()
+        assert counts == _counts(sent=1)
+        assert client.sent == []
+        assert _state(n)[0] == Status.SENT
+
+    def test_device_ids_survive_a_round_trip_through_the_database(self) -> None:
+        n = _row()
+        self._run()
+        fresh = Notification.objects.get(pk=n.pk)
+        assert fresh.sent_to == [self.devices[0].pk, self.devices[1].pk]
+
+
 class TestResolveFacts:
     def _n(self, type: str, payload: dict[str, Any]) -> Notification:
         return _row(type, payload)
@@ -744,6 +845,106 @@ class TestPromoAtSendTime:
         DebtTerms.objects.filter(account_id=n.payload["account_id"]).delete()
         client = FakeApnsClient()
         assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
+        assert _state(n) == (Status.SKIPPED, 0, "promo_changed")
+
+    def test_deactivated_account_is_skipped(self) -> None:
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 2))
+        Account.objects.filter(pk=n.payload["account_id"]).update(is_active=False)
+        client = FakeApnsClient()
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
+        assert client.sent == []
+        assert _state(n) == (Status.SKIPPED, 0, "account_gone")
+
+    @pytest.mark.parametrize("kind", [Account.Type.CURRENT, Account.Type.SAVINGS])
+    def test_account_retyped_away_from_debt_is_skipped(self, kind: str) -> None:
+        # The terms row stays behind when the account's type changes, dates and all.
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 2))
+        Account.objects.filter(pk=n.payload["account_id"]).update(type=kind)
+        client = FakeApnsClient()
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
+        assert client.sent == []
+        assert _state(n) == (Status.SKIPPED, 0, "account_gone")
+
+    def test_card_retyped_to_loan_is_still_sent(self) -> None:
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 2))
+        Account.objects.filter(pk=n.payload["account_id"]).update(type=Account.Type.LOAN)
+        client = FakeApnsClient()
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(sent=1)
+        assert client.sent[0].push.body == "Loan · 10 days left"
+
+    def test_deleted_account_is_skipped(self) -> None:
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 2))
+        account_id = n.payload["account_id"]
+        DebtTerms.objects.filter(account_id=account_id).delete()
+        Account.objects.filter(pk=account_id).delete()
+        client = FakeApnsClient()
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
+        assert _state(n) == (Status.SKIPPED, 0, "account_gone")
+
+    def test_missing_promo_rate_is_skipped_as_unknown(self) -> None:
+        # DebtTerms.clean() refuses this, but a raw update or an old row can still hold it.
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 2))
+        DebtTerms.objects.filter(account_id=n.payload["account_id"]).update(promo_apr=None)
+        client = FakeApnsClient()
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
+        assert client.sent == []
+        assert _state(n) == (Status.SKIPPED, 0, "promo_unknown")
+
+    def test_date_moved_and_moved_back_still_warns_once_for_the_final_date(self) -> None:
+        _device(TOKEN_A)
+        card = AccountFactory.create(type=Account.Type.CARD)
+        first, second = date(2027, 1, 12), date(2027, 1, 20)
+        DebtTermsFactory.create(account=card, promo_apr=Decimal("0"), promo_ends_on=first)
+        client = FakeApnsClient()
+
+        def queue(day: date) -> int:
+            """The daily queue at 09:00 local on `day`. Rows are stamped with the real time
+            when written, so date the pending ones to `day` as the fixed-date sends expect."""
+            queued = queue_promo_warnings(day)
+            at = datetime.combine(day, time(9), tzinfo=LONDON)
+            Notification.objects.filter(status=Status.PENDING).update(created_at=at)
+            return queued
+
+        def move_to(ends: date) -> None:
+            DebtTerms.objects.filter(account=card).update(promo_ends_on=ends)
+
+        # Day 1: queued for the first date, which moves before the push run.
+        assert queue(date(2027, 1, 2)) == 1
+        move_to(second)
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
+        # Day 2: the second date is queued, and the date moves back before the push run.
+        assert queue(date(2027, 1, 3)) == 1
+        move_to(first)
+        assert self._send(self._at(date(2027, 1, 3)), client) == _counts(skipped=1)
+        assert client.sent == []
+        # Day 3: the first date's row is found again and sent.
+        assert queue(date(2027, 1, 4)) == 1
+        assert self._send(self._at(date(2027, 1, 4)), client) == _counts(sent=1)
+
+        assert [(s.push.title, s.push.body) for s in client.sent] == [
+            ("0% rate ends 12 Jan", "Card · 8 days left")
+        ]
+        first_row = Notification.objects.get(dedupe_key=f"promo:{card.pk}:2027-01-12")
+        second_row = Notification.objects.get(dedupe_key=f"promo:{card.pk}:2027-01-20")
+        assert _state(first_row)[0] == Status.SENT
+        assert _state(second_row) == (Status.SKIPPED, 0, "promo_changed")
+        # Once it has gone out, nothing more is queued or sent for that date.
+        assert queue(date(2027, 1, 5)) == 0
+        assert self._send(self._at(date(2027, 1, 5)), client) == _counts()
+        assert len(client.sent) == 1
+
+    def test_missing_rate_on_a_moved_date_is_still_promo_changed(self) -> None:
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 2))
+        DebtTerms.objects.filter(account_id=n.payload["account_id"]).update(
+            promo_apr=None, promo_ends_on=date(2027, 3, 1)
+        )
+        assert self._send(self._at(date(2027, 1, 2)), FakeApnsClient()) == _counts(skipped=1)
         assert _state(n) == (Status.SKIPPED, 0, "promo_changed")
 
 
