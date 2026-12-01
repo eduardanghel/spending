@@ -19,8 +19,8 @@ from rest_framework.views import APIView
 from ledger.services.imports import StatementError, import_error_message, import_statement
 
 # Room for the multipart boundaries and the two small fields around the file, so a file
-# just under the cap isn't refused from the header. Anything between the cap and this
-# is refused by the importer's own size check.
+# just under the cap isn't refused from the header. A file between the cap and this is
+# refused by the view's own `upload.size` check, once the form is parsed.
 _FORM_OVERHEAD = 64 * 1024
 
 
