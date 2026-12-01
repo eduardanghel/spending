@@ -7,6 +7,7 @@ from django.db.models import Q
 from connections.models import Account, ConnectorType
 from insights.domain.debt import Terms
 from spending.constraints import currency_check
+from spending.validators import validate_currency_code
 
 
 class Budget(models.Model):
@@ -28,7 +29,7 @@ class Budget(models.Model):
         null=True,
         help_text="Minor units. Empty: removed.",
     )
-    currency = models.CharField(max_length=3)
+    currency = models.CharField(max_length=3, validators=[validate_currency_code])
 
     class Meta:
         ordering = ["-month", "category__name"]
@@ -55,7 +56,7 @@ class Subscription(models.Model):
     merchant = models.CharField(max_length=255)
     interval_days = models.PositiveIntegerField()
     typical_amount = models.BigIntegerField(help_text="Minor units, positive: the charge's size")
-    currency = models.CharField(max_length=3)
+    currency = models.CharField(max_length=3, validators=[validate_currency_code])
     last_seen = models.DateField()
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.NEW)
     account = models.ForeignKey(
@@ -99,7 +100,7 @@ class ManualValuation(models.Model):
             "snapshots are negative whatever sign is entered."
         )
     )
-    currency = models.CharField(max_length=3)
+    currency = models.CharField(max_length=3, validators=[validate_currency_code])
 
     class Meta:
         ordering = ["-as_of"]
@@ -138,7 +139,7 @@ class DebtTerms(models.Model):
     promo_apr = models.DecimalField(max_digits=6, decimal_places=3, null=True, blank=True)
     promo_ends_on = models.DateField(null=True, blank=True)
     min_payment = models.BigIntegerField(null=True, blank=True, help_text="Minor units")
-    currency = models.CharField(max_length=3)
+    currency = models.CharField(max_length=3, validators=[validate_currency_code])
 
     class Meta:
         verbose_name_plural = "debt terms"

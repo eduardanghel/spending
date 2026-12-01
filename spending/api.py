@@ -18,7 +18,7 @@ from rest_framework.response import Response
 from rest_framework.utils.urls import replace_query_param
 from rest_framework.views import APIView
 
-from spending.money import minor_exponent
+from spending.money import MONEY_EXPONENT_MAX, minor_exponent
 
 _INT64 = 2**63
 
@@ -41,6 +41,7 @@ class Money(serializers.Serializer[Any]):
     currency = serializers.CharField(min_length=3, max_length=3)
     exponent = serializers.IntegerField(
         min_value=0,
+        max_value=MONEY_EXPONENT_MAX,
         help_text="ISO 4217 decimal places of the currency: 31240 GBP is 312.40, 1500 JPY is 1500.",
     )
 
