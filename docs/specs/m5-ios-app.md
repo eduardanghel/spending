@@ -207,7 +207,8 @@ go out as a burst on the first deploy with a key.
    `sent`. `410 Unregistered` or `400 BadDeviceToken` deactivates that device. `429`, `5xx`
    and timeouts put the row back to `pending` with `attempts + 1`, and after 5 it's `failed`.
    `403` (bad key, team or topic) is a config error: it logs at ERROR, puts the row back
-   without costing an attempt, and stops the batch.
+   without costing an attempt, and stops the batch. Devices the row already reached are
+   kept in `sent_to`, so the next run sends it only to the rest.
 4. No active device: the row is `skipped` (`no_device`).
 5. A row stuck in `sending` for 10 minutes (a crashed run) becomes `failed` with
    `last_error="unknown"`. It's never sent again, because it may already have been.

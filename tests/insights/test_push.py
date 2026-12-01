@@ -303,17 +303,54 @@ def test_403_stops_batch_without_costing_attempts(caplog: pytest.LogCaptureFixtu
     assert not Notification.objects.filter(status=Status.SENDING).exists()
 
 
-def test_403_after_another_device_took_the_row_marks_it_sent() -> None:
-    _device(TOKEN_A)
+def test_403_after_another_device_took_the_row_puts_it_back_with_progress() -> None:
+    a = _device(TOKEN_A)
     _device(TOKEN_B)
     first = _row(age=timedelta(minutes=2))
     second = _row(age=timedelta(minutes=1))
     client = FakeApnsClient()
     client.answer(TOKEN_B, 403, "BadTopic")
-    assert deliver(timezone.now(), client=client) == _counts(sent=1, config_error=1)
-    # A phone already has it, so putting it back would send it twice.
-    assert _state(first)[0] == Status.SENT
+    assert deliver(timezone.now(), client=client) == _counts(config_error=1)
+    # A has it and B doesn't yet. It costs no attempt: the fault is our credentials.
+    assert _state(first) == (Status.PENDING, 0, "BadTopic")
+    assert first.sent_to == [a.pk]
+    assert first.sent_at is None
     assert _state(second) == (Status.PENDING, 0, "BadTopic")
+    assert second.sent_to == []
+
+
+def test_after_a_403_the_next_run_sends_only_to_the_device_it_missed() -> None:
+    _device(TOKEN_A)
+    _device(TOKEN_B)
+    n = _row()
+    refused = FakeApnsClient()
+    refused.answer(TOKEN_B, 403, "BadTopic")
+    deliver(timezone.now(), client=refused)
+
+    client = FakeApnsClient()
+    assert deliver(timezone.now(), client=client) == _counts(sent=1)
+    assert [s.token for s in client.sent] == [TOKEN_B]
+    assert _state(n) == (Status.SENT, 0, "")
+
+
+def test_403_on_the_only_device_left_never_resends_to_the_ones_reached() -> None:
+    a = _device(TOKEN_A)
+    b = _device(TOKEN_B)
+    _device(TOKEN_C)
+    n = _row()
+    first = FakeApnsClient()
+    first.answer(TOKEN_C, 403, "BadTopic")
+    deliver(timezone.now(), client=first)
+    assert _state(n)[0] == Status.PENDING
+    assert n.sent_to == [a.pk, b.pk]
+
+    # Still refused: A and B are not sent to again, and the row keeps their ids.
+    second = FakeApnsClient()
+    second.answer(TOKEN_C, 403, "BadTopic")
+    assert deliver(timezone.now(), client=second) == _counts(config_error=1)
+    assert [s.token for s in second.sent] == [TOKEN_C]
+    assert _state(n) == (Status.PENDING, 0, "BadTopic")
+    assert n.sent_to == [a.pk, b.pk]
 
 
 def test_no_device_skips() -> None:

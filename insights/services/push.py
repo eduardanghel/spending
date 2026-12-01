@@ -262,8 +262,9 @@ def _send_one(
                 result.reason,
             )
             code = result.reason or str(result.status)
-            if reached:  # a phone already has it, so putting it back would send it twice
-                counts["sent"] += services.mark_sent(n, now=now)
+            if reached:
+                # The next run sends it only to the devices not reached; those never again.
+                services.mark_partly_sent(n, reached, code)
             else:
                 services.mark_config_error(n, code)
             counts["config_error"] += 1
