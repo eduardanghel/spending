@@ -17,10 +17,13 @@ A `saving_investing` row on a savings, broker or pension account is never counte
 either the inflow leg of a pair already counted from the other side, or a move between two
 savings accounts, which saves nothing.
 
-An unpaired row on a savings, broker or pension account is not a move, so it never
-changes `saved`: the flow stage makes an outflow `spend` (flagged `transfer_unmatched`
-when the provider called it a transfer) and an inflow `income`. Pairing it, or a rule of
-Eddie's that gives it a move kind, turns it into a withdrawal or deposit (issue #336).
+An unpaired row on a savings, broker or pension account never changes `saved`. The flow
+stage makes an outflow `spend` (flagged `transfer_unmatched` when the provider called it a
+transfer) and an inflow `income`. Pairing it, or a rule of Eddie's that gives it a move
+kind, turns it into a withdrawal or deposit (issue #336). The exception is an outflow
+whose descriptor names one of Eddie's investing institutions: the flow stage makes it
+`saving_investing`, so it is money moving between two wealth accounts and lands in
+`moved` only, in neither spend nor saved (issue #342).
 """
 
 from collections import Counter

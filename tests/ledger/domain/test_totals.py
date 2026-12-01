@@ -489,3 +489,36 @@ def test_rule_marking_a_savings_outflow_as_a_transfer_lowers_saved() -> None:
     assert (kind, reason) == ("transfer", "")
     t = run(row(-25000, kind, account_type="savings"))
     assert (t.saved, t.spend, t.moved["transfer"]) == (-25000, 0, -25000)
+
+
+# An unpaired outflow from a wealth account whose descriptor names one of Eddie's
+# investing institutions is classified `saving_investing` (issue #342). That is money
+# moving between two wealth accounts, so it is neither spend nor saved; `moved` shows it.
+
+
+@pytest.mark.parametrize("account_type", ["savings", "broker", "pension"])
+@pytest.mark.parametrize("hint", ["", "transfer"])
+def test_wealth_outflow_to_an_investing_institution_is_neither_spend_nor_saved(
+    account_type: str, hint: str
+) -> None:
+    flow = FlowInput(-25000, account_type, "TOP UP SYNTHVEST ISA", hint, None, "")
+    kind, reason = classify(flow, frozenset({"synthvest"}))
+    assert (kind, reason) == ("saving_investing", "")
+    t = run(row(-25000, kind, account_type=account_type))
+    assert (t.saved, t.spend, t.income, t.needs_review) == (0, 0, 0, 0)
+    assert t.moved == {"transfer": 0, "debt_repayment": 0, "saving_investing": -25000}
+
+
+def test_wealth_to_investing_outflow_leaves_other_rows_totals_alone() -> None:
+    # Beside a deposit from a current account and some spend, the wealth-to-wealth row
+    # changes `moved` and nothing else.
+    base = [
+        row(-60000, "saving_investing", account_type="current"),
+        row(60000, "saving_investing", account_type="savings"),
+        row(-1200, "spend", account_type="current"),
+    ]
+    before = run(*base)
+    after = run(*base, row(-25000, "saving_investing", account_type="savings"))
+    assert (after.saved, after.spend, after.income) == (before.saved, before.spend, 0)
+    assert (before.saved, before.spend) == (60000, 1200)
+    assert after.moved["saving_investing"] == before.moved["saving_investing"] - 25000

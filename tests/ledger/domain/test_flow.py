@@ -84,6 +84,26 @@ CASES: list[tuple[str, FlowInput, frozenset[str], tuple[str, str]]] = [
         NAMES,
         ("saving_investing", ""),
     ),
+    # Unpaired, out of a savings, broker or pension account to an investing institution:
+    # a move between two wealth accounts, not spend (issue #342).
+    (
+        "savings_outflow_names_investing_institution",
+        row(-300, "savings", descriptor="TRANSFER TO SYNTHVEST ISA"),
+        NAMES,
+        ("saving_investing", ""),
+    ),
+    (
+        "broker_outflow_names_investing_institution",
+        row(-300, "broker", descriptor="North Pension Co contribution"),
+        NAMES,
+        ("saving_investing", ""),
+    ),
+    (
+        "pension_outflow_names_investing_institution_with_transfer_hint",
+        row(-300, "pension", descriptor="SYNTHVEST", hint="transfer"),
+        NAMES,
+        ("saving_investing", ""),
+    ),
     ("investing_name_any_case", row(-300, descriptor="synthvest"), NAMES, ("saving_investing", "")),
     (
         "investing_name_multi_word_spaced",
