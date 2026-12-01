@@ -1,24 +1,30 @@
 """Delivering queued pushes through APNs at most once (spec M5 section 4.3)."""
 
 import logging
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from itertools import count
 from typing import Any
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from django.utils import timezone
 
 from connections.models import Account
-from insights.models import Subscription
+from insights.models import DebtTerms, Subscription
 from insights.services import push
 from insights.services.push import deliver, resolve_facts
 from ledger.models import FlowKind
 from notify.domain.apns import collapse_id
 from notify.models import Device, Notification
 from notify.services import RUN_BUDGET, STUCK_AFTER
-from tests.factories import AccountFactory, CategoryFactory, TransactionFactory
+from tests.factories import (
+    AccountFactory,
+    CategoryFactory,
+    DebtTermsFactory,
+    TransactionFactory,
+)
 from tests.fakes.apns import FakeApnsClient
 
 pytestmark = pytest.mark.django_db
@@ -29,6 +35,8 @@ _seq = count()
 TOKEN_A = "a1" * 32
 TOKEN_B = "b2" * 32
 TOKEN_C = "c3" * 32
+TODAY = date(2026, 12, 1)
+LONDON = ZoneInfo("Europe/London")
 
 
 @pytest.fixture(autouse=True)
@@ -513,9 +521,7 @@ def test_deliver_passes_its_clock_to_the_budget() -> None:
     n = _row()
     start = timezone.now()
     client = FakeApnsClient()
-    assert deliver(start, client=client, clock=lambda: start + RUN_BUDGET) == _counts(
-        out_of_time=1
-    )
+    assert deliver(start, client=client, clock=lambda: start + RUN_BUDGET) == _counts(out_of_time=1)
     assert _state(n) == (Status.PENDING, 0, "out_of_time")
 
 
@@ -539,7 +545,7 @@ class TestResolveFacts:
 
     def test_budget_threshold_names_the_category(self) -> None:
         food = CategoryFactory.create(name="Synthetic dining")
-        facts = resolve_facts(_budget(80, food.pk))
+        facts = resolve_facts(_budget(80, food.pk), TODAY)
         assert facts["category"] == "Synthetic dining"
         assert facts["threshold"] == 80
 
@@ -558,7 +564,7 @@ class TestResolveFacts:
             description="Synthetic description",
         )
         n = self._n(Notification.Type.LARGE_TRANSACTION, {"transaction_id": txn.pk})
-        facts = resolve_facts(n)
+        facts = resolve_facts(n, TODAY)
         assert (facts["amount"], facts["currency"], facts["category"]) == (
             -31240,
             "GBP",
@@ -566,13 +572,13 @@ class TestResolveFacts:
         )
         assert "Synthetic Shop" not in repr(facts)
         assert "Synthetic description" not in repr(facts)
-        assert push.render_push(n).body == "312.40 GBP · Synthetic shopping"
-        assert push.render_push(n).link == f"spending://transactions/{txn.pk}"
+        assert push.render_push(n, TODAY).body == "312.40 GBP · Synthetic shopping"
+        assert push.render_push(n, TODAY).link == f"spending://transactions/{txn.pk}"
 
     def test_large_transaction_without_category(self) -> None:
         txn = TransactionFactory.create(amount=-30000, currency="GBP")
         n = self._n(Notification.Type.LARGE_TRANSACTION, {"transaction_id": txn.pk})
-        facts = resolve_facts(n)
+        facts = resolve_facts(n, TODAY)
         assert (facts["amount"], facts["currency"], facts["category"]) == (-30000, "GBP", None)
 
     def test_weekly_digest_adds_the_month_so_far(self) -> None:
@@ -592,9 +598,9 @@ class TestResolveFacts:
             Notification.Type.WEEKLY_DIGEST,
             {"start": "2026-11-02", "end": "2026-11-08", "currency": "GBP", "spend": 41000},
         )
-        facts = resolve_facts(n)
+        facts = resolve_facts(n, TODAY)
         assert (facts["month_spend"], facts["month_name"]) == (83000, "November")
-        assert push.render_push(n).body == "Spent 410.00 GBP; 830.00 GBP so far in November"
+        assert push.render_push(n, TODAY).body == "Spent 410.00 GBP; 830.00 GBP so far in November"
 
     def test_subscription_reads_amount_and_period(self) -> None:
         sub = Subscription.objects.create(
@@ -605,10 +611,10 @@ class TestResolveFacts:
             last_seen=date(2026, 11, 1),
         )
         n = self._n(Notification.Type.SUBSCRIPTION_NEW, {"subscription_id": sub.pk})
-        facts = resolve_facts(n)
+        facts = resolve_facts(n, TODAY)
         assert (facts["amount"], facts["currency"], facts["period"]) == (999, "GBP", "month")
         assert "synthetic stream" not in repr(facts)
-        assert push.render_push(n).body == "9.99 GBP every month"
+        assert push.render_push(n, TODAY).body == "9.99 GBP every month"
 
     @pytest.mark.parametrize(
         ("days", "period"),
@@ -619,21 +625,24 @@ class TestResolveFacts:
 
     def test_promo_ending_names_the_account_type(self) -> None:
         card = AccountFactory.create(type=Account.Type.CARD, name="Synthetic card 1234")
+        DebtTermsFactory.create(
+            account=card, promo_apr=Decimal("0.000"), promo_ends_on=date(2027, 1, 12)
+        )
         n = self._n(
             Notification.Type.PROMO_ENDING,
             {"account_id": card.pk, "promo_ends_on": "2027-01-12", "days_left": 42},
         )
-        facts = resolve_facts(n)
+        facts = resolve_facts(n, TODAY)
         assert facts["account_type"] == "Card"
         assert "Synthetic card 1234" not in repr(facts)
-        assert push.render_push(n).title == "0% rate ends 12 Jan"
+        assert push.render_push(n, TODAY).title == "0% rate ends 12 Jan"
 
     def test_sync_issue_uses_the_payload_institution(self) -> None:
         n = self._n(
             Notification.Type.SYNC_ISSUE,
             {"connection_id": 1, "institution": "Synthetic Bank", "code": "reauth_required"},
         )
-        msg = push.render_push(n)
+        msg = push.render_push(n, TODAY)
         assert msg.title == "Synthetic Bank isn't syncing"
 
     def test_month_end_renders_from_the_payload(self) -> None:
@@ -646,7 +655,96 @@ class TestResolveFacts:
                 "moved": {"saving_investing": -60000},
             },
         )
-        assert push.render_push(n).body == "Spent 2,310.00 GBP, saved 600.00 GBP"
+        assert push.render_push(n, TODAY).body == "Spent 2,310.00 GBP, saved 600.00 GBP"
+
+
+class TestPromoAtSendTime:
+    ENDS = date(2027, 1, 12)
+
+    def _queued(self, rate: str, *, ends: date = ENDS, queued_on: date) -> Notification:
+        """A row as queue_promo_warnings writes it at 09:00 local on `queued_on`."""
+        card = AccountFactory.create(type=Account.Type.CARD)
+        DebtTermsFactory.create(account=card, promo_apr=Decimal(rate), promo_ends_on=ends)
+        n = _row(
+            Notification.Type.PROMO_ENDING,
+            {
+                "account_id": card.pk,
+                "promo_ends_on": ends.isoformat(),
+                "days_left": (ends - queued_on).days,
+            },
+        )
+        queued_at = datetime.combine(queued_on, time(9), tzinfo=LONDON)
+        Notification.objects.filter(pk=n.pk).update(created_at=queued_at)
+        return n
+
+    @staticmethod
+    def _at(day: date, hour: int = 10) -> datetime:
+        return datetime.combine(day, time(hour), tzinfo=LONDON)
+
+    @staticmethod
+    def _send(at: datetime, client: FakeApnsClient) -> dict[str, int]:
+        # The run's time budget reads the clock, so it must agree with the fixed send time.
+        return deliver(at, client=client, clock=lambda: at)
+
+    @pytest.mark.parametrize(("rate", "title"), [("1.900", "1.9%"), ("0.000", "0%")])
+    def test_title_shows_the_current_promo_rate(self, rate: str, title: str) -> None:
+        _device(TOKEN_A)
+        self._queued(rate, queued_on=date(2027, 1, 2))
+        client = FakeApnsClient()
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(sent=1)
+        assert client.sent[0].push.title == f"{title} rate ends 12 Jan"
+        assert client.sent[0].push.body == "Card · 10 days left"
+
+    def test_days_left_counts_from_the_send_date(self) -> None:
+        _device(TOKEN_A)
+        self._queued("0", queued_on=date(2027, 1, 2))
+        client = FakeApnsClient()
+        # Queued at 09:00 on 2 Jan with 10 days left, sent 47 hours later.
+        assert self._send(self._at(date(2027, 1, 4), 8), client) == _counts(sent=1)
+        assert client.sent[0].push.body == "Card · 8 days left"
+
+    def test_days_left_uses_the_local_date(self) -> None:
+        # 23:30 UTC on 3 June is 00:30 on 4 June in London, so 8 days are left, not 9.
+        _device(TOKEN_A)
+        self._queued("0", ends=date(2027, 6, 12), queued_on=date(2027, 6, 2))
+        client = FakeApnsClient()
+        assert self._send(datetime(2027, 6, 3, 23, 30, tzinfo=UTC), client) == _counts(sent=1)
+        assert client.sent[0].push.body == "Card · 8 days left"
+
+    def test_sent_on_the_last_day_says_so(self) -> None:
+        _device(TOKEN_A)
+        self._queued("0", queued_on=date(2027, 1, 11))
+        client = FakeApnsClient()
+        assert self._send(self._at(self.ENDS), client) == _counts(sent=1)
+        assert client.sent[0].push.body == "Card · ends today"
+
+    def test_promo_already_ended_is_skipped(self) -> None:
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 11))
+        client = FakeApnsClient()
+        assert self._send(self._at(date(2027, 1, 13), 8), client) == _counts(skipped=1)
+        assert client.sent == []
+        assert _state(n) == (Status.SKIPPED, 0, "promo_ended")
+
+    def test_promo_date_moved_since_queueing_is_skipped(self) -> None:
+        # Moving the date queues a fresh warning under a new dedupe key, so this one is stale.
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 2))
+        DebtTerms.objects.filter(account_id=n.payload["account_id"]).update(
+            promo_ends_on=date(2027, 3, 1)
+        )
+        client = FakeApnsClient()
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
+        assert client.sent == []
+        assert _state(n) == (Status.SKIPPED, 0, "promo_changed")
+
+    def test_terms_removed_since_queueing_is_skipped(self) -> None:
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 2))
+        DebtTerms.objects.filter(account_id=n.payload["account_id"]).delete()
+        client = FakeApnsClient()
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
+        assert _state(n) == (Status.SKIPPED, 0, "promo_changed")
 
 
 def test_crash_mid_batch_returns_untouched_rows_and_never_resends_the_one_in_flight() -> None:

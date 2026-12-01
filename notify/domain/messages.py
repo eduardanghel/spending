@@ -15,13 +15,15 @@ Facts per type: payload keys the queues already write, plus names task 3.4 resol
   out of the text unless positive
 - pension_reminder: month (YYYY-MM)
 - subscription_new, subscription_price: +amount, +currency, +period ("week", "month", "year")
-- promo_ending: promo_ends_on (ISO date), days_left, +account_type (a name such as "Savings")
+- promo_ending: promo_ends_on (ISO date), +days_left (from the send date), +promo_apr (a Decimal
+  percentage, e.g. 1.900), +account_type (a name such as "Card")
 - widget_refresh: none. A background push: empty text and no link.
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 
 from spending.money import minor_exponent
 
@@ -143,12 +145,20 @@ def _subscription_price(facts: Mapping[str, object]) -> Message:
     return Message("Subscription price change", body, link("subscriptions"))
 
 
+def _rate(value: object) -> str:
+    """A percentage without trailing zeros: 0.000 is "0%", 1.900 is "1.9%"."""
+    text = f"{Decimal(str(value)):f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return f"{text}%"
+
+
 def _promo(facts: Mapping[str, object]) -> Message:
     ends = date.fromisoformat(str(facts["promo_ends_on"]))
     days = int(facts["days_left"])  # type: ignore[call-overload]
-    left = "1 day left" if days == 1 else f"{days} days left"
+    left = {0: "ends today", 1: "1 day left"}.get(days, f"{days} days left")
     return Message(
-        f"0% rate ends {ends.day} {_SHORT[ends.month - 1]}",
+        f"{_rate(facts['promo_apr'])} rate ends {ends.day} {_SHORT[ends.month - 1]}",
         f"{facts['account_type']} · {left}",
         link("wealth"),
     )

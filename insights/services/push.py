@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from connections.models import Account
 from connections.secrets import get_secret_store
-from insights.models import Subscription
+from insights.models import DebtTerms, Subscription
 from insights.selectors import totals_between
 from ledger.models import Category, Transaction
 from notify import services
@@ -52,10 +52,19 @@ def period_name(interval_days: int) -> str:
     return _PERIODS.get(interval_days, f"{interval_days} days")
 
 
-def resolve_facts(n: Notification) -> Mapping[str, object]:
+class Skip(Exception):
+    """The row no longer makes sense to send. `code` goes in its `last_error`."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def resolve_facts(n: Notification, today: date) -> Mapping[str, object]:
     """The payload plus the names and figures `render` needs (see `notify.domain.messages`).
 
-    Raises if an object the payload points at is gone."""
+    `today` is the local date at send time. Raises `Skip` for a row that went out of date
+    after it was queued, and anything else if an object the payload points at is gone."""
     facts: dict[str, object] = dict(n.payload)
     p = n.payload
     match n.type:
@@ -79,12 +88,21 @@ def resolve_facts(n: Notification) -> Mapping[str, object]:
             facts["period"] = period_name(sub.interval_days)
         case Type.PROMO_ENDING:
             account = Account.objects.get(pk=p["account_id"])
+            ends = date.fromisoformat(p["promo_ends_on"])
+            terms = DebtTerms.objects.filter(account=account).first()
+            # A moved date queues a fresh warning under its own dedupe key, so this one is stale.
+            if terms is None or terms.promo_ends_on != ends or terms.promo_apr is None:
+                raise Skip("promo_changed")
+            if today > ends:
+                raise Skip("promo_ended")
             facts["account_type"] = account.get_type_display()
+            facts["promo_apr"] = terms.promo_apr
+            facts["days_left"] = (ends - today).days
     return facts
 
 
-def render_push(n: Notification) -> Push:
-    message = render(n.type, resolve_facts(n))
+def render_push(n: Notification, today: date) -> Push:
+    message = render(n.type, resolve_facts(n, today))
     kind: Literal["alert", "background"] = (
         "background" if n.type == Type.WIDGET_REFRESH else "alert"
     )
@@ -193,7 +211,11 @@ def _send_one(
     """Send one row to every device and record its outcome. Returns the code of a config
     error that must stop the batch, else an empty string."""
     try:
-        push = render_push(n)
+        push = render_push(n, timezone.localdate(now))
+    except Skip as skip:
+        log.info("push skipped id=%d type=%s code=%s", n.pk, n.type, skip.code)
+        counts["skipped"] += services.mark_skipped(n, skip.code)
+        return ""
     except Exception as exc:
         # The exception's text can quote a payload figure, so log only its class.
         log.error("push render failed id=%d type=%s error=%s", n.pk, n.type, type(exc).__name__)
