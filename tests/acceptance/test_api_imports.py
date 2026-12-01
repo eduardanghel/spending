@@ -1,6 +1,6 @@
-"""The statement upload endpoint on staging: a synthetic MT940 file into a throwaway file
-connection, which is deleted afterwards. The fixtures are synthetic, so failures may print
-their values.
+"""The statement upload endpoint on staging: synthetic MT940 and PDF files into throwaway
+file connections, which are deleted afterwards. The fixtures are synthetic, so failures may
+print their values.
 """
 
 import os
@@ -89,5 +89,26 @@ def test_upload_flow_on_staging(
 
         anonymous = _upload(fetch, None, "statement.mt940", statement)
         assert anonymous.status == 401, (anonymous.status, anonymous.body)
+
+    assert throwaway.leftovers() == {}
+
+
+def test_pdf_upload_on_staging(
+    db_connection: BaseDatabaseWrapper, fetch: Fetch, api_token: str
+) -> None:
+    """A PDF statement still imports through the API with the PDF libraries' logs turned
+    down to CRITICAL."""
+    if os.environ.get("ENVIRONMENT") == "prod":
+        pytest.skip("the upload check writes rows, so it never runs on prod")
+    statement = (STATEMENTS_DIR / "alpian.pdf").read_bytes()
+
+    with throwaway_import(statement_account_ids("alpian.pdf", statement)) as throwaway:
+        resp = _upload(
+            fetch, api_token, "alpian.pdf", statement, {"new_institution": throwaway.institution}
+        )
+        assert resp.status == 201, (resp.status, resp.body)
+        assert resp.body["format"] == "alpian_pdf", resp.body
+        assert resp.body["counts"]["rows"] > 0, resp.body
+        assert throwaway.rows()["raw_records"].count() == 1
 
     assert throwaway.leftovers() == {}
