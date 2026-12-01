@@ -240,6 +240,15 @@ def test_gunicorn_loggers_route_to_root_handler() -> None:
     assert loggers["gunicorn.access"]["level"] == "WARNING"
 
 
+@pytest.mark.parametrize("name", ["pdfminer", "pdfplumber"])
+def test_pdf_library_loggers_are_silenced_below_critical(name: str) -> None:
+    # Both libraries can quote text drawn on a statement page. pdfplumber's metadata warning
+    # has no fixture that triggers it, so only this pins its level.
+    loggers = logging_config("INFO", "json")["loggers"]
+    assert loggers[name]["level"] == "CRITICAL"
+    assert loggers[name]["propagate"] is True
+
+
 @pytest.fixture
 def logged() -> Iterator[Callable[[], dict[str, Any]]]:
     """Attach a JSON handler to a test logger and return a reader for its one line."""
