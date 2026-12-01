@@ -17,12 +17,6 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/AppleSignInBody'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/AppleSignInBody'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/AppleSignInBody'
         required: true
       responses:
         '200':
@@ -48,12 +42,6 @@ paths:
       requestBody:
         content:
           application/json:
-            schema:
-              $ref: '#/components/schemas/RefreshBody'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/RefreshBody'
-          multipart/form-data:
             schema:
               $ref: '#/components/schemas/RefreshBody'
         required: true
@@ -89,12 +77,6 @@ paths:
       requestBody:
         content:
           application/json:
-            schema:
-              $ref: '#/components/schemas/RefreshBody'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/RefreshBody'
-          multipart/form-data:
             schema:
               $ref: '#/components/schemas/RefreshBody'
         required: true
@@ -153,12 +135,6 @@ paths:
       requestBody:
         content:
           application/json:
-            schema:
-              $ref: '#/components/schemas/BudgetsEdit'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/BudgetsEdit'
-          multipart/form-data:
             schema:
               $ref: '#/components/schemas/BudgetsEdit'
         required: true
@@ -231,12 +207,6 @@ paths:
       requestBody:
         content:
           application/json:
-            schema:
-              $ref: '#/components/schemas/DeviceRegistration'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/DeviceRegistration'
-          multipart/form-data:
             schema:
               $ref: '#/components/schemas/DeviceRegistration'
         required: true
@@ -331,12 +301,6 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ReviewResolve'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/ReviewResolve'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/ReviewResolve'
         required: true
       security:
       - bearerAuth: []
@@ -426,12 +390,6 @@ paths:
       requestBody:
         content:
           application/json:
-            schema:
-              $ref: '#/components/schemas/PatchedSubscriptionEdit'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/PatchedSubscriptionEdit'
-          multipart/form-data:
             schema:
               $ref: '#/components/schemas/PatchedSubscriptionEdit'
       security:
@@ -598,12 +556,6 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/PatchedTransactionEdit'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/PatchedTransactionEdit'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/PatchedTransactionEdit'
       security:
       - bearerAuth: []
       responses:
@@ -651,12 +603,6 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/PatchedTripEdit'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/PatchedTripEdit'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/PatchedTripEdit'
       security:
       - bearerAuth: []
       responses:
@@ -678,12 +624,6 @@ paths:
       requestBody:
         content:
           application/json:
-            schema:
-              $ref: '#/components/schemas/ValuationCreate'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/ValuationCreate'
-          multipart/form-data:
             schema:
               $ref: '#/components/schemas/ValuationCreate'
         required: true

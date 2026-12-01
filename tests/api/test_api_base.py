@@ -340,3 +340,35 @@ def test_schema_declares_the_error_answers_each_edit_can_give() -> None:
     resolve = ops["review_resolve"]["description"]
     assert "malformed or unknown id" in resolve, resolve
     assert "action that doesn't fit the item" in resolve, resolve
+
+
+# Operations allowed a non-JSON request body (a file upload). Chunk 2 adds import_statement.
+NON_JSON_BODY_OPERATIONS = {"import_statement"}
+
+
+def test_schema_write_bodies_are_json_only() -> None:
+    doc = SchemaGenerator(urlconf="tests.urlconfs.api").get_schema(public=True)  # type: ignore[no-untyped-call]
+    offenders = {}
+    inspected = 0
+    for route, methods in doc["paths"].items():
+        for method, op in methods.items():
+            body = op.get("requestBody") if isinstance(op, dict) else None
+            if not body or op.get("operationId") in NON_JSON_BODY_OPERATIONS:
+                continue
+            inspected += 1
+            if set(body["content"]) != {"application/json"}:
+                offenders[f"{method.upper()} {route}"] = sorted(body["content"])
+    assert inspected > 0, "no request bodies in the schema; nothing was checked"
+    assert not offenders
+
+
+def test_form_body_is_refused(
+    api_client: CheckedClient, make_txn: Callable[..., Transaction]
+) -> None:
+    row = make_txn()
+    response = api_client.patch(
+        f"/api/v1/transactions/{row.id}",
+        "category=1",
+        content_type="application/x-www-form-urlencoded",
+    )
+    assert response.status_code == 415

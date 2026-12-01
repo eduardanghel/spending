@@ -103,13 +103,13 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
 - Produces: the rule that only `import_statement` may list a non-JSON request body (chunk 2
   adds it).
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_schema_write_bodies_are_json_only`: load the generated schema; every operation's `requestBody.content` keys are exactly `{"application/json"}`, except an allow-list holding only `import_statement` (empty match today).
   - `test_form_body_is_refused`: `PATCH /api/v1/transactions/{id}` with `application/x-www-form-urlencoded` answers 415.
-- [ ] **Step 2: Run** `uv run pytest tests/api/test_api_base.py -q`. Expected: FAIL.
-- [ ] **Step 3: Set the parser default**, then `make schema`.
-- [ ] **Step 4: Run** `uv run pytest tests/api -q`. Expected: PASS (existing tests already send JSON).
-- [ ] **Step 5: Commit** "Accept only JSON bodies on API writes".
+- [x] **Step 2: Run** `uv run pytest tests/api/test_api_base.py -q`. Expected: FAIL.
+- [x] **Step 3: Set the parser default**, then `make schema`.
+- [x] **Step 4: Run** `uv run pytest tests/api -q`. Expected: PASS (existing tests already send JSON).
+- [x] **Step 5: Commit** "Accept only JSON bodies on API writes".
 
 ### Task 1.2: Exponent on every amount, connector type on connections
 
