@@ -9,6 +9,7 @@ leg marked as a transfer with no pair, or undo an edit nobody saw.
 from typing import Any
 
 import pytest
+from django.test import Client
 from django.urls import reverse
 
 from connections.models import Account
@@ -118,3 +119,99 @@ def test_deleting_a_pair_whose_legs_keep_moving_still_releases_the_last_ones(
     assert not TransferPair.objects.exists()
     assert not Transaction.objects.filter(flow_kind="transfer").exists()
     assert _kinds(out, *chain) == ["spend", *["income"] * len(chain)]
+
+
+def _edit(client: Client, pair: TransferPair, shown: tuple[int, int], new: tuple[int, int]) -> Any:
+    """Post the change form as a browser does, with the legs it showed when it opened."""
+    return client.post(
+        reverse("admin:ledger_transferpair_change", args=[pair.id]),
+        {
+            "out_txn": new[0],
+            "in_txn": new[1],
+            "confidence": "1",
+            "method": "manual",
+            "initial-out_txn": shown[0],
+            "initial-in_txn": shown[1],
+            "initial-confidence": "1",
+            "initial-method": "manual",
+        },
+    )
+
+
+@pytest.mark.django_db
+def test_saving_the_pair_form_after_another_edit_moved_its_legs_is_refused() -> None:
+    out, into, theirs, mine = _leg(-2500), _leg(2500), _leg(2500), _leg(2500)
+    pair = _pair(out, into)
+    # The form opened on (out, into). Then another edit moved the pair to (out, theirs).
+    TransferPair.objects.filter(id=pair.id).update(in_txn=theirs)
+    Transaction.objects.filter(id=theirs.id).update(flow_kind="transfer")
+    Transaction.objects.filter(id=into.id).update(flow_kind="income")
+
+    response = _edit(_staff_client(), pair, shown=(out.id, into.id), new=(out.id, mine.id))
+
+    assert response.status_code == 200, response
+    errors = response.context["adminform"].form.non_field_errors()
+    assert "This pair changed while you were editing. Reload and try again." in errors
+    got = TransferPair.objects.get(id=pair.id)
+    assert (got.out_txn_id, got.in_txn_id) == (out.id, theirs.id)
+    assert _kinds(out, into, theirs, mine) == ["transfer", "income", "transfer", "income"]
+
+
+@pytest.mark.django_db
+def test_saving_the_pair_form_when_its_legs_are_as_shown_still_works() -> None:
+    out, into, spare = _leg(-2500), _leg(2500), _leg(2500)
+    pair = _pair(out, into)
+
+    response = _edit(_staff_client(), pair, shown=(out.id, into.id), new=(out.id, spare.id))
+
+    assert response.status_code == 302, response.content
+    got = TransferPair.objects.get(id=pair.id)
+    assert (got.out_txn_id, got.in_txn_id) == (out.id, spare.id)
+    assert _kinds(out, into, spare) == ["transfer", "income", "transfer"]
+
+
+@pytest.mark.django_db
+def test_saving_the_pair_form_after_the_pair_was_deleted_is_refused() -> None:
+    out, into = _leg(-2500), _leg(2500)
+    pair = _pair(out, into)
+    client = _staff_client()
+    form_page = client.get(reverse("admin:ledger_transferpair_change", args=[pair.id]))
+    assert form_page.status_code == 200
+    # The admin loads the pair for the post, then a delete commits before the form locks it.
+    real = legs.hold_legs
+
+    def hold_legs(*args: Any, **kwargs: Any) -> dict[int, Transaction]:
+        TransferPair.objects.filter(id=pair.id).delete()
+        return real(*args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(legs, "hold_legs", hold_legs)
+        response = _edit(client, pair, shown=(out.id, into.id), new=(out.id, into.id))
+
+    assert response.status_code == 200, response
+    errors = response.context["adminform"].form.non_field_errors()
+    assert "This pair changed while you were editing. Reload and try again." in errors
+    assert not TransferPair.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_pair_form_refuses_a_leg_deleted_after_it_opened(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out, into = _leg(-2500), _leg(2500)
+
+    _before_the_lock(
+        monkeypatch,
+        lambda other, _: other.execute("delete from ledger_transaction where id = %s", (into.id,)),
+    )
+
+    response = _staff_client().post(
+        reverse("admin:ledger_transferpair_add"),
+        {"out_txn": out.id, "in_txn": into.id, "confidence": "1", "method": "manual"},
+    )
+
+    assert response.status_code == 200, response
+    errors = response.context["adminform"].form.errors
+    assert "This transaction no longer exists." in str(errors["in_txn"])
+    assert not TransferPair.objects.exists()
+    assert _kinds(out) == ["spend"]
