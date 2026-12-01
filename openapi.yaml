@@ -1498,6 +1498,11 @@ components:
           additionalProperties:
             $ref: '#/components/schemas/Money'
           readOnly: true
+        saved:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          readOnly: true
         top_categories:
           type: array
           items:
@@ -1523,6 +1528,7 @@ components:
       - pending_excluded
       - previous_spend_to_date
       - review_count
+      - saved
       - spend
       - top_categories
       - uncategorised

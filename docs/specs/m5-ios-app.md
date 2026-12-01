@@ -159,8 +159,9 @@ Multipart, behind the access token like every other route. Calls the existing
   fully resolved facts. Amounts are formatted as `312.40 GBP` from minor units and
   `spending.money.minor_exponent`, with no symbol table (architecture §4a). The figures come
   from the payloads the queues already write (M4 §4.8). "Saved" in the month-end recap is the
-  negated `saving_investing` net in the payload's `moved`, since money paid into savings is
-  an outflow. The ", saved ..." clause is left out when nothing net went into savings. A `sync_issue` body comes
+  payload's `saved`, the same figure as `GET /summary`. A row queued before `saved` existed
+  falls back to the negated `saving_investing` net in its `moved`. The ", saved ..." clause
+  is left out when nothing net went into savings. A `sync_issue` body comes
   from its error code, with one generic sentence for a code `render` doesn't know.
 - `notify/services.py`: state changes. `claim_pending(now, limit)`, `mark_sent`, `mark_failed`,
   `deactivate_device`.

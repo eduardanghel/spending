@@ -16,6 +16,7 @@ from insights.services.alerts import queue_alerts, queue_digests
 from insights.stages import DigestsTask
 from ledger.models import Category, FlowKind, Transaction
 from ledger.pipeline import StageContext
+from notify.domain.messages import render
 from notify.models import Notification
 from tests.factories import AccountFactory, BudgetFactory, CategoryFactory, TransactionFactory
 
@@ -323,3 +324,16 @@ def test_digest_payload_has_totals_no_merchants() -> None:
     for payload in (weekly, month):
         text = json.dumps(payload)
         assert "Zyxwv" not in text
+
+
+def test_month_end_counts_a_paired_move_into_savings() -> None:
+    current = _account()
+    savings = AccountFactory.create(type=Account.Type.SAVINGS)
+    day = dt.date(2026, 11, 10)
+    _txn(current, 60000, day, flow_kind=FlowKind.SAVING_INVESTING)
+    _txn(savings, -60000, day, flow_kind=FlowKind.SAVING_INVESTING)
+    queue_digests(dt.date(2026, 12, 1))
+    note = Notification.objects.get(type=Notification.Type.MONTH_END)
+    assert note.payload["saved"] == 60000
+    assert note.payload["moved"]["saving_investing"] == 0
+    assert render(note.type, note.payload).body == "Spent 0.00 GBP, saved 600.00 GBP"

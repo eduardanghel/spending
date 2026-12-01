@@ -7,7 +7,13 @@ from connections.models import Account
 from insights.selectors import month_summary, review_count
 from ledger.models import Category
 from tests.api.conftest import CheckedClient
-from tests.factories import BudgetFactory, CategoryFactory, SubscriptionFactory, TransactionFactory
+from tests.factories import (
+    AccountFactory,
+    BudgetFactory,
+    CategoryFactory,
+    SubscriptionFactory,
+    TransactionFactory,
+)
 
 pytestmark = [pytest.mark.django_db, pytest.mark.urls("tests.urlconfs.api")]
 
@@ -49,6 +55,9 @@ def test_summary_equals_selector(account: Account, api_client: CheckedClient) ->
     _txn(account, -300, None)
     _txn(account, 200000, None, kind="income")
     _txn(account, -9000, None, kind="transfer")
+    savings = AccountFactory.create(type=Account.Type.SAVINGS)
+    _txn(account, -60000, None, kind="saving_investing")
+    _txn(savings, 60000, None, kind="saving_investing")
     _txn(account, -100, food, category_review=True)
     _txn(account, -100, food, on=dt.date(2026, 10, 3))
     BudgetFactory.create(category=food, month=MONTH, limit=10000)
@@ -58,7 +67,7 @@ def test_summary_equals_selector(account: Account, api_client: CheckedClient) ->
 
     s = month_summary(MONTH, today=TODAY)
     names = {food.id: food.name, fun.id: fun.name, None: "Uncategorised"}
-    assert s.totals.spend > 0 and s.budgets and s.top_categories
+    assert s.totals.spend > 0 and s.budgets and s.top_categories and s.totals.saved == 60000
     assert body == {
         "month": "2026-11",
         "currency": s.currency,
@@ -66,6 +75,7 @@ def test_summary_equals_selector(account: Account, api_client: CheckedClient) ->
         "income": _money(s.totals.income),
         "previous_spend_to_date": _money(s.previous_spend_to_date),
         "moved": {k: _money(v) for k, v in s.totals.moved.items()},
+        "saved": _money(s.totals.saved),
         "top_categories": [
             {"id": cid, "name": names[cid], "spend": _money(v)} for cid, v in s.top_categories
         ],

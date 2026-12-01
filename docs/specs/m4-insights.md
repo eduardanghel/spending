@@ -442,7 +442,8 @@ def detect(merchant, currency, charges, *, today) -> list[Series]
   dict[int | None, int]`, using exactly the `totals()` rules for which kinds count. Child
   categories roll up into their top-level parent, keyed by both. `None` is uncategorised.
   The sum over top-level keys plus `None` equals `Totals.spend`, and a test asserts it.
-- **Month-to-date** `insights/selectors.month_summary(month)`: spend, income, moved, the
+- **Month-to-date** `insights/selectors.month_summary(month)`: spend, income, moved,
+  saved (net paid into savings and investing, see `ledger/domain/totals.py`), the
   previous month's same-day-of-month spend, the top categories, unconverted and review counts,
   and the budget lines. A budget line is the category's limit for the month, its spend
   and its percent as an integer, rounded down, so 79.9% never shows as 80. A month with no budget rows

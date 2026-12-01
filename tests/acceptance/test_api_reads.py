@@ -23,6 +23,7 @@ def expected_summary(month: Any) -> dict[str, Any]:
         "spend": s.totals.spend,
         "income": s.totals.income,
         "moved": dict(s.totals.moved),
+        "saved": s.totals.saved,
         "previous_spend_to_date": s.previous_spend_to_date,
         "unconverted": s.totals.unconverted,
         "pending_excluded": s.totals.pending_excluded,
@@ -44,6 +45,7 @@ def actual_summary(body: dict[str, Any]) -> dict[str, Any]:
         "spend": amount(body["spend"]),
         "income": amount(body["income"]),
         "moved": {kind: amount(m) for kind, m in body["moved"].items()},
+        "saved": amount(body["saved"]),
         "previous_spend_to_date": amount(body["previous_spend_to_date"]),
         "unconverted": body["unconverted"],
         "pending_excluded": body["pending_excluded"],
@@ -75,6 +77,9 @@ def test_summary_matches_selector_on_staging(fetch: Fetch, api_token: str) -> No
         resp = fetch(f"/api/v1/summary?month={month:%Y-%m}", headers=headers)
         assert resp.status == 200, f"/summary with a minted token got {resp.status}"
         assert resp.body["month"] == f"{month:%Y-%m}"
+        # `saved` is Money like `spend`: the same keys, and the summary's currency.
+        assert set(resp.body["saved"]) == set(resp.body["spend"]), resp.body["saved"]
+        assert resp.body["saved"]["currency"] == resp.body["currency"]
         got = actual_summary(resp.body)
         differing = {k: (want[k], got[k]) for k in want if want[k] != got[k]}
         if not differing:
