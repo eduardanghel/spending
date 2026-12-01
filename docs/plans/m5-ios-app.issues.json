@@ -1,0 +1,119 @@
+{
+ "milestone": "M5 iOS app",
+ "issues": [
+  {
+   "key": "M5-H1",
+   "existing": 8,
+   "human": true,
+   "depends_on": [],
+   "title": "[Human] Apple Developer setup, APNs key and the iOS build path",
+   "body": "**What this unblocks.** Real pushes (M5-3's live APNs check), sign-in from the app (M5-6), and every TestFlight build (M5-10). Everything else in M5 can be built without it.\n\nYou chose option C on #54, so builds go through Xcode Cloud. Step 6 needs your Mac with Xcode, once.\n\n- [ ] 1. Join the Apple Developer Program ($99/year), as an individual. Comment your **Team ID** (Membership details).\n- [ ] 2. In Certificates, Identifiers & Profiles → Identifiers, register six App IDs: `io.eduardanghel.spending`, `io.eduardanghel.spending.widget`, `io.eduardanghel.spending.share`, and the same three with `.staging` before the suffix (`io.eduardanghel.spending.staging`, `io.eduardanghel.spending.staging.widget`, `io.eduardanghel.spending.staging.share`). On the two main app ids, tick Sign in with Apple, Push Notifications and App Groups.\n- [ ] 3. Register two App Groups, `group.io.eduardanghel.spending` and `group.io.eduardanghel.spending.staging`, and assign each to its app and extensions.\n- [ ] 4. Keys → create one key with **Apple Push Notifications service (APNs)**, environment *Sandbox & Production*. Download the `.p8` (you only get it once). Store it in **both** projects:\n  `gcloud secrets versions add apns-key --project spending-stg-b7e4 --data-file=AuthKey_XXXXXXXXXX.p8`\n  `gcloud secrets versions add apns-key --project spending-prd-b7e4 --data-file=AuthKey_XXXXXXXXXX.p8`\n  Comment the **Key ID**. An agent then sets `apns_key_id` and `apns_team_id` in both tfvars; neither is secret.\n- [ ] 5. In App Store Connect → Apps, create two apps: \"Spending\" (`io.eduardanghel.spending`) and \"Spending Staging\" (`io.eduardanghel.spending.staging`).\n- [ ] 6. On your Mac with Xcode, open `ios/Spending.xcodeproj` from the `staging` branch, Product → Xcode Cloud → Create Workflow, grant access to the GitHub repo, and create the two workflows `docs/ios.md` describes (it lands with M5-10).\n- [ ] 7. After the first TestFlight build is installed, sign in once. The app shows your Apple user id (`sub`) on its \"not allowed\" screen. Comment it here, and an agent adds it to `apple_allowed_subs` in both tfvars.\n\nNothing here is pasted into a comment except ids that aren't secret (Team ID, Key ID, `sub`). The `.p8` only goes into Secret Manager."
+  },
+  {
+   "key": "M5-1",
+   "human": false,
+   "depends_on": [],
+   "title": "Clean up the API schema for the Swift client",
+   "body": "**Goal.** The generated Swift client compiles cleanly and needs no currency table: writes take JSON only, every amount carries its ISO exponent, and connections say which connector they use.\n\n**Plan:** [docs/plans/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m5-ios-app.md), chunk 1, tasks 1.1–1.3. **Spec:** [docs/specs/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m5-ios-app.md) (§4.1; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit, DB and Swift tests on the merge commit; TF = Eddie on TestFlight, in M5-H2)\n\n- [ ] CI: no operation lists a request body other than JSON (an allow-list holds only `import_statement`, added in M5-2); a form body answers 415.\n- [ ] CI: every Money has `exponent` equal to `spending.money.minor_exponent` (JPY 0, GBP 2, KWD 3, CLF 4), and the schema marks it required. A null amount stays null.\n- [ ] CI: `/connections` entries carry `connector_type`.\n- [ ] CI: architecture §8 and `docs/decisions.md` record the exponent field.\n- [ ] AT: the deployed schema's writes are JSON-only, and every amount in `/summary`, `/transactions` and `/widget` has the right exponent (`test_api_contract.py`).\n- [ ] CI: `make check` passes.\n"
+  },
+  {
+   "key": "M5-2",
+   "human": false,
+   "depends_on": [
+    "M5-1"
+   ],
+   "title": "Accept statement uploads at POST /api/v1/imports",
+   "body": "**Goal.** The share extension can upload a CSV, MT940 or PDF statement and get back what was imported, using the same import service as the admin.\n\n**Plan:** [docs/plans/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m5-ios-app.md), chunk 2, tasks 2.1–2.2. **Spec:** [docs/specs/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m5-ios-app.md) (§4.2; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit, DB and Swift tests on the merge commit; TF = Eddie on TestFlight, in M5-H2)\n\n- [ ] CI: a new file answers 201 with counts; the same bytes answer 200 `already_imported`.\n- [ ] CI: every refusal answers 400 with `code`, `reason` and the admin's sentence as `detail`; over 5 MB answers 413; no token answers 401.\n- [ ] CI: logs carry format, size and counts only, never the filename.\n- [ ] CI: `/imports` is gone from `openapi.planned.yaml` and present in `openapi.yaml`.\n- [ ] AT: upload, re-upload, garbage, no token and 6 MB behave as above on staging (`test_api_imports.py`).\n- [ ] CI: `make check` passes.\n"
+  },
+  {
+   "key": "M5-3",
+   "human": false,
+   "depends_on": [],
+   "title": "Send queued pushes through APNs at most once",
+   "body": "**Goal.** The notifications M4 queues finally reach the phone, once each, with text that never names a merchant, and without a burst of old alerts on the first day.\n\n**Plan:** [docs/plans/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m5-ios-app.md), chunk 3, tasks 3.1–3.5. **Spec:** [docs/specs/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m5-ios-app.md) (§4.3; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit, DB and Swift tests on the merge commit; TF = Eddie on TestFlight, in M5-H2)\n\n- [ ] CI: the provider token's `iat` is shared within 40-minute buckets and never older than 40 minutes.\n- [ ] CI: every notification type renders a title, body and a link from the shared route list; no rendered text ever contains a merchant or description.\n- [ ] CI: rows that existed before the migration are `skipped` (`before_sending`); rows over 48 hours old are skipped, not sent.\n- [ ] CI: 80% and 100% for one category and month in one claim send only the 100%.\n- [ ] CI: 410 and BadDeviceToken drop the device; 429 and 5xx retry up to 5 times; 403 stops the batch without costing attempts; a crashed `sending` row ends `failed` and is never resent.\n- [ ] CI: with no APNs key configured, sending is off and rows stay pending.\n- [ ] CI: logs carry no device token, title or body.\n- [ ] AT: with the staging key, a push to a fake token gets 400 BadDeviceToken, not 403 (`test_push.py`). Skips with a reason until M5-H1 step 4 is done; the verifier treats that skip as not yet verified.\n- [ ] AT: a delivery run scoped to a synthetic row and a fake device drops the device and never marks the row sent, and leaves every other device and pending row alone (so Eddie's phone never gets a test push); the superseded rule holds in a scoped run, and no row from before the migration is pending.\n- [ ] CI: `make check` passes, and the `h2` dependency has a Ruling in the PR.\n"
+  },
+  {
+   "key": "M5-4",
+   "human": false,
+   "depends_on": [
+    "M5-3"
+   ],
+   "title": "Deliver pushes after every run and at the digest times",
+   "body": "**Goal.** Pushes go out with the run that queued them, even a failed one, and the weekly digest and month-end recap arrive at 18:00 on Sunday and 09:00 on the 1st. A sync that changed data wakes the app so the widget refreshes.\n\n**Plan:** [docs/plans/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m5-ios-app.md), chunk 4, tasks 4.1–4.4. **Spec:** [docs/specs/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m5-ios-app.md) (§4.4; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit, DB and Swift tests on the merge commit; TF = Eddie on TestFlight, in M5-H2)\n\n- [ ] CI: every `sync` and `daily` run ends with a `deliver` step in its JobRun, including a run whose stage failed; a delivery error doesn't change the run's status.\n- [ ] CI: weekly digests wait until Sunday 18:00 local and month-end recaps until 09:00 on the 1st, across DST changes.\n- [ ] CI: a test ties the `daily` cron (now 09:00) and the 18:00 `sync` run in `scheduler.tf` to the settings.\n- [ ] CI: a sync that wrote rows queues one `widget_refresh`; a quiet sync or a daily run queues none.\n- [ ] AT: the acceptance sync's JobRun has a `deliver` step; a digest with a future `send_after` isn't claimed until it's due (`test_push.py`).\n- [ ] V: `gcloud scheduler jobs describe daily` on staging shows `0 9 * * *`, and `sync` still runs at 18:00.\n- [ ] CI: `make check` passes.\n"
+  },
+  {
+   "key": "M5-5",
+   "human": false,
+   "depends_on": [
+    "M5-1",
+    "M5-3"
+   ],
+   "title": "Build SpendingKit, the Linux-tested core of the iOS app",
+   "body": "**Goal.** Everything in the app that can be tested without a Mac lives in one Swift package that builds and tests on Linux in Docker: the generated API client, money formatting, deep links and the shared token refresh.\n\n**Plan:** [docs/plans/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m5-ios-app.md), chunk 5, tasks 5.1–5.4. **Spec:** [docs/specs/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m5-ios-app.md) (§3, §5.1, §5.4; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit, DB and Swift tests on the merge commit; TF = Eddie on TestFlight, in M5-H2)\n\n- [ ] CI: `make ios-check` regenerates the Swift client from `openapi.yaml` with no generator warnings and no diff, then builds and tests SpendingKit in `swift:6.2`.\n- [ ] CI: `make check` runs `ios-check` when `ios/` or `openapi.yaml` changed and prints a skip line otherwise. `scripts/ios-changed.sh` fails safe: with no `origin/staging` (CI's shallow checkout) or on a push to `staging` it always runs ios-check, so the Swift criteria below really run in CI. Tested in `tests/scripts/test_ios_changed.py`.\n- [ ] CI: amounts format by exponent (GBP, JPY, KWD, CLF, negatives) and SpendingKit has no `Double` or `Float`.\n- [ ] CI: deep links round-trip against `ios/deeplinks.json`, and malformed ones parse to nil.\n- [ ] CI: two processes refreshing an expired token at once make one refresh call and both get the new pair; a reused refresh token signs out; offline keeps the tokens.\n- [ ] AT: the deployed schema matches the `openapi.yaml` whose hash the Swift client records (`test_api_contract.py`).\n- [ ] CI: `make check` passes.\n"
+  },
+  {
+   "key": "M5-6",
+   "existing": 37,
+   "human": false,
+   "depends_on": [
+    "M5-5"
+   ],
+   "title": "iOS app shell: Xcode project, sign-in, Face ID lock and Home",
+   "body": "**Goal.** The app exists: a generated Xcode project with the app, widget and share targets, Sign in with Apple, the Face ID lock, the five-tab shell and a working Home tab.\n\n**Plan:** [docs/plans/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m5-ios-app.md), chunk 6, tasks 6.1–6.4. **Spec:** [docs/specs/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m5-ios-app.md) (§3, §5.1–5.3; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\nSwiftUI views can't be compiled in agent runs. Keep them thin; every decision goes in a SpendingKit store with a test. Until M5-10 lands, the views are first compiled by Xcode Cloud's PR build, which Eddie sets up in M5-H1.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit, DB and Swift tests on the merge commit; TF = Eddie on TestFlight, in M5-H2)\n\n- [ ] CI: `make ios-project` regenerates `ios/Spending.xcodeproj` from `project.yml` with no diff.\n- [ ] CI: the lock policy locks on first launch and after 300 seconds away, not 299.\n- [ ] CI: a refused sign-in shows the Apple `sub`; sign-out clears the tokens.\n- [ ] CI: the Home store loads summary, merchants, countries and the inbox count, shows a note when rows are unconverted, and keeps the last state offline. A refused `POST /sync` becomes a 'next refresh' notice.\n- [ ] CI: staging's `apple_audiences` includes `io.eduardanghel.spending.staging`.\n- [ ] AT: the requests the Home store makes answer on staging with the fields it reads (`test_app_screens.py`).\n- [ ] TF: sign-in works for Eddie and is refused for another Apple ID; Face ID on launch and after 5 minutes; the app switcher shows the cover; Home matches the API.\n- [ ] CI: `make check` passes.\n"
+  },
+  {
+   "key": "M5-7",
+   "human": false,
+   "depends_on": [
+    "M5-6"
+   ],
+   "title": "iOS Transactions and Inbox tabs",
+   "body": "**Goal.** Eddie can search and filter transactions, see a row's original amount and FX, recategorise, set a trip, mark transfers, and clear the review inbox from the phone.\n\n**Plan:** [docs/plans/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m5-ios-app.md), chunk 7, tasks 7.1–7.3. **Spec:** [docs/specs/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m5-ios-app.md) (§5.3; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit, DB and Swift tests on the merge commit; TF = Eddie on TestFlight, in M5-H2)\n\n- [ ] CI: transactions page until the server's cursor is null; changing a filter resets paging; an edit replaces the row with the server's answer, and a failed edit keeps the old row.\n- [ ] CI: the inbox badge is the server's count; a resolved item disappears only after the server confirms.\n- [ ] AT: the list with each filter, a page follow and an edit round trip on a synthetic row answer on staging (`test_app_screens.py`).\n- [ ] TF: an edit made in the app shows in the admin.\n- [ ] CI: `make check` passes.\n"
+  },
+  {
+   "key": "M5-8",
+   "human": false,
+   "depends_on": [
+    "M5-6"
+   ],
+   "title": "iOS Wealth and Budgets & more tabs",
+   "body": "**Goal.** Net worth, debts, the pension entry, budgets, subscriptions, trips and connection health are all on the phone, with their edits.\n\n**Plan:** [docs/plans/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m5-ios-app.md), chunk 8, tasks 8.1–8.3. **Spec:** [docs/specs/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m5-ios-app.md) (§5.3; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit, DB and Swift tests on the merge commit; TF = Eddie on TestFlight, in M5-H2)\n\n- [ ] CI: typed amounts become minor units by the currency's exponent, and too many decimals are refused.\n- [ ] CI: net worth notes unconverted rows; promo warnings show; trips rename and subscriptions dismiss only after the server confirms.\n- [ ] CI: an expired or failing BankSync connection says to renew it in the BankSync app.\n- [ ] AT: the stores' reads and a budget set-and-restore round trip answer on staging (`test_app_screens.py`).\n- [ ] TF: the pension entry and a budget change show in the admin.\n- [ ] CI: `make check` passes.\n"
+  },
+  {
+   "key": "M5-9",
+   "existing": 38,
+   "human": false,
+   "depends_on": [
+    "M5-2",
+    "M5-4",
+    "M5-6"
+   ],
+   "title": "iOS widget, share extension and push handling",
+   "body": "**Goal.** The home-screen widget shows month-to-date spend and budget, a statement shared from Files lands in the ledger, and pushes register and open the right screen.\n\n**Plan:** [docs/plans/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m5-ios-app.md), chunk 9, tasks 9.1–9.4. **Spec:** [docs/specs/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m5-ios-app.md) (§5.4–5.7; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit, DB and Swift tests on the merge commit; TF = Eddie on TestFlight, in M5-H2)\n\n- [ ] CI: the widget shows a placeholder when signed out, keeps its last entry with an 'as of' time offline, and reloads every 30 minutes. It writes nothing to the App Group but the lock file.\n- [ ] CI: the share extension accepts only statement files, refuses over 5 MB locally, asks where accounts go on `unknown_account` (offering file connections only), and shows the server's sentence on a refusal.\n- [ ] CI: device registration sends the APNs environment; a link opened while locked waits for unlock; an unknown link opens Home.\n- [ ] AT: the share flow (unknown account, then a chosen connection) works on staging; re-registering a device with another environment updates it; every rendered push link parses and points at a real row (`test_api_imports.py`, `test_push.py`).\n- [ ] TF: the widget updates within 30 minutes of a sync; a shared MT940 imports with counts shown; a budget push opens Budgets for the right month.\n- [ ] CI: `make check` passes.\n"
+  },
+  {
+   "key": "M5-10",
+   "existing": 39,
+   "human": false,
+   "depends_on": [
+    "M5-6",
+    "M5-H1"
+   ],
+   "title": "Ship iOS builds to TestFlight",
+   "body": "**Goal.** Every merge to `staging` that touches `ios/` puts a staging and a prod build on TestFlight, and PRs touching `ios/` get compiled before they merge.\n\n**Plan:** [docs/plans/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/plans/m5-ios-app.md), chunk 10, tasks 10.1–10.3. **Spec:** [docs/specs/m5-ios-app.md](https://github.com/eduardanghel/spending/blob/staging/docs/specs/m5-ios-app.md) (§2; §8 lists every criterion). Both bind this issue, along with `docs/architecture.md`.\n\nEddie chose option C on #54: Xcode Cloud builds PRs that touch `ios/` and ships both schemes to TestFlight on merges to `staging`. No workflow YAML is needed.\n\n**Acceptance criteria** (AT = acceptance test in `tests/acceptance/`, run on staging after deploy; V = verifier check with read-only credentials; CI = unit, DB and Swift tests on the merge commit; TF = Eddie on TestFlight, in M5-H2)\n\n- [ ] CI: `ios/ci_scripts/*.sh` pass shellcheck; build numbers come from `CI_BUILD_NUMBER`.\n- [ ] CI: `docs/ios.md` describes both workflows and how Eddie installs builds.\n- [ ] TF: a build of each scheme appears in TestFlight after a merge, and a PR touching `ios/` shows a build check.\n- [ ] No staging acceptance test: nothing on staging can see App Store Connect (plan task 10.3). A follow-up adds an App Store Connect key for the verifier.\n- [ ] CI: `make check` passes.\n"
+  },
+  {
+   "key": "M5-H2",
+   "human": true,
+   "depends_on": [
+    "M5-7",
+    "M5-8",
+    "M5-9",
+    "M5-10"
+   ],
+   "title": "[Human] Check the app on TestFlight",
+   "body": "**What this does.** It's the only check of the app's screens, because nothing on staging can run it. It closes the TF criteria on M5-6 to M5-10. Use the **Spending Staging** app first; repeat the sign-in and push steps on **Spending** after the next prod deploy.\n\n- [ ] Install from TestFlight. Sign in with Apple. If refused, comment the id it shows on #8 and wait for the allowlist.\n- [ ] Leave the app for over 5 minutes and come back: Face ID asks. The app switcher shows the cover, not numbers.\n- [ ] Home, Wealth and Budgets show the same month's totals as `/admin/api/docs/` or the admin.\n- [ ] Recategorise one transaction and enter a pension balance; both show in the admin.\n- [ ] Add the widget (small and medium). It shows this month's spend and budget %.\n- [ ] Share a statement file from Files to Spending: it shows rows, new and duplicates.\n- [ ] Allow notifications. Within a day, a push arrives (or set a budget low to trigger one) and opens Budgets.\n- [ ] Use the app and the widget over an afternoon. You're never signed out.\n\nComment anything that looks wrong; each comment becomes a bug issue."
+  }
+ ],
+ "retire": []
+}
