@@ -6,20 +6,31 @@ month. A pair's legs decide whether a row counts as spend, so none of these may 
 leg marked as a transfer with no pair, or undo an edit nobody saw.
 """
 
+import threading
+import time
+from datetime import date
 from typing import Any
 
 import pytest
+from django.db import connection
+from django.http import HttpResponse
 from django.test import Client
 from django.urls import reverse
 
 from connections.models import Account
 from ledger.models import Transaction, TransferPair
+from ledger.pipeline import StageContext
 from ledger.services import legs
+from ledger.services.transfers import match_window
 from tests.factories import AccountFactory, TransactionFactory
 from tests.ledger.test_refund_link_race import (
+    _WAITING,
     _other_session,
+    _run,
     _staff_client,
 )
+
+NOVEMBER = StageContext(since=date(2026, 11, 1), until=date(2026, 11, 30))
 
 
 def _row(account: Account, amount: int, **kw: Any) -> Transaction:
@@ -215,3 +226,59 @@ def test_the_pair_form_refuses_a_leg_deleted_after_it_opened(
     assert "This transaction no longer exists." in str(errors["in_txn"])
     assert not TransferPair.objects.exists()
     assert _kinds(out) == ["spend"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_admin_pair_delete_during_the_transfers_stage_on_the_same_legs_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The stage judges the auto pair (out, stale) no longer a transfer, since the amounts
+    # differ, and pairs `out` with `spare` instead. Meanwhile the admin deletes the pair.
+    out, stale, spare = _leg(-2500), _leg(2400), _leg(2500)
+    pair = _pair(out, stale, method="auto")
+    watcher = _other_session()
+    paused = threading.Event()
+    deleted = threading.Event()
+    real = legs.hold_legs
+
+    def hold_legs(*args: Any, **kwargs: Any) -> dict[int, Transaction]:
+        # The stage has read the pairs but holds no lock of its own yet. Let the admin
+        # delete run until it finishes or waits on the stage, then go on.
+        if threading.current_thread().name == "stage" and not paused.is_set():
+            paused.set()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not deleted.is_set():
+                row = watcher.execute(_WAITING).fetchone()
+                if row and row[0]:
+                    break
+                time.sleep(0.02)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(legs, "hold_legs", hold_legs)
+    client = _staff_client()
+    outcomes: dict[str, object] = {}
+
+    def delete() -> object:
+        try:
+            return client.post(
+                reverse("admin:ledger_transferpair_delete", args=[pair.id]), {"post": "yes"}
+            )
+        finally:
+            deleted.set()
+
+    stage = _run("stage", lambda: match_window(NOVEMBER), outcomes)
+    admin = _run("admin", delete, outcomes)
+    stage.start()
+    assert paused.wait(10), outcomes
+    admin.start()
+    stage.join(30)
+    admin.join(30)
+    watcher.close()
+
+    response = outcomes["admin"]
+    assert isinstance(response, HttpResponse), response
+    assert response.status_code == 302, response.content
+    assert getattr(outcomes["stage"], "ok", None) is True, outcomes["stage"]
+    assert list(TransferPair.objects.values_list("out_txn_id", "in_txn_id")) == [(out.id, spare.id)]
+    assert _kinds(stale) == ["income"]
+    connection.close()
