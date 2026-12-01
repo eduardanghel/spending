@@ -5,7 +5,7 @@ from collections.abc import Callable
 import pytest
 
 from tests.acceptance import api_helpers
-from tests.acceptance.api_helpers import read, retry
+from tests.acceptance.api_helpers import money, read, retry
 from tests.acceptance.fetching import Fetch, Response
 
 
@@ -72,3 +72,14 @@ def test_read_fails_on_a_float_amount_anywhere_in_the_body() -> None:
     body = {"lines": [{"spent": {"amount": 12.0, "currency": "GBP"}}]}
     with pytest.raises(AssertionError, match=r"body\.lines\[0\]\.spent\.amount"):
         read(answering(Response(200, {}, body)), "tok", "/x")
+
+
+def test_money_has_the_api_shape_with_the_iso_exponent() -> None:
+    assert money(-1234, "GBP") == {"amount": -1234, "currency": "GBP", "exponent": 2}
+    assert money(500, "JPY") == {"amount": 500, "currency": "JPY", "exponent": 0}
+    assert money(1, "KWD") == {"amount": 1, "currency": "KWD", "exponent": 3}
+
+
+def test_money_refuses_a_float_amount() -> None:
+    with pytest.raises(TypeError, match="int"):
+        money(12.5, "GBP")  # type: ignore[arg-type]

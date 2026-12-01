@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from spending.money import minor_exponent
+from tests.acceptance.api_helpers import money
 
 if TYPE_CHECKING:
     from connections.models import Account
@@ -263,4 +263,4 @@ def in_reporting(amount: int, currency: str) -> dict[str, Any]:
     rates = current_rates({currency}, timezone.localdate())
     converted = to_reporting(amount, currency, rates, reporting)
     assert converted is not None, f"no current {currency} rate to check against"
-    return {"amount": converted, "currency": reporting, "exponent": minor_exponent(reporting)}
+    return money(converted, reporting)
