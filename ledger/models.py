@@ -14,6 +14,7 @@ from ledger.domain.links import Leg, refund_link_errors, transfer_pair_errors
 from ledger.domain.rules import fold
 from spending.constraints import currency_check, reporting_amount_checks
 from spending.money import FX_RATE_DECIMALS, FX_RATE_DIGITS
+from spending.validators import validate_currency_code
 
 
 class FlowKind(models.TextChoices):
@@ -127,8 +128,8 @@ class FxRate(models.Model):
     """Daily reference rate: one major unit of `currency` buys `rate` of `quote_currency`."""
 
     date = models.DateField()
-    currency = models.CharField(max_length=3)
-    quote_currency = models.CharField(max_length=3)
+    currency = models.CharField(max_length=3, validators=[validate_currency_code])
+    quote_currency = models.CharField(max_length=3, validators=[validate_currency_code])
     # The column keeps its first name until a later contract migration renames it.
     rate = models.DecimalField(
         max_digits=FX_RATE_DIGITS, decimal_places=FX_RATE_DECIMALS, db_column="rate_to_gbp"
@@ -186,19 +187,23 @@ class Transaction(models.Model):
     booked_on = models.DateField()
     value_on = models.DateField(null=True, blank=True)
     amount = models.BigIntegerField(help_text="Signed minor units")
-    currency = models.CharField(max_length=3)
+    currency = models.CharField(max_length=3, validators=[validate_currency_code])
     # What the purchase cost in its own currency, when that isn't the account's. Both or
     # neither; only some statement files carry it.
     original_amount = models.BigIntegerField(
         null=True, blank=True, help_text="Signed minor units, in original_currency"
     )
-    original_currency = models.CharField(max_length=3, blank=True, default="", db_default="")
+    original_currency = models.CharField(
+        max_length=3, validators=[validate_currency_code], blank=True, default="", db_default=""
+    )
     # The amount in `reporting_currency`, the setting's value when the FX stage ran. The
     # column keeps its first name until a later contract migration renames it.
     amount_reporting = models.BigIntegerField(
         null=True, blank=True, db_column="amount_gbp", help_text="Signed minor units"
     )
-    reporting_currency = models.CharField(max_length=3, blank=True, default="", db_default="")
+    reporting_currency = models.CharField(
+        max_length=3, validators=[validate_currency_code], blank=True, default="", db_default=""
+    )
     fx_rate = models.DecimalField(
         max_digits=FX_RATE_DIGITS, decimal_places=FX_RATE_DECIMALS, null=True, blank=True
     )

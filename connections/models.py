@@ -4,6 +4,7 @@ from django.db import models
 from django.db.models import F, Q
 
 from spending.constraints import currency_check, reporting_amount_checks
+from spending.validators import validate_currency_code
 
 
 class ConnectorType(models.TextChoices):
@@ -114,7 +115,7 @@ class Account(models.Model):
         max_length=200, blank=True, db_default="", help_text="The name the provider last gave"
     )
     type = models.CharField(max_length=20, choices=Type.choices)
-    currency = models.CharField(max_length=3)
+    currency = models.CharField(max_length=3, validators=[validate_currency_code])
     is_active = models.BooleanField(default=True)
     history_start = models.DateField(
         null=True, blank=True, help_text="Earliest date ingest has fully fetched"
@@ -139,12 +140,14 @@ class BalanceSnapshot(models.Model):
     account = models.ForeignKey(Account, on_delete=models.CASCADE, related_name="balances")
     as_of = models.DateField()
     amount = models.BigIntegerField(help_text="Minor units")
-    currency = models.CharField(max_length=3)
+    currency = models.CharField(max_length=3, validators=[validate_currency_code])
     # In `reporting_currency`; the column keeps its first name until a contract migration.
     amount_reporting = models.BigIntegerField(
         null=True, blank=True, db_column="amount_gbp", help_text="Minor units"
     )
-    reporting_currency = models.CharField(max_length=3, blank=True, default="", db_default="")
+    reporting_currency = models.CharField(
+        max_length=3, validators=[validate_currency_code], blank=True, default="", db_default=""
+    )
 
     class Meta:
         ordering = ["-as_of"]
