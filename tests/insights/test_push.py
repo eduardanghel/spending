@@ -14,6 +14,7 @@ from django.utils import timezone
 from connections.models import Account
 from insights.models import DebtTerms, Subscription
 from insights.services import push
+from insights.services.alerts import queue_promo_warnings
 from insights.services.push import deliver, resolve_facts
 from ledger.models import FlowKind
 from notify.domain.apns import collapse_id
@@ -793,6 +794,49 @@ class TestPromoAtSendTime:
         assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
         assert client.sent == []
         assert _state(n) == (Status.SKIPPED, 0, "promo_unknown")
+
+    def test_date_moved_and_moved_back_still_warns_once_for_the_final_date(self) -> None:
+        _device(TOKEN_A)
+        card = AccountFactory.create(type=Account.Type.CARD)
+        first, second = date(2027, 1, 12), date(2027, 1, 20)
+        DebtTermsFactory.create(account=card, promo_apr=Decimal("0"), promo_ends_on=first)
+        client = FakeApnsClient()
+
+        def queue(day: date) -> int:
+            """The daily queue at 09:00 local on `day`. Rows are stamped with the real time
+            when written, so date the pending ones to `day` as the fixed-date sends expect."""
+            queued = queue_promo_warnings(day)
+            at = datetime.combine(day, time(9), tzinfo=LONDON)
+            Notification.objects.filter(status=Status.PENDING).update(created_at=at)
+            return queued
+
+        def move_to(ends: date) -> None:
+            DebtTerms.objects.filter(account=card).update(promo_ends_on=ends)
+
+        # Day 1: queued for the first date, which moves before the push run.
+        assert queue(date(2027, 1, 2)) == 1
+        move_to(second)
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
+        # Day 2: the second date is queued, and the date moves back before the push run.
+        assert queue(date(2027, 1, 3)) == 1
+        move_to(first)
+        assert self._send(self._at(date(2027, 1, 3)), client) == _counts(skipped=1)
+        assert client.sent == []
+        # Day 3: the first date's row is found again and sent.
+        assert queue(date(2027, 1, 4)) == 1
+        assert self._send(self._at(date(2027, 1, 4)), client) == _counts(sent=1)
+
+        assert [(s.push.title, s.push.body) for s in client.sent] == [
+            ("0% rate ends 12 Jan", "Card · 8 days left")
+        ]
+        first_row = Notification.objects.get(dedupe_key=f"promo:{card.pk}:2027-01-12")
+        second_row = Notification.objects.get(dedupe_key=f"promo:{card.pk}:2027-01-20")
+        assert _state(first_row)[0] == Status.SENT
+        assert _state(second_row) == (Status.SKIPPED, 0, "promo_changed")
+        # Once it has gone out, nothing more is queued or sent for that date.
+        assert queue(date(2027, 1, 5)) == 0
+        assert self._send(self._at(date(2027, 1, 5)), client) == _counts()
+        assert len(client.sent) == 1
 
     def test_missing_rate_on_a_moved_date_is_still_promo_changed(self) -> None:
         _device(TOKEN_A)

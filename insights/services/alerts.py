@@ -26,6 +26,9 @@ FRESH_FOR = timedelta(hours=24)
 BOOKED_WITHIN = timedelta(days=7)
 # Promo warnings are for these accounts only, at queue time and again at send time.
 PROMO_ACCOUNT_TYPES = (Account.Type.CARD, Account.Type.LOAN)
+# Skip codes the push run gives a promo row whose account or terms no longer match it.
+# Each can be undone by an edit, so the row is queued again when the terms match.
+PROMO_STALE_CODES = ("promo_changed", "promo_unknown", "account_gone")
 
 
 def queue_alerts(ctx: StageContext, *, now: datetime) -> dict[str, int]:
@@ -92,12 +95,15 @@ def queue_promo_warnings(today: date, *, account_ids: Collection[int] | None = N
     """Queue one warning per live card or loan whose promo rate ends within 60 days.
 
     The dedupe key holds the promo end date, so asking again adds nothing, and moving the
-    date later makes a fresh warning. The payload carries ids and days only. Returns how
-    many are new."""
+    date later makes a fresh warning. A warning the push run skipped because the terms had
+    changed is queued again once they match it. The payload carries ids and days only.
+    Returns how many are new or queued again."""
     rows = DebtTerms.objects.filter(
         account__is_active=True,
         account__type__in=PROMO_ACCOUNT_TYPES,
         promo_ends_on__isnull=False,
+        # Without a rate the push run can only skip it, so don't queue it or queue it again.
+        promo_apr__isnull=False,
     ).order_by("account_id")
     if account_ids is not None:
         rows = rows.filter(account_id__in=account_ids)
@@ -106,20 +112,40 @@ def queue_promo_warnings(today: date, *, account_ids: Collection[int] | None = N
         terms = row.as_terms()
         if row.promo_ends_on is None or not debt.promo_warning(terms, today):
             continue
-        _, created = Notification.objects.get_or_create(
+        payload = {
+            "account_id": row.account_id,
+            "promo_ends_on": row.promo_ends_on.isoformat(),
+            "days_left": (row.promo_ends_on - today).days,
+        }
+        note, created = Notification.objects.get_or_create(
             dedupe_key=f"promo:{row.account_id}:{row.promo_ends_on.isoformat()}",
-            defaults={
-                "type": Notification.Type.PROMO_ENDING,
-                "payload": {
-                    "account_id": row.account_id,
-                    "promo_ends_on": row.promo_ends_on.isoformat(),
-                    "days_left": (row.promo_ends_on - today).days,
-                },
-            },
+            defaults={"type": Notification.Type.PROMO_ENDING, "payload": payload},
         )
-        queued += created
+        queued += created or _requeue(note, payload)
     log.info("promo warnings queued=%d", queued)
     return queued
+
+
+def _requeue(note: Notification, payload: dict[str, object]) -> bool:
+    """Put a promo row skipped as out of date back to pending, as if newly queued.
+
+    The terms match it again, so without this a date moved and then moved back would
+    never be warned about. Only rows skipped for those codes are touched, in one
+    conditional update, so a row that went out, failed or is in flight stays as it is.
+    `created_at` is reset or the next claim would age the row out as stale."""
+    return (
+        Notification.objects.filter(
+            pk=note.pk, status=Notification.Status.SKIPPED, last_error__in=PROMO_STALE_CODES
+        ).update(
+            status=Notification.Status.PENDING,
+            last_error="",
+            attempts=0,
+            claimed_at=None,
+            created_at=timezone.now(),
+            payload=payload,
+        )
+        == 1
+    )
 
 
 def queue_digests(today: date) -> dict[str, int]:
