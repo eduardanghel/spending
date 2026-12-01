@@ -103,16 +103,41 @@ def clear_legs(leg_ids: Collection[int], held: Collection[int]) -> tuple[list[in
     return unlink_from(ids, among=held), unlink_refunds(ids)
 
 
+# How many times `release_pairs` reads the legs again after an edit moved them. Each try
+# needs another edit of the same pair to commit in the gap, so the last one is a safety net.
+RELEASE_TRIES = 3
+
+
+def _legs_of(pairs: QuerySet[TransferPair]) -> set[int]:
+    return {i for pair in pairs.values_list("out_txn_id", "in_txn_id") for i in pair}
+
+
 def release_pairs(pairs: QuerySet[TransferPair]) -> None:
     """Delete these pairs and give their legs at once the kinds they have without them.
 
     Left as transfers until a sync's window covered them, the legs would stay out of the
     spend totals meanwhile. The legs are locked first, in the one order (`hold_legs`), so
-    the flow-kind stage can't write an old kind over the new one.
+    the flow-kind stage can't write an old kind over the new one, and then the pairs, so
+    their legs can't move. If an edit moved a leg between the read and the locks, the
+    locks are let go and the legs read again; otherwise the new leg would stay a transfer
+    with no pair. Locked late instead, it would break the order.
     """
     with transaction.atomic():
-        found = list(pairs.values_list("id", "out_txn_id", "in_txn_id"))
-        ids = {i for _, out, into in found for i in (out, into)}
-        hold_legs(ids)
-        TransferPair.objects.filter(id__in=[pair_id for pair_id, _, _ in found]).delete()
+        pair_ids = list(pairs.values_list("id", flat=True))
+        for attempt in range(1, RELEASE_TRIES + 1):
+            point = transaction.savepoint_create()
+            ids = _legs_of(TransferPair.objects.filter(id__in=pair_ids))
+            hold_legs(ids)
+            locked = TransferPair.objects.select_for_update().filter(id__in=pair_ids)
+            now = _legs_of(locked.order_by("id"))
+            if now <= ids:
+                break
+            if attempt < RELEASE_TRIES:
+                transaction.savepoint_rollback(point)  # which lets go of its row locks
+                continue
+            # Still moving: hold the new legs too, late. Postgres breaks a deadlock this
+            # could cause by rolling one side back, so nothing is left half done.
+            hold_legs(now)
+            ids |= now
+        TransferPair.objects.filter(id__in=pair_ids).delete()
         reclassify(ids)
