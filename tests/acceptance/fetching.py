@@ -69,6 +69,7 @@ SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 def make_fetch(api_url: str) -> Fetch:
     """GET a URL or path on the deployed API, or POST when json_body is given.
 
+    `body` sends raw bytes instead (a multipart upload), with a POST unless `method` says otherwise.
     `method` overrides that (PATCH, PUT, or a bodiless POST).
 
     4xx and 5xx are returned, not raised. A dropped connection or a timeout is retried, but
@@ -83,15 +84,20 @@ def make_fetch(api_url: str) -> Fetch:
         headers: dict[str, str] | None = None,
         follow_redirects: bool = True,
         json_body: Any = None,
+        body: bytes | None = None,
         method: str | None = None,
         retry_safe: bool = False,
     ) -> Response:
+        if json_body is not None and body is not None:
+            raise ValueError("pass json_body or body, not both")
         url = url_or_path if "://" in url_or_path else api_url + url_or_path
         send = {"Accept": "application/json", **(headers or {})}
         data = None
         if json_body is not None:
             data = json.dumps(json_body).encode()
             send["Content-Type"] = "application/json"
+        elif body is not None:
+            data = body  # the caller sets Content-Type, as a multipart upload must
         req = urllib.request.Request(url, data=data, headers=send, method=method)  # noqa: S310
         attempts = FETCH_ATTEMPTS if retry_safe or req.get_method() in SAFE_METHODS else 1
         for attempt in range(attempts):

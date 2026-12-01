@@ -176,9 +176,9 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
 **Files:**
 - Create: `tests/acceptance/test_api_imports.py`
 
-- [ ] **Step 1: Write** `test_upload_flow_on_staging`: with `api_token`, upload a synthetic statement from `tests/acceptance/statements.py` into a throwaway file connection → 201 with `counts["rows"] > 0`; upload the same bytes → 200 `already_imported`; upload `b"not a statement"` as `x.txt` → 400 `unknown_format`; no token → 401; 6 MB → 413. Clean up the connection, accounts, rows and raw record.
-- [ ] **Step 2: Run** `--collect-only` as in 1.3. Expected: collected.
-- [ ] **Step 3: Commit** "Check statement uploads on staging".
+- [x] **Step 1: Write** `test_upload_flow_on_staging`: with `api_token`, upload a synthetic statement from `tests/acceptance/statements.py` into a throwaway file connection → 201 with `counts["rows"] > 0`; upload the same bytes → 200 `already_imported`; upload `b"not a statement"` as `x.txt` → 400 `unknown_format`; no token → 401; 6 MB → 413. Clean up the connection, accounts, rows and raw record.
+- [x] **Step 2: Run** `--collect-only` as in 1.3. Expected: collected.
+- [x] **Step 3: Commit** "Check statement uploads on staging".
 
 ## Chunk 3: Sending pushes
 

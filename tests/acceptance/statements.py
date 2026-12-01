@@ -180,8 +180,10 @@ def throwaway_import(account_ids: Sequence[str]) -> Iterator[Throwaway]:
     """A fresh institution name to import into, under the sync lock; its rows go on exit.
 
     The lock keeps a scheduled sync from running its stages over the rows mid-test. The
-    import service tries the same lock from the same database session, which Postgres
-    grants again, so its inline normalise still runs.
+    import service, called from this process, tries the same lock on the same database
+    session, which Postgres grants again, so its inline normalise still runs. An import
+    through the API runs in another process and session, so it can't take the lock: it
+    skips normalising and returns `normalised: false`.
     """
     from spending.locks import job_lock
 
