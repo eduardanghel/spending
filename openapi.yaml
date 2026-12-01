@@ -217,6 +217,52 @@ paths:
           description: No response body
         '200':
           description: No response body
+  /api/v1/imports:
+    post:
+      operationId: import_statement
+      description: Imports a statement file (MT940, a card CSV or a PDF statement)
+        as the admin upload does. The format is told from the file and its name. Accounts
+        the file names for the first time go into `connection` or a new institution
+        called `new_institution`; with neither, the upload is refused as `unknown_account`,
+        so ask where they go and upload again. Answers 201 for a new file and 200
+        when the same bytes were uploaded before.
+      summary: Upload a statement file
+      tags:
+      - imports
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/StatementUpload'
+        required: true
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportResult'
+          description: Imported.
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportResult'
+          description: The same bytes were imported before (`already_imported`).
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportError'
+          description: The file was refused, and nothing was stored. A form without
+            a file, or with a connection that isn't a number, gets field errors instead.
+        '413':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportError'
+          description: The file is over 5 MB. The code is `too_large`.
   /api/v1/net-worth:
     get:
       operationId: net_worth
@@ -1042,6 +1088,57 @@ components:
         * `none` - Already in the reporting currency
         * `ecb` - ECB reference rate
         * `card` - Card scheme rate
+    ImportError:
+      type: object
+      properties:
+        code:
+          type: string
+          description: 'Why the file was refused: unknown_format, ambiguous_format,
+            too_large, bad_file, balance_mismatch, no_accounts, no_valid_rows, only_pending,
+            unknown_account or account_conflict.'
+        reason:
+          type: string
+          nullable: true
+          description: 'Only for account_conflict: other_connection, two_homes, no_connection,
+            not_file, revoked, name_taken or name_too_long. Null otherwise.'
+        detail:
+          type: string
+          description: The sentence the admin shows for this refusal.
+      required:
+      - code
+      - detail
+      - reason
+    ImportResult:
+      type: object
+      properties:
+        format:
+          type: string
+        connection_id:
+          type: integer
+        already_imported:
+          type: boolean
+          description: The same bytes were uploaded before; nothing new was stored.
+        normalised:
+          type: boolean
+          description: 'False when a sync was running: the next sync applies the file.'
+        failed:
+          type: boolean
+          description: Applying the file hit an error. It is stored, and the sync
+            retries it.
+        counts:
+          type: object
+          additionalProperties:
+            type: integer
+          description: rows, new, duplicates, too_old, pending_skipped, balances and
+            accounts_created, plus any rejected_<reason> or other skip count the importer
+            reported.
+      required:
+      - already_imported
+      - connection_id
+      - counts
+      - failed
+      - format
+      - normalised
     Me:
       type: object
       properties:
@@ -1392,6 +1489,27 @@ components:
       - month
       - total
       - unconverted
+    StatementUpload:
+      type: object
+      properties:
+        file:
+          type: string
+          format: binary
+          description: The statement as the bank exported it. Its name is used to
+            tell the format.
+        connection:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+          description: A file-import connection to put accounts the file names for
+            the first time.
+        new_institution:
+          type: string
+          description: Or a name for a new institution, and a connection for it, to
+            put them in.
+      required:
+      - file
     Subscription:
       type: object
       properties:

@@ -158,7 +158,7 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
 - Consumes: `ledger.services.imports.import_statement(*, filename, data, connection_id, new_institution) -> ImportResult`, `StatementError` (its reason, and `account_conflict`'s reason attribute as the admin form reads it), the admin form's message sentences (reuse the same mapping; move it to `ledger/domain/import_messages.py` if it lives in `ledger/forms.py`, so both use one table).
 - Produces: `operation_id="import_statement"`, multipart body with `file` (binary, required), `connection` (int), `new_institution` (string), `required: true`. Responses: 201 and 200 `ImportResult` (`format`, `connection_id`, `already_imported`, `normalised`, `failed`, `counts: {str: int}`); 400 `ImportError` (`code`, `reason` nullable, `detail`); 413 `ImportError` with `code="too_large"`.
 
-- [ ] **Step 1: Write failing tests** (use the synthetic statements the M3 tests use)
+- [x] **Step 1: Write failing tests** (use the synthetic statements the M3 tests use)
   - `test_new_file_answers_201_with_counts`.
   - `test_same_bytes_answer_200_already_imported`.
   - `test_every_refusal_maps_to_400_with_code_and_detail`: parametrised over `unknown_format`, `ambiguous_format`, `bad_file`, `balance_mismatch`, `no_accounts`, `no_valid_rows`, `only_pending`, `unknown_account`, `account_conflict` (with its reason).
@@ -166,19 +166,19 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
   - `test_needs_access_token`: 401 without one.
   - `test_logs_have_no_filename`: `caplog` text doesn't contain the uploaded filename.
   - `test_planned_file_has_no_imports` (or rely on `tests/api/test_api_docs.py`).
-- [ ] **Step 2: Run** `uv run pytest tests/api/test_imports_api.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** with `parser_classes = [MultiPartParser]`. The view reads `request.FILES["file"]` once into bytes. Map `too_large` to 413, every other `StatementError` to 400.
-- [ ] **Step 4: Run** `make check`. Expected: PASS.
-- [ ] **Step 5: Commit** "Accept statement uploads from the app".
+- [x] **Step 2: Run** `uv run pytest tests/api/test_imports_api.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement** with `parser_classes = [MultiPartParser]`. The view reads `request.FILES["file"]` once into bytes. Map `too_large` to 413, every other `StatementError` to 400.
+- [x] **Step 4: Run** `make check`. Expected: PASS.
+- [x] **Step 5: Commit** "Accept statement uploads from the app".
 
 ### Task 2.2: Acceptance
 
 **Files:**
 - Create: `tests/acceptance/test_api_imports.py`
 
-- [ ] **Step 1: Write** `test_upload_flow_on_staging`: with `api_token`, upload a synthetic statement from `tests/acceptance/statements.py` into a throwaway file connection → 201 with `counts["rows"] > 0`; upload the same bytes → 200 `already_imported`; upload `b"not a statement"` as `x.txt` → 400 `unknown_format`; no token → 401; 6 MB → 413. Clean up the connection, accounts, rows and raw record.
-- [ ] **Step 2: Run** `--collect-only` as in 1.3. Expected: collected.
-- [ ] **Step 3: Commit** "Check statement uploads on staging".
+- [x] **Step 1: Write** `test_upload_flow_on_staging`: with `api_token`, upload a synthetic statement from `tests/acceptance/statements.py` into a throwaway file connection → 201 with `counts["rows"] > 0`; upload the same bytes → 200 `already_imported`; upload `b"not a statement"` as `x.txt` → 400 `unknown_format`; no token → 401; 6 MB → 413. Clean up the connection, accounts, rows and raw record.
+- [x] **Step 2: Run** `--collect-only` as in 1.3. Expected: collected.
+- [x] **Step 3: Commit** "Check statement uploads on staging".
 
 ## Chunk 3: Sending pushes
 

@@ -9,7 +9,7 @@ from django.utils.html import escape
 
 from connections.domain.statements import StatementError
 from connections.models import Connection, ConnectorType, Institution, RawRecord
-from ledger.forms import GENERIC_IMPORT_ERROR, IMPORT_ERRORS
+from ledger.domain.import_messages import GENERIC_IMPORT_ERROR, IMPORT_ERRORS
 from ledger.models import Transaction
 from ledger.services.imports import ImportResult
 from tests.factories import ConnectionFactory, UserFactory

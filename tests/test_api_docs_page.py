@@ -69,7 +69,8 @@ def test_schema_is_the_merged_document(staff: Client) -> None:
     doc = json.loads(resp.content)
     assert doc == json.loads(json.dumps(api_docs.merged_schema()))
     assert "/api/v1/summary" in doc["paths"]
-    assert doc["paths"]["/api/v1/imports"]["post"]["tags"] == ["planned"]
+    # Live now. tests/api/test_api_docs.py checks that planned operations are merged in.
+    assert doc["paths"]["/api/v1/imports"]["post"]["tags"] == ["imports"]
 
 
 @pytest.mark.usefixtures("admin_urls")

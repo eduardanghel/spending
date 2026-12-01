@@ -11,44 +11,6 @@ openapi: 3.0.3
 info:
   title: Spending API, planned endpoints
   version: '1'
-paths:
-  /api/v1/imports:
-    post:
-      operationId: import_statement
-      tags: [planned]
-      summary: Upload a statement file
-      description: |-
-        Uploads a CSV, MT940 or PDF statement from the share extension and answers with
-        what was parsed: rows read, new rows, and duplicates skipped. Today statements are
-        imported through the admin.
-
-        Planned in M5 (iOS app), plan issue #54.
-      x-planned: {milestone: M5, issue: 54}
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema: {$ref: '#/components/schemas/StatementUpload'}
-      responses:
-        '201':
-          description: Imported.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ImportResult'}
-        '400':
-          description: The file couldn't be read, with a code saying why.
+paths: {}
 components:
-  schemas:
-    StatementUpload:
-      type: object
-      properties:
-        file: {type: string, format: binary}
-        connection: {type: integer, description: 'Where new accounts go, if the file names one we have not seen.'}
-      required: [file]
-    ImportResult:
-      type: object
-      properties:
-        rows: {type: integer}
-        new: {type: integer}
-        duplicates: {type: integer}
-      required: [rows, new, duplicates]
+  schemas: {}
