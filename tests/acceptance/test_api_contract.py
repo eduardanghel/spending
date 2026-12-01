@@ -57,3 +57,12 @@ def test_money_carries_exponent_on_staging(fetch: Fetch, api_token: str) -> None
         found += _check_exponents(read(fetch, api_token, path), path)
     # A walk that finds no money would pass without checking anything.
     assert found > 0, "no Money objects in summary, transactions or widget; nothing was checked"
+
+
+def test_deployed_schema_bounds_the_money_exponent(fetch: Fetch, api_token: str) -> None:
+    # The Swift client sizes its decimal handling from this bound.
+    resp = fetch("/api/v1/schema", headers={"Authorization": f"Bearer {api_token}"})
+    assert resp.status == 200, f"/api/v1/schema got {resp.status}"
+    doc = resp.body if isinstance(resp.body, dict) else yaml.safe_load(resp.body)
+    exponent = doc["components"]["schemas"]["Money"]["properties"]["exponent"]
+    assert (exponent.get("minimum"), exponent.get("maximum")) == (0, 4), exponent

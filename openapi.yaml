@@ -1065,6 +1065,7 @@ components:
           minLength: 3
         exponent:
           type: integer
+          maximum: 4
           minimum: 0
           description: 'ISO 4217 decimal places of the currency: 31240 GBP is 312.40,
             1500 JPY is 1500.'

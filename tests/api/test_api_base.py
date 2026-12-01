@@ -18,6 +18,7 @@ from django.urls import URLPattern, URLResolver, path
 from django.urls.resolvers import RoutePattern, get_resolver
 from drf_spectacular.generators import SchemaGenerator
 from drf_spectacular.utils import extend_schema
+from iso4217 import Currency
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.request import Request
@@ -28,7 +29,7 @@ from rest_framework.views import APIView
 from ledger.models import Transaction
 from ledger.services.review import SETTABLE_KINDS
 from spending.api import KeysetPagination, MoneyField
-from spending.money import minor_exponent
+from spending.money import MONEY_EXPONENT_MAX, minor_exponent
 from spending.urls import build_urlpatterns
 from tests.api.conftest import CheckedClient, assert_no_float, check_body
 
@@ -400,3 +401,15 @@ def test_form_body_is_refused(
         content_type="application/x-www-form-urlencoded",
     )
     assert response.status_code == 415
+
+
+def test_schema_bounds_the_money_exponent_by_the_largest_iso_one() -> None:
+    # The Swift client sizes its decimal handling from this; ISO 4217 tops out at 4 (CLF, UYW).
+    doc = yaml.safe_load((Path(__file__).parents[2] / "openapi.yaml").read_text())
+    exponent = doc["components"]["schemas"]["Money"]["properties"]["exponent"]
+    assert (exponent["minimum"], exponent["maximum"]) == (0, 4)
+
+
+def test_no_iso_currency_has_an_exponent_above_the_schema_bound() -> None:
+    # If the ISO list ever grows a larger one, the API would send a value its schema forbids.
+    assert max(c.exponent or 0 for c in Currency) == MONEY_EXPONENT_MAX

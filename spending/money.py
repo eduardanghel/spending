@@ -21,6 +21,9 @@ FX_RATE_DECIMALS = 10
 
 _CURRENCY_RE = re.compile(r"[A-Z]{3}")
 
+# The largest ISO 4217 minor unit (CLF, UYW), the bound the API schema promises clients.
+MONEY_EXPONENT_MAX = 4
+
 _MAX_MINOR_DIGITS = 18  # fits a signed 64-bit BigIntegerField; stops absurd exponents
 # A stored amount (19 digits) times a stored rate (20 digits) is exact at this precision.
 _EXACT_PRECISION = 60
