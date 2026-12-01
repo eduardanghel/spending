@@ -63,6 +63,7 @@ def reconcile(
         candidates = candidates.filter(connection_id__in=connection_ids)
     account_list = list(candidates)
     ids = [a.pk for a in account_list]
+    account_types = {a.pk: a.type for a in account_list}
 
     rows: dict[int, list[TotalRow]] = defaultdict(list)
     native_net: dict[int, int] = defaultdict(int)
@@ -79,7 +80,15 @@ def reconcile(
     )
     for account_id, amount_reporting, reporting_currency, amount, kind, status, review in in_range:
         rows[account_id].append(
-            TotalRow(amount_reporting, reporting_currency, amount, kind, status, review)
+            TotalRow(
+                amount_reporting,
+                reporting_currency,
+                amount,
+                kind,
+                status,
+                review,
+                account_type=account_types[account_id],
+            )
         )
         if status == BOOKED:
             native_net[account_id] += amount
@@ -181,6 +190,7 @@ def spend_breakdown(month: date, *, by: str, today: date) -> SpendBreakdown:
         "flow_kind",
         "status",
         "needs_review",
+        "account__type",
         by,
     )
     rows = [
@@ -191,10 +201,20 @@ def spend_breakdown(month: date, *, by: str, today: date) -> SpendBreakdown:
             kind,
             status,
             review,
+            account_type=account_type,
             key=fold(value) if by == "merchant" else value,
             name=value if by == "merchant" else country_name(value),
         )
-        for amount_reporting, reporting_currency, amount, kind, status, review, value in values
+        for (
+            amount_reporting,
+            reporting_currency,
+            amount,
+            kind,
+            status,
+            review,
+            account_type,
+            value,
+        ) in values
     ]
     t = totals(rows, currency=currency)
     return SpendBreakdown(
@@ -329,16 +349,27 @@ def trips() -> list[TripLine]:
     only spend rows. A refund tagged with a trip itself counts there, and only there.
     """
     currency = settings.REPORTING_CURRENCY
-    fields = ("amount_reporting", "reporting_currency", "amount", "flow_kind", "status")
-    rows: dict[int, list[TotalRow]] = defaultdict(list)
-    tagged = Transaction.objects.filter(trip__isnull=False).values_list(
-        "trip_id", *fields, "needs_review"
+    fields = (
+        "amount_reporting",
+        "reporting_currency",
+        "amount",
+        "flow_kind",
+        "status",
+        "needs_review",
+        "account__type",
     )
+    rows: dict[int, list[TotalRow]] = defaultdict(list)
+    tagged = Transaction.objects.filter(trip__isnull=False).values_list("trip_id", *fields)
     refunds = Transaction.objects.filter(
         trip__isnull=True, refund_of__original_txn__trip__isnull=False
-    ).values_list("refund_of__original_txn__trip_id", *fields, "needs_review")
-    for trip_id, reporting, reporting_cur, amount, kind, status, review in (*tagged, *refunds):
-        rows[trip_id].append(TotalRow(reporting, reporting_cur, amount, kind, status, review))
+    ).values_list("refund_of__original_txn__trip_id", *fields)
+    for trip_id, reporting, reporting_cur, amount, kind, status, review, acc_type in (
+        *tagged,
+        *refunds,
+    ):
+        rows[trip_id].append(
+            TotalRow(reporting, reporting_cur, amount, kind, status, review, account_type=acc_type)
+        )
     return [
         TripLine(
             id=t.pk,

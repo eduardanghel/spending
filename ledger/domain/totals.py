@@ -50,9 +50,10 @@ class TotalRow:
     flow_kind: str
     status: str
     needs_review: bool
-    # Type of the row's own account. Keyword-only, so positional callers keep working;
-    # "" reads as an ordinary spending account.
-    account_type: str = field(default="", kw_only=True)
+    # Type of the row's own account, which `saved` depends on. Required, so a caller that
+    # forgets it fails at construction instead of reading as a spending account.
+    # Keyword-only, so the subclasses can add positional fields after it.
+    account_type: str = field(kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)

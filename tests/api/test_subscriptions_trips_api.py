@@ -134,7 +134,7 @@ def test_trip_spend_equals_totals(api_client: CheckedClient, account: Account) -
 
     expected = totals(
         [
-            TotalRow(*row)
+            TotalRow(*row[:-1], account_type=row[-1])
             for row in Transaction.objects.filter(trip=trip).values_list(
                 "amount_reporting",
                 "reporting_currency",
@@ -142,6 +142,7 @@ def test_trip_spend_equals_totals(api_client: CheckedClient, account: Account) -
                 "flow_kind",
                 "status",
                 "needs_review",
+                "account__type",
             )
         ],
         currency="GBP",

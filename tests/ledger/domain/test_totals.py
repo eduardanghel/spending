@@ -1,6 +1,8 @@
 import random
 from typing import Any
 
+import pytest
+
 from ledger.domain.totals import (
     CategoryRow,
     KeyedRow,
@@ -23,6 +25,7 @@ def row(reporting: int | None = -1000, kind: str = "spend", **over: Any) -> Tota
         "flow_kind": kind,
         "status": "booked",
         "needs_review": False,
+        "account_type": "current",
     }
     fields.update(over)
     return TotalRow(**fields)
@@ -160,6 +163,7 @@ def crow(
         base.status,
         base.needs_review,
         category_id,
+        account_type=base.account_type,
     )
 
 
@@ -233,6 +237,7 @@ def krow(key: str, reporting: int | None = -1000, kind: str = "spend", **over: A
         "flow_kind": kind,
         "status": "booked",
         "needs_review": False,
+        "account_type": "current",
         "key": key,
         "name": over.pop("name", key),
     }
@@ -349,6 +354,7 @@ def test_withdrawal_can_take_saved_below_zero() -> None:
         row(40000, "transfer", account_type="current"),
     )
     assert t.saved == -40000
+    assert (t.spend, t.moved["transfer"]) == (0, 0)
 
 
 def test_savings_paying_a_card_is_a_withdrawal() -> None:
@@ -399,7 +405,20 @@ def test_pending_leg_is_not_saved() -> None:
     assert (t.spend, t.moved["saving_investing"]) == (0, 0)
 
 
-def test_row_without_account_type_counts_as_a_spending_account() -> None:
-    # Older callers build rows without an account type; they keep the old reading.
-    t = run(row(-2000, "saving_investing"))
+def test_saving_from_an_ordinary_account_counts_once() -> None:
+    t = run(row(-2000, "saving_investing", account_type="current"))
     assert t.saved == 2000
+    assert (t.spend, t.moved["saving_investing"]) == (0, -2000)
+
+
+@pytest.mark.parametrize("cls", [TotalRow, CategoryRow, KeyedRow])
+def test_row_without_account_type_is_refused(cls: type[TotalRow]) -> None:
+    # `saved` depends on the account type, so a caller that leaves it out must fail
+    # loudly instead of reading as an ordinary spending account.
+    extras: dict[type[TotalRow], dict[str, Any]] = {
+        CategoryRow: {"category_id": None},
+        KeyedRow: {"key": "k", "name": "k"},
+    }
+    extra = extras.get(cls, {})
+    with pytest.raises(TypeError, match="account_type"):
+        cls(-1000, GBP, -1000, "saving_investing", "booked", False, **extra)
