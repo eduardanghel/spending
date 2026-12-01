@@ -292,13 +292,13 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
 **Files:**
 - Create: `tests/acceptance/test_push.py`
 
-- [ ] **Step 1: Write**
+- [x] **Step 1: Write**
   - `test_apns_key_is_accepted`: skip with reason "APNs key not set (M5-H1)" while `apns_enabled()` is false; otherwise send a background push to `"0" * 64` on the production host and assert status 400 and reason `BadDeviceToken` (403 fails the test with the reason).
   - `test_delivery_on_staging_drops_a_fake_device`: register a fake device (64 hex chars, random), queue a synthetic `pension_reminder` with a unique dedupe key, run `deliver(notification_ids=[row.id], device_ids=[device.id])` with the real client when enabled (else a recording fake, and the test says which). Assert the device is inactive and the row isn't `sent`. Snapshot the other pending rows' ids and statuses first and assert they're unchanged. Clean up. Never call `deliver` unscoped here: Eddie's TestFlight app registers a real device on staging (M5-H2), and an unscoped run would push the synthetic row to his phone.
   - `test_superseded_80_on_staging`: a synthetic 80% and 100% pair and a fake device, delivered in a run scoped to those ids, with the same snapshot check.
   - `test_pre_existing_rows_skipped`: no row with `created_at` before the `notify` delivery-state migration's apply time is `pending`. The apply time is read from `django_migrations.applied` for that migration's app and name.
-- [ ] **Step 2: Run** `--collect-only`. Expected: collected.
-- [ ] **Step 3: Commit** "Check push delivery on staging".
+- [x] **Step 2: Run** `--collect-only`. Expected: collected.
+- [x] **Step 3: Commit** "Check push delivery on staging".
 
 ## Chunk 4: When pushes go out
 

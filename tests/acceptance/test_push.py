@@ -1,0 +1,191 @@
+"""Push delivery on staging, checked without ever reaching a real phone.
+
+Synthetic rows and devices are always delivered in a run scoped to their own ids. Eddie's
+TestFlight app registers a real device on staging, so an unscoped run would push to it.
+Messages carry ids, statuses and counts only, never tokens or payload figures."""
+
+import secrets
+import uuid
+import warnings
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
+
+import pytest
+from django.db.backends.base.base import BaseDatabaseWrapper
+
+KEY_REASON = "APNs key not set (M5-H1)"
+
+
+def _snapshot(
+    exclude_notifications: list[int], exclude_devices: list[int]
+) -> dict[str, dict[int, tuple[Any, ...]]]:
+    """What a scoped run must leave alone: every other live row and every other device."""
+    from notify.models import Device, Notification
+
+    rows = Notification.objects.filter(
+        status__in=[Notification.Status.PENDING, Notification.Status.SENDING]
+    ).exclude(pk__in=exclude_notifications)
+    return {
+        "rows": {r[0]: r[1:] for r in rows.values_list("pk", "status", "attempts", "claimed_at")},
+        "devices": {
+            d[0]: d[1:]
+            for d in Device.objects.exclude(pk__in=exclude_devices).values_list("pk", "is_active")
+        },
+    }
+
+
+def _untouched(
+    before: dict[str, dict[int, tuple[Any, ...]]], ids: list[int], devs: list[int]
+) -> bool:
+    """True when every row and device seen before is unchanged. New ids are ignored."""
+    after = _snapshot(ids, devs)
+    return all(
+        after[kind].get(pk) == value for kind in before for pk, value in before[kind].items()
+    )
+
+
+@contextmanager
+def _delivery_client(record_property: Callable[[str, object], None]) -> Iterator[Any]:
+    """Yield the client for `deliver`: None for the real APNs path, else a fake.
+
+    The fake path turns APNs on with test settings, because `deliver` does nothing
+    while the key id, team id or topic is unset."""
+    from django.test import override_settings
+
+    from notify.apns import apns_enabled
+
+    if apns_enabled():
+        record_property("push_path", "real APNs client")
+        yield None
+        return
+    from tests.acceptance.fake_apns import FakeApnsClient
+
+    record_property("push_path", "fake APNs client (APNs not configured here, M5-H1)")
+    warnings.warn("push delivery ran against the fake APNs client (M5-H1)", stacklevel=2)
+    with override_settings(APNS_KEY_ID="TESTKEY", APNS_TEAM_ID="TESTTEAM", APNS_TOPIC="test.topic"):
+        yield FakeApnsClient(default=(400, "BadDeviceToken"))
+
+
+def test_apns_key_is_accepted(db_connection: BaseDatabaseWrapper) -> None:
+    from datetime import UTC, datetime
+
+    import httpx
+    from django.conf import settings
+
+    from connections.secrets import get_secret_store
+    from notify.apns import ApnsClient, apns_enabled, build_http
+    from notify.domain.apns import Push
+
+    if not apns_enabled():
+        pytest.skip(KEY_REASON)
+    key = get_secret_store().read(settings.APNS_KEY_SECRET_REF)
+    http: httpx.Client = build_http()
+    try:
+        client = ApnsClient(
+            key, settings.APNS_KEY_ID, settings.APNS_TEAM_ID, settings.APNS_TOPIC, http
+        )
+        push = Push("background", "", "", "", uuid.uuid4().hex[:32])
+        result = client.send("0" * 64, "production", push, datetime.now(UTC))
+    finally:
+        http.close()
+    assert (result.status, result.reason) == (400, "BadDeviceToken"), (
+        f"APNs answered {result.status} {result.reason}; 403 means the key, team or topic is wrong"
+    )
+
+
+def test_delivery_on_staging_drops_a_fake_device(
+    db_connection: BaseDatabaseWrapper, record_property: Callable[[str, object], None]
+) -> None:
+    from django.utils import timezone
+
+    from insights.services.push import deliver
+    from notify.models import Device, Notification
+    from notify.services import register_device
+
+    token = secrets.token_hex(32)
+    dedupe_key = f"acceptance-push-{uuid.uuid4().hex}"
+    try:
+        device, _ = register_device(token)
+        row = Notification.objects.create(
+            type=Notification.Type.PENSION_REMINDER,
+            payload={"month": "2026-01"},
+            dedupe_key=dedupe_key,
+        )
+        before = _snapshot([row.pk], [device.pk])
+        with _delivery_client(record_property) as client:
+            counts = deliver(
+                timezone.now(), client=client, notification_ids=[row.pk], device_ids=[device.pk]
+            )
+        device.refresh_from_db()
+        row.refresh_from_db()
+        assert not device.is_active, f"the fake device stayed active; counts={counts}"
+        assert row.status != Notification.Status.SENT, f"synthetic row was sent; counts={counts}"
+        assert counts.get("devices_dropped") == 1, f"counts={counts}"
+        assert _untouched(before, [row.pk], [device.pk]), "a scoped run touched other rows"
+    finally:
+        Notification.objects.filter(dedupe_key=dedupe_key).delete()
+        Device.objects.filter(apns_token=token).delete()
+
+
+def test_superseded_80_on_staging(
+    db_connection: BaseDatabaseWrapper, record_property: Callable[[str, object], None]
+) -> None:
+    from django.utils import timezone
+
+    from insights.services.push import deliver
+    from notify.models import Device, Notification
+    from notify.services import register_device
+
+    run = uuid.uuid4().hex
+    token = secrets.token_hex(32)
+    # No such category, so the 100% row can't render and fails without any push being sent.
+    payload = {"category_id": 2_000_000_000, "month": "2026-01"}
+    rows: dict[int, Any] = {}
+    ids: list[int] = []
+    try:
+        device, _ = register_device(token)
+        for threshold in (80, 100):
+            rows[threshold] = Notification.objects.create(
+                type=Notification.Type.BUDGET_THRESHOLD,
+                payload={**payload, "threshold": threshold},
+                dedupe_key=f"acceptance-push-{run}-{threshold}",
+            )
+            ids.append(rows[threshold].pk)
+        before = _snapshot(ids, [device.pk])
+        with _delivery_client(record_property) as client:
+            counts = deliver(
+                timezone.now(), client=client, notification_ids=ids, device_ids=[device.pk]
+            )
+        for r in rows.values():
+            r.refresh_from_db()
+        eighty, hundred = rows[80], rows[100]
+        assert (eighty.status, eighty.last_error) == (Notification.Status.SKIPPED, "superseded"), (
+            f"80% row is {eighty.status}/{eighty.last_error}; counts={counts}"
+        )
+        assert hundred.status != Notification.Status.SENT, f"100% row was sent; counts={counts}"
+        assert counts.get("superseded") == 1, f"counts={counts}"
+        assert _untouched(before, ids, [device.pk]), "a scoped run touched other rows"
+    finally:
+        Notification.objects.filter(dedupe_key__startswith=f"acceptance-push-{run}-").delete()
+        Device.objects.filter(apns_token=token).delete()
+
+
+def test_pre_existing_rows_skipped(db_connection: BaseDatabaseWrapper) -> None:
+    from notify.models import Notification
+
+    with db_connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT applied FROM django_migrations WHERE app = %s AND name = %s",
+            ["notify", "0003_delivery_state"],
+        )
+        found = cursor.fetchone()
+    assert found, "notify 0003_delivery_state is not in django_migrations"
+    applied = found[0]
+    old_pending = Notification.objects.filter(
+        created_at__lt=applied, status=Notification.Status.PENDING
+    )
+    assert not old_pending.exists(), (
+        f"{old_pending.count()} rows older than the delivery-state migration are still pending: "
+        f"ids {list(old_pending.values_list('pk', flat=True)[:20])}"
+    )
