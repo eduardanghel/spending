@@ -63,6 +63,17 @@ def _modules() -> list[Path]:
     return sorted(ACCEPTANCE.rglob("*.py"))
 
 
+# A little below the 49 modules there were when this was set. Raise it as the suite grows.
+MIN_MODULES = 45
+
+
+def too_few_modules(modules: list[Path]) -> str | None:
+    """Why `modules` is too few for the guard's pass to mean anything, or None if enough."""
+    if len(modules) >= MIN_MODULES:
+        return None
+    return f"found {len(modules)} acceptance modules under {ACCEPTANCE}, expected {MIN_MODULES}+"
+
+
 def test_acceptance_suite_builds_money_only_with_the_helper() -> None:
     found = [
         hit
@@ -76,8 +87,18 @@ def test_acceptance_suite_builds_money_only_with_the_helper() -> None:
 
 
 def test_the_guard_finds_the_acceptance_modules() -> None:
-    names = {path.name for path in _modules()}
+    modules = _modules()
+    names = {path.name for path in modules}
     assert {"api_helpers.py", "test_api_spending.py", "test_insights_refunds.py"} <= names
+    assert too_few_modules(modules) is None
+
+
+def test_finding_fewer_modules_than_the_minimum_fails() -> None:
+    """A moved directory or broken glob would leave the guard checking almost nothing."""
+    modules = [ACCEPTANCE / f"test_{n}.py" for n in range(MIN_MODULES)]
+    assert too_few_modules(modules) is None
+    message = too_few_modules(modules[:-1])
+    assert message and str(MIN_MODULES - 1) in message
 
 
 def test_a_hand_built_money_dict_is_named_with_its_line() -> None:
