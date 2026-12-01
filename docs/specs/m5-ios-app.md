@@ -196,15 +196,19 @@ go out as a burst on the first deploy with a key.
 
 1. `claim_pending` selects `pending` rows whose `send_after` is null or past, oldest first,
    `FOR UPDATE SKIP LOCKED`, marks them `sending` and commits. A row older than 48 hours is
-   marked `skipped` (`stale`) instead.
+   marked `skipped` (`stale`) instead, or `sent` (`stale`) if `sent_to` shows a phone
+   already has it. Either way it goes to no more devices.
 2. Within the claim, a `budget_threshold` 80 and 100 for the same category and month: the
-   80 is `skipped` (`superseded`) and only the 100 goes (the M4 follow-up). An 80 already sent
-   in an earlier run doesn't stop a later 100: those are two real events.
+   80 is `skipped` (`superseded`) and only the 100 goes (the M4 follow-up). An 80 that some
+   phone already has is `sent` (`superseded`) instead, and goes to no more devices: the 100
+   tells them more. An 80 already sent in an earlier run doesn't stop a later 100: those
+   are two real events.
 3. Each row is rendered and sent to every active device. If any device took it, the row is
    `sent`. `410 Unregistered` or `400 BadDeviceToken` deactivates that device. `429`, `5xx`
    and timeouts put the row back to `pending` with `attempts + 1`, and after 5 it's `failed`.
    `403` (bad key, team or topic) is a config error: it logs at ERROR, puts the row back
-   without costing an attempt, and stops the batch.
+   without costing an attempt, and stops the batch. Devices the row already reached are
+   kept in `sent_to`, so the next run sends it only to the rest.
 4. No active device: the row is `skipped` (`no_device`).
 5. A row stuck in `sending` for 10 minutes (a crashed run) becomes `failed` with
    `last_error="unknown"`. It's never sent again, because it may already have been.

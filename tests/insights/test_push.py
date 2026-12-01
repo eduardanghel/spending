@@ -141,6 +141,17 @@ def test_rows_older_than_48h_are_skipped_not_sent() -> None:
     assert _state(old) == (Status.SKIPPED, 0, "stale")
 
 
+def test_stale_row_a_phone_has_is_sent_and_goes_to_no_more_devices() -> None:
+    a = _device(TOKEN_A)
+    _device(TOKEN_B)
+    old = _row(age=timedelta(hours=48, minutes=1), sent_to=[a.pk])
+    client = FakeApnsClient()
+    assert deliver(timezone.now(), client=client) == _counts()
+    assert client.sent == []
+    assert _state(old) == (Status.SENT, 0, "stale")
+    assert old.sent_to == [a.pk]
+
+
 def test_stuck_sending_row_becomes_failed_unknown() -> None:
     _device(TOKEN_A)
     now = timezone.now()
@@ -165,6 +176,26 @@ def test_80_and_100_in_one_claim_send_only_100() -> None:
     assert client.sent[0].push.body == "310.00 GBP of 300.00 GBP this month"
     assert client.sent[0].push.link == "spending://budgets?month=2026-11"
     assert _state(eighty) == (Status.SKIPPED, 0, "superseded")
+    assert _state(hundred)[0] == Status.SENT
+
+
+def test_superseded_80_a_phone_has_is_sent_and_goes_to_no_more_devices() -> None:
+    a = _device(TOKEN_A)
+    _device(TOKEN_B)
+    food = CategoryFactory.create(name="Synthetic dining")
+    eighty = _budget(80, food.pk)
+    Notification.objects.filter(pk=eighty.pk).update(sent_to=[a.pk])
+    hundred = _budget(100, food.pk)
+    client = FakeApnsClient()
+
+    assert deliver(timezone.now(), client=client) == _counts(sent=1, superseded=1)
+
+    # Only the 100% goes out, to both phones; B never gets the 80%.
+    assert [(s.token, s.push.title) for s in client.sent] == [
+        (TOKEN_A, "Synthetic dining: 100% of budget"),
+        (TOKEN_B, "Synthetic dining: 100% of budget"),
+    ]
+    assert _state(eighty) == (Status.SENT, 0, "superseded")
     assert _state(hundred)[0] == Status.SENT
 
 
@@ -272,17 +303,54 @@ def test_403_stops_batch_without_costing_attempts(caplog: pytest.LogCaptureFixtu
     assert not Notification.objects.filter(status=Status.SENDING).exists()
 
 
-def test_403_after_another_device_took_the_row_marks_it_sent() -> None:
-    _device(TOKEN_A)
+def test_403_after_another_device_took_the_row_puts_it_back_with_progress() -> None:
+    a = _device(TOKEN_A)
     _device(TOKEN_B)
     first = _row(age=timedelta(minutes=2))
     second = _row(age=timedelta(minutes=1))
     client = FakeApnsClient()
     client.answer(TOKEN_B, 403, "BadTopic")
-    assert deliver(timezone.now(), client=client) == _counts(sent=1, config_error=1)
-    # A phone already has it, so putting it back would send it twice.
-    assert _state(first)[0] == Status.SENT
+    assert deliver(timezone.now(), client=client) == _counts(config_error=1)
+    # A has it and B doesn't yet. It costs no attempt: the fault is our credentials.
+    assert _state(first) == (Status.PENDING, 0, "BadTopic")
+    assert first.sent_to == [a.pk]
+    assert first.sent_at is None
     assert _state(second) == (Status.PENDING, 0, "BadTopic")
+    assert second.sent_to == []
+
+
+def test_after_a_403_the_next_run_sends_only_to_the_device_it_missed() -> None:
+    _device(TOKEN_A)
+    _device(TOKEN_B)
+    n = _row()
+    refused = FakeApnsClient()
+    refused.answer(TOKEN_B, 403, "BadTopic")
+    deliver(timezone.now(), client=refused)
+
+    client = FakeApnsClient()
+    assert deliver(timezone.now(), client=client) == _counts(sent=1)
+    assert [s.token for s in client.sent] == [TOKEN_B]
+    assert _state(n) == (Status.SENT, 0, "")
+
+
+def test_403_on_the_only_device_left_never_resends_to_the_ones_reached() -> None:
+    a = _device(TOKEN_A)
+    b = _device(TOKEN_B)
+    _device(TOKEN_C)
+    n = _row()
+    first = FakeApnsClient()
+    first.answer(TOKEN_C, 403, "BadTopic")
+    deliver(timezone.now(), client=first)
+    assert _state(n)[0] == Status.PENDING
+    assert n.sent_to == [a.pk, b.pk]
+
+    # Still refused: A and B are not sent to again, and the row keeps their ids.
+    second = FakeApnsClient()
+    second.answer(TOKEN_C, 403, "BadTopic")
+    assert deliver(timezone.now(), client=second) == _counts(config_error=1)
+    assert [s.token for s in second.sent] == [TOKEN_C]
+    assert _state(n) == (Status.PENDING, 0, "BadTopic")
+    assert n.sent_to == [a.pk, b.pk]
 
 
 def test_no_device_skips() -> None:
