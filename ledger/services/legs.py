@@ -9,10 +9,12 @@ leg Eddie linked by hand, and then drops the auto links. Logs carry ids only.
 from collections.abc import Collection
 
 from django.core.exceptions import ValidationError
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import Q, QuerySet
 
 from ledger.locking import DEBITS_FIRST
 from ledger.models import RefundLink, Transaction, TransferPair
+from ledger.services.flow import reclassify
 from ledger.services.refunds import auto_refunds_of, refunded_by, unlink_from, unlink_refunds
 
 
@@ -42,7 +44,7 @@ def links_moved(leg_ids: Collection[int], held: Collection[int]) -> set[int]:
     Read again under the legs' locks: the refunds stage may have linked a leg as a refund
     since the first read, or linked a refund to a leg. The row on the other end isn't held,
     and locking it now would break the order. Leaving the link in place could outlast every
-    later run, so the caller refuses or skips the leg instead.
+    later run, so the caller refuses the pairing or skips the leg instead.
     """
     ids, rows = list(leg_ids), list(held)
     as_refund = (
@@ -99,3 +101,18 @@ def clear_legs(leg_ids: Collection[int], held: Collection[int]) -> tuple[list[in
     """
     ids = list(leg_ids)
     return unlink_from(ids, among=held), unlink_refunds(ids)
+
+
+def release_pairs(pairs: QuerySet[TransferPair]) -> None:
+    """Delete these pairs and give their legs at once the kinds they have without them.
+
+    Left as transfers until a sync's window covered them, the legs would stay out of the
+    spend totals meanwhile. The legs are locked first, in the one order (`hold_legs`), so
+    the flow-kind stage can't write an old kind over the new one.
+    """
+    with transaction.atomic():
+        found = list(pairs.values_list("id", "out_txn_id", "in_txn_id"))
+        ids = {i for _, out, into in found for i in (out, into)}
+        hold_legs(ids)
+        TransferPair.objects.filter(id__in=[pair_id for pair_id, _, _ in found]).delete()
+        reclassify(ids)

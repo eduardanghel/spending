@@ -230,7 +230,11 @@ transfers, flow_kind, categorise, refunds, subscriptions, trips, alerts.
   it clears the copied refund category through the refunds stage's `unlink_from` and
   `unlink_refunds`, and gives the legs, the refunds it unlinked and the purchases it freed
   their kinds at once through `flow.reclassify`. Those rows may lie outside the writer's
-  own window, such as a purchase months older than the credit it was linked to.
+  own window, such as a purchase months older than the credit it was linked to. The
+  transfers stage does the same for the pairs it keeps in its window, and the
+  `clear_pair_refund_links` command for every pair, since pairs made before #299 kept
+  their links. Deleting a pair in the admin (`legs.release_pairs`) likewise gives both
+  legs their kinds at once through `flow.reclassify`.
 - **Row locks.** Anything that locks transaction rows takes debits before credits, each in
   id order (`DEBITS_FIRST` in `ledger/locking.py`), and takes every row it will write in
   one statement, before it writes. Two statements can't keep that order between them,
@@ -254,7 +258,9 @@ transfers, flow_kind, categorise, refunds, subscriptions, trips, alerts.
   pair (`pair_with`, the admin's pair form, the transfers stage) locks its legs with their
   auto links' refunds and purchases in one statement and drops those links, and leaves
   alone a leg Eddie linked by hand (`ledger/services/legs.py`). The transfers stage locks
-  the rows it flags or unflags in that same statement. One known exception:
+  the rows it flags or unflags, and the legs of kept pairs that still carry links, in that
+  same statement. Deleting a pair in the admin locks its legs the same way before the
+  delete. One known exception:
   `remove_copies`
   (`ledger/services/copies.py`) locks the copies it deletes, then runs the transfers,
   flow-kind and refunds stages again in the same transaction, which lock more rows. It

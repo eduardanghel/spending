@@ -3,11 +3,13 @@
 The stage owns the `transfer_ambiguous` review reason and nothing else: it sets it on
 ambiguous legs and clears it once a leg is paired or no longer ambiguous. A leg is no
 refund and no purchase, so the auto refund links on the legs it pairs go, as in
-`pair_with`. A leg Eddie linked by hand is his call, so it is never paired or flagged.
-Logs carry no transaction contents.
+`pair_with`, and so do any left on the older pairs it keeps (pairs made before #299 kept
+them). `clear_pair_links` does the same across all history. A leg Eddie linked by hand is
+his call, so it is never paired or flagged. Logs carry no transaction contents.
 """
 
 from collections.abc import Collection, Iterable
+from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
@@ -21,6 +23,8 @@ from ledger.models import RefundLink, Transaction, TransferPair
 from ledger.pipeline import StageContext, StageResult
 from ledger.services import legs
 from ledger.services.flow import reclassify
+from ledger.services.imports import SYNC_LOCK
+from spending.locks import job_lock
 
 NAME = "transfers"
 _AMBIGUOUS = Transaction.ReviewReason.TRANSFER_AMBIGUOUS.value
@@ -69,39 +73,70 @@ def _touched(links: Iterable[RefundLink]) -> set[int]:
     return {i for link in links for i in (link.refund_txn_id, link.original_txn_id)}
 
 
-def _hold(made: list[Match], *, also: list[int]) -> tuple[list[Match], dict[int, Transaction]]:
-    """Lock every row the stage will write, and keep the pairs that are still good.
+def _hold(
+    made: list[Match], *, also: list[int], kept: Collection[int] = ()
+) -> tuple[list[Match], set[int], dict[int, Transaction]]:
+    """Lock every row the stage will write, and keep the pairs and legs that are still good.
 
-    That is the legs about to be paired, with their links' rows, and `also`, the rows it
-    will flag or unflag, all in one statement (`ledger.locking`). The rows were read without
-    locks. Under them, a pair is dropped if a leg has since been linked by hand, paired,
-    locked or unbooked, or had a refund link made to a row the lock didn't take. Such a
-    leg is left as it is now for the next run to judge. Returns the pairs and the rows held.
+    That is the legs about to be paired, `kept`, the legs of older pairs that carry refund
+    links, the rows those links join, and `also`, the rows it will flag or unflag, all in
+    one statement (`ledger.locking`). The rows were read without locks. Under them, a new
+    pair is dropped if a leg has since been linked by hand, paired, locked or unbooked, or
+    had a refund link made to a row the lock didn't take. Such a leg is left as it is now
+    for the next run to judge, as is a kept leg that fails `_still_stale`. Returns the new
+    pairs, the kept legs to clear and the rows held.
     """
     ids = {i for m in made for i in (m.out_id, m.in_id)}
-    if not ids and not also:
-        return made, {}
-    held = legs.hold_legs(ids, also=also)
+    if not ids and not kept and not also:
+        return made, set(), {}
+    held = legs.hold_legs(ids | set(kept), also=also)
     bad = _touched(legs.hand_links(ids)) | legs.links_moved(ids, held)
-    bad |= {
-        i
-        for i in ids
-        if i not in held or held[i].flow_kind_locked or held[i].status != Transaction.Status.BOOKED
-    }
+    bad |= {i for i in ids if not _writable(held.get(i))}
     paired = TransferPair.objects.filter(Q(out_txn_id__in=ids) | Q(in_txn_id__in=ids))
     bad |= {i for pair in paired.values_list("out_txn_id", "in_txn_id") for i in pair}
-    return [m for m in made if m.out_id not in bad and m.in_id not in bad], held
+    good = [m for m in made if m.out_id not in bad and m.in_id not in bad]
+    return good, _still_stale(kept, held), held
 
 
-def _clear(made: list[Match], held: Collection[int]) -> None:
-    """Drop the auto links on the new pairs' legs, and give the rows they joined new kinds."""
-    ids = {i for m in made for i in (m.out_id, m.in_id)}
+def _writable(row: Transaction | None) -> bool:
+    """Whether a held leg is still one the stage may pair or clear: booked, kind not locked."""
+    return row is not None and not row.flow_kind_locked and row.status == Transaction.Status.BOOKED
+
+
+def _still_stale(leg_ids: Collection[int], held: dict[int, Transaction]) -> set[int]:
+    """The legs of existing pairs whose auto links can go, judged under `hold_legs`' locks.
+
+    A leg is left alone if it is no longer paired, is locked or unbooked, or has a hand
+    link (Eddie's call), or a link to a row the lock didn't take (`links_moved`).
+    """
+    ids = set(leg_ids)
+    if not ids:
+        return set()
+    paired = TransferPair.objects.filter(Q(out_txn_id__in=ids) | Q(in_txn_id__in=ids))
+    still = {i for pair in paired.values_list("out_txn_id", "in_txn_id") for i in pair} & ids
+    bad = _touched(legs.hand_links(ids)) | legs.links_moved(ids, held)
+    return {i for i in still - bad if _writable(held.get(i))}
+
+
+def _linked(ids: Collection[int]) -> set[int]:
+    """The rows among `ids` that a refund link joins, on either side."""
     links = RefundLink.objects.filter(Q(refund_txn_id__in=ids) | Q(original_txn_id__in=ids))
-    linked = _touched(links) & ids
+    return _touched(links) & set(ids)
+
+
+def _clear(leg_ids: Collection[int], held: Collection[int]) -> int:
+    """Drop the auto links on paired legs, and give the rows they joined new kinds.
+
+    Returns how many links went.
+    """
+    linked = _linked(leg_ids)
     if not linked:
-        return
+        return 0
+    links = RefundLink.objects.filter(Q(refund_txn_id__in=linked) | Q(original_txn_id__in=linked))
+    before = links.count()
     unlinked, freed = legs.clear_legs(linked, held)
     reclassify([*linked, *unlinked, *freed])
+    return before - links.count()
 
 
 def _set_reason(ids: Iterable[int], **fields: Any) -> None:
@@ -137,6 +172,7 @@ def match_window(ctx: StageContext) -> StageResult:
         # Every pair that touches a row in the window. Its legs never go back to the matcher.
         taken: set[int] = set()
         remove: list[int] = []
+        kept: set[int] = set()
         gap = timedelta(days=MAX_DAY_GAP)
         near = {
             r.id
@@ -158,6 +194,7 @@ def match_window(ctx: StageContext) -> StageResult:
                 continue  # a leg outside the run's connections: not ours to touch
             if eligible(out) and eligible(into) and is_edge(_leg(out), _leg(into)):
                 counts["pairs_kept"] += 1
+                kept |= {out.id, into.id}
             else:
                 remove.append(pair.id)
                 taken -= {out.id, into.id}
@@ -176,9 +213,11 @@ def match_window(ctx: StageContext) -> StageResult:
             for r in rows.values()
             if r.id in acts and r.review_reason == _AMBIGUOUS and r.id not in ambiguous
         ]
-        made, held = _hold(
+        # A pair kept from before #299 may still carry auto links: they go, as on new pairs.
+        made, stale, held = _hold(
             [m for m in found.pairs if m.out_id in acts or m.in_id in acts],
             also=[*flag, *unflag],
+            kept=_linked(kept),
         )
         TransferPair.objects.bulk_create(
             TransferPair(
@@ -189,9 +228,8 @@ def match_window(ctx: StageContext) -> StageResult:
             )
             for m in made
         )
-        _clear(made, held)
+        _clear({i for m in made for i in (m.out_id, m.in_id)} | stale, held)
         counts["pairs_created"] = len(made)
-        counts["ambiguous"] = len(ambiguous)
 
         # Decided again under the locks: a row Eddie settled or paired since the read is
         # his now.
@@ -208,4 +246,46 @@ def match_window(ctx: StageContext) -> StageResult:
         unflag = [i for i in unflag if i in held and held[i].review_reason == _AMBIGUOUS]
         _set_reason(flag, needs_review=True, review_reason=_AMBIGUOUS)
         _set_reason(unflag, needs_review=False, review_reason="")
+        # The window's ambiguous rows that carry the flag now, those flagged by an earlier
+        # run included. A row Eddie settled since the first read isn't one of them.
+        counts["ambiguous"] = Transaction.objects.filter(
+            id__in=ambiguous, review_reason=_AMBIGUOUS
+        ).count()
     return StageResult(NAME, ok=True, counts=counts)
+
+
+@dataclass(frozen=True, slots=True)
+class PairLinks:
+    """What `clear_pair_links` did: counts only."""
+
+    pairs: int  # pairs with a leg it cleared
+    links_removed: int
+    skipped: int  # pairs with a link it left, for a hand link or a locked or unbooked leg
+
+
+def clear_pair_links() -> PairLinks | None:
+    """Drop the auto refund links left on every transfer pair's legs, across all history.
+
+    The stage clears the pairs it keeps in a sync's window, and this clears the rest, for
+    pairs made before #299. Manual pairs count too: a pair is a transfer whoever made it.
+    A pair with a hand link on either leg is left whole, and so is a locked or unbooked
+    leg. Holds the sync lock, so no sync pairs or links rows meanwhile. None, with nothing
+    changed, if a sync holds it.
+    """
+    with job_lock(SYNC_LOCK) as got:
+        if not got:
+            return None
+        with transaction.atomic():
+            pairs = list(TransferPair.objects.values_list("out_txn_id", "in_txn_id"))
+            linked = _linked({i for pair in pairs for i in pair})
+            # A pair with a leg Eddie linked by hand is his to settle, as in the stage.
+            hand = _touched(legs.hand_links(linked))
+            linked -= {i for pair in pairs if hand & set(pair) for i in pair}
+            stale, held = _hold([], also=[], kept=linked)[1:]
+            removed = _clear(stale, held)
+            left = _linked({i for pair in pairs for i in pair})
+    return PairLinks(
+        pairs=sum(1 for pair in pairs if stale & set(pair)),
+        links_removed=removed,
+        skipped=sum(1 for pair in pairs if left & set(pair)),
+    )

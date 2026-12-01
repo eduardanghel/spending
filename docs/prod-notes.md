@@ -35,6 +35,24 @@ the host and an agent will add it. Staging's line is
 `admin_extra_hosts = ["admin-vlrumuabwq-nw.a.run.app"]`, for comparison. If you only ever
 use the `admin-<project number>` URL, you can skip this.
 
+### Run `clear_pair_refund_links` once after the deploy (#301)
+
+Transfer pairs made before #299 can still carry auto refund links on their legs. A leg like
+that keeps a refund's copied category, can net a transfer down as if it were a purchase,
+and uses up a real purchase's refund room. Syncs now clear the pairs their window covers,
+and this one-off clears the rest of history. Run it once the deploy has finished:
+
+```bash
+gcloud run jobs execute migrate --project spending-prd-b7e4 --region europe-west2 --wait --container=app --args=clear_pair_refund_links
+```
+
+The `migrate` job only lends its image and database access here. With `--args` on its `app`
+container it runs this command and not the migrations. The logs show one line of counts, such as
+`pairs=3 links_removed=4 skipped=0`, and nothing else. If it fails with "a sync holds the
+sync lock", run it again a minute later. Running it twice is harmless: the second run prints
+`nothing to clear`. A non-zero `skipped` counts pairs with a refund link you made by hand, or
+a leg whose kind you locked. Those are left for you to settle in the admin.
+
 ## Done
 
 Nothing yet.

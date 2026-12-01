@@ -214,10 +214,13 @@ def test_a_row_eddie_settles_after_the_read_is_not_flagged(
 
     monkeypatch.setattr("ledger.services.transfers.legs.hold_legs", hold_legs)
 
-    _run()
+    result = _run()
 
     assert _fresh(settled).review_reason == ""
     assert _fresh(cluster[0]).review_reason == "transfer_ambiguous"
+    # The count is of the rows the stage left flagged, not of what the first read saw.
+    flagged = Transaction.objects.filter(review_reason="transfer_ambiguous").count()
+    assert (flagged, result.counts["ambiguous"]) == (2, 2)
 
 
 def test_a_row_paired_after_the_read_is_not_flagged(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -232,7 +235,8 @@ def test_a_row_paired_after_the_read_is_not_flagged(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr("ledger.services.transfers.legs.hold_legs", hold_legs)
 
-    _run()
+    result = _run()
 
     for row in (debit, credit):
         assert _fresh(row).review_reason == ""
+    assert result.counts["ambiguous"] == 1
