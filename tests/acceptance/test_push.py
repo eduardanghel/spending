@@ -178,6 +178,99 @@ def test_superseded_80_on_staging(
         Device.objects.filter(apns_token=token).delete()
 
 
+def test_stale_row_a_phone_has_is_sent_on_staging(
+    db_connection: BaseDatabaseWrapper, record_property: Callable[[str, object], None]
+) -> None:
+    import datetime as dt
+
+    from django.utils import timezone
+
+    from insights.services.push import deliver
+    from notify.models import Device, Notification
+    from notify.services import STALE_AFTER, register_device
+
+    run = uuid.uuid4().hex
+    token, other_token = secrets.token_hex(32), secrets.token_hex(32)
+    try:
+        device, _ = register_device(token)
+        # A device the row never reached: giving it the row now would drop it.
+        other, _ = register_device(other_token)
+        devs = [device.pk, other.pk]
+        row = Notification.objects.create(
+            type=Notification.Type.PENSION_REMINDER,
+            payload={"account_id": 2_000_000_000, "month": "2026-01"},
+            dedupe_key=f"acceptance-push-{run}-stale",
+            sent_to=[device.pk],
+        )
+        now = timezone.now()
+        Notification.objects.filter(pk=row.pk).update(
+            created_at=now - STALE_AFTER - dt.timedelta(minutes=1)
+        )
+        before = _snapshot([row.pk], devs)
+        with _delivery_client(record_property) as client:
+            counts = deliver(now, client=client, notification_ids=[row.pk], device_ids=devs)
+        row.refresh_from_db()
+        other.refresh_from_db()
+        assert (row.status, row.last_error) == (Notification.Status.SENT, "stale"), (
+            f"row is {row.status}/{row.last_error}; counts={counts}"
+        )
+        assert row.sent_to == [device.pk]
+        # APNs refuses the fake token, so any push to it would have dropped the device.
+        assert other.is_active, f"the stale row went out again; counts={counts}"
+        assert counts.get("devices_dropped") == 0, f"counts={counts}"
+        assert _untouched(before, [row.pk], devs), "a scoped run touched other rows"
+    finally:
+        Notification.objects.filter(dedupe_key__startswith=f"acceptance-push-{run}-").delete()
+        Device.objects.filter(apns_token__in=[token, other_token]).delete()
+
+
+def test_superseded_80_a_phone_has_is_sent_on_staging(
+    db_connection: BaseDatabaseWrapper, record_property: Callable[[str, object], None]
+) -> None:
+    from django.utils import timezone
+
+    from insights.services.push import deliver
+    from notify.models import Device, Notification
+    from notify.services import register_device
+
+    run = uuid.uuid4().hex
+    token, other_token = secrets.token_hex(32), secrets.token_hex(32)
+    # No such category, so the 100% row can't render and fails without any push being sent.
+    payload = {"category_id": 2_000_000_000, "month": "2026-01"}
+    rows: dict[int, Any] = {}
+    try:
+        device, _ = register_device(token)
+        # A device the 80% row never reached: giving it the row now would drop it.
+        other, _ = register_device(other_token)
+        devs = [device.pk, other.pk]
+        for threshold in (80, 100):
+            rows[threshold] = Notification.objects.create(
+                type=Notification.Type.BUDGET_THRESHOLD,
+                payload={**payload, "threshold": threshold},
+                dedupe_key=f"acceptance-push-{run}-{threshold}",
+                sent_to=[device.pk] if threshold == 80 else [],
+            )
+        ids = [r.pk for r in rows.values()]
+        before = _snapshot(ids, devs)
+        with _delivery_client(record_property) as client:
+            counts = deliver(timezone.now(), client=client, notification_ids=ids, device_ids=devs)
+        for r in rows.values():
+            r.refresh_from_db()
+        other.refresh_from_db()
+        eighty = rows[80]
+        assert (eighty.status, eighty.last_error) == (Notification.Status.SENT, "superseded"), (
+            f"80% row is {eighty.status}/{eighty.last_error}; counts={counts}"
+        )
+        assert eighty.sent_to == [device.pk]
+        assert counts.get("superseded") == 1, f"counts={counts}"
+        assert other.is_active, f"the 80% row went out again; counts={counts}"
+        assert counts.get("devices_dropped") == 0, f"counts={counts}"
+        assert _untouched(before, ids, devs), "a scoped run touched other rows"
+    finally:
+        Notification.objects.filter(dedupe_key__startswith=f"acceptance-push-{run}-").delete()
+        Device.objects.filter(apns_token__in=[token, other_token]).delete()
+
+
 def test_pre_existing_rows_skipped(db_connection: BaseDatabaseWrapper) -> None:
     from notify.models import Notification
 

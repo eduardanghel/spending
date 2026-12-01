@@ -141,6 +141,17 @@ def test_rows_older_than_48h_are_skipped_not_sent() -> None:
     assert _state(old) == (Status.SKIPPED, 0, "stale")
 
 
+def test_stale_row_a_phone_has_is_sent_and_goes_to_no_more_devices() -> None:
+    a = _device(TOKEN_A)
+    _device(TOKEN_B)
+    old = _row(age=timedelta(hours=48, minutes=1), sent_to=[a.pk])
+    client = FakeApnsClient()
+    assert deliver(timezone.now(), client=client) == _counts()
+    assert client.sent == []
+    assert _state(old) == (Status.SENT, 0, "stale")
+    assert old.sent_to == [a.pk]
+
+
 def test_stuck_sending_row_becomes_failed_unknown() -> None:
     _device(TOKEN_A)
     now = timezone.now()
@@ -165,6 +176,26 @@ def test_80_and_100_in_one_claim_send_only_100() -> None:
     assert client.sent[0].push.body == "310.00 GBP of 300.00 GBP this month"
     assert client.sent[0].push.link == "spending://budgets?month=2026-11"
     assert _state(eighty) == (Status.SKIPPED, 0, "superseded")
+    assert _state(hundred)[0] == Status.SENT
+
+
+def test_superseded_80_a_phone_has_is_sent_and_goes_to_no_more_devices() -> None:
+    a = _device(TOKEN_A)
+    _device(TOKEN_B)
+    food = CategoryFactory.create(name="Synthetic dining")
+    eighty = _budget(80, food.pk)
+    Notification.objects.filter(pk=eighty.pk).update(sent_to=[a.pk])
+    hundred = _budget(100, food.pk)
+    client = FakeApnsClient()
+
+    assert deliver(timezone.now(), client=client) == _counts(sent=1, superseded=1)
+
+    # Only the 100% goes out, to both phones; B never gets the 80%.
+    assert [(s.token, s.push.title) for s in client.sent] == [
+        (TOKEN_A, "Synthetic dining: 100% of budget"),
+        (TOKEN_B, "Synthetic dining: 100% of budget"),
+    ]
+    assert _state(eighty) == (Status.SENT, 0, "superseded")
     assert _state(hundred)[0] == Status.SENT
 
 

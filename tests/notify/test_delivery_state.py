@@ -128,6 +128,38 @@ class TestClaim:
         assert [n.pk for n in claimed] == [hundred.pk]
         assert claimed[0].status == Status.SENDING
 
+    def test_stale_row_a_phone_has_is_sent_not_skipped(self) -> None:
+        now = timezone.now()
+        stale = _row(age=timedelta(hours=48, minutes=1), sent_to=[3])
+        assert services.claim_pending(now) == []
+        # "stale" stays, so we can tell the devices it never reached were given up on.
+        assert _status(stale) == (Status.SENT, "stale")
+        assert stale.sent_at == now
+        assert stale.sent_to == [3]
+
+    def test_stale_row_no_phone_has_is_still_skipped(self) -> None:
+        now = timezone.now()
+        stale = _row(age=timedelta(hours=48, minutes=1), sent_to=[])
+        services.claim_pending(now)
+        assert _status(stale) == (Status.SKIPPED, "stale")
+        assert stale.sent_at is None
+
+    def test_superseded_80_a_phone_has_is_sent_not_skipped(self) -> None:
+        now = timezone.now()
+        eighty = _budget(80)
+        Notification.objects.filter(pk=eighty.pk).update(sent_to=[3])
+        hundred = _budget(100)
+        claimed = services.claim_pending(now)
+        # It goes to no more devices: the 100% tells the rest everything the 80% would.
+        assert [n.pk for n in claimed if n.status == Status.SENDING] == [hundred.pk]
+        assert _status(eighty) == (Status.SENT, "superseded")
+        assert eighty.sent_at == now
+        assert eighty.sent_to == [3]
+        # It still comes back with the claim, already finished, so the caller counts it.
+        assert [(n.pk, n.status) for n in claimed if n.pk == eighty.pk] == [
+            (eighty.pk, Status.SENT)
+        ]
+
     def test_80_outside_the_claim_is_not_superseded(self) -> None:
         now = timezone.now()
         eighty = _budget(80)

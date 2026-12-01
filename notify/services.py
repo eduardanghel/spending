@@ -94,6 +94,15 @@ def _superseded(claimed: list[Notification]) -> set[int]:
     }
 
 
+def _give_up(ids: Collection[int], code: str, now: datetime) -> None:
+    """Send these rows to no more devices. One a phone already has is recorded as sent,
+    keeping `code` so we can tell the devices it never reached were given up on. The
+    rest are skipped. Either way no device gets it again."""
+    rows = Notification.objects.filter(pk__in=ids)
+    rows.exclude(sent_to=[]).update(status=Status.SENT, sent_at=now, last_error=code)
+    rows.filter(sent_to=[]).update(status=Status.SKIPPED, last_error=code)
+
+
 def claim_pending(
     now: datetime, limit: int = 200, *, notification_ids: Collection[int] | None = None
 ) -> list[Notification]:
@@ -102,29 +111,32 @@ def claim_pending(
     First, rows pending for over 48 hours become skipped/stale, and rows another run left
     in `sending` over 10 minutes ago become failed/unknown. Then up to `limit` due rows are
     taken oldest first with SKIP LOCKED, so concurrent runs never share a row. In that
-    claim, an 80% budget row whose 100% is also claimed is skipped/superseded.
+    claim, an 80% budget row whose 100% is also claimed is skipped/superseded. A stale or
+    superseded row that already reached a phone (`sent_to`) becomes sent instead, with
+    the same code, and goes to no more devices.
 
     Returns the claimed rows in order: the ones to send are `sending`, the superseded ones
-    come back already `skipped` so the caller can count them. With `notification_ids`,
+    come back already `skipped` or `sent` so the caller can count them. With `notification_ids`,
     every step touches only those rows.
     """
     rows = _scoped(notification_ids)
     with transaction.atomic():
         stale = _locked_ids(rows.filter(status=Status.PENDING, created_at__lt=now - STALE_AFTER))
-        Notification.objects.filter(pk__in=stale).update(status=Status.SKIPPED, last_error="stale")
+        _give_up(stale, "stale", now)
         stuck = _locked_ids(rows.filter(status=Status.SENDING, claimed_at__lt=now - STUCK_AFTER))
         Notification.objects.filter(pk__in=stuck).update(status=Status.FAILED, last_error="unknown")
 
         claimed = _lock_due(rows, now, limit)
         superseded = _superseded(claimed)
-        Notification.objects.filter(pk__in=superseded).update(
-            status=Status.SKIPPED, last_error="superseded"
-        )
+        _give_up(superseded, "superseded", now)
         sending = [n.pk for n in claimed if n.pk not in superseded]
         Notification.objects.filter(pk__in=sending).update(status=Status.SENDING, claimed_at=now)
     for n in claimed:
         if n.pk in superseded:
-            n.status, n.last_error = Status.SKIPPED, "superseded"
+            # A row some phone already showed went out, so it is sent, not skipped.
+            n.status = Status.SENT if n.sent_to else Status.SKIPPED
+            n.last_error = "superseded"
+            n.sent_at = now if n.sent_to else n.sent_at
         else:
             n.status, n.claimed_at = Status.SENDING, now
     if stale or stuck or claimed:
