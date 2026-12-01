@@ -1,4 +1,5 @@
-"""The transfers stage keeps refund links off the legs it pairs, on the deployed stack (#297).
+"""The transfers stage keeps refund links off the legs it pairs, on the deployed stack (#297),
+and clears the ones older pairs still carry, as does `clear_pair_refund_links` (#301).
 
 Both accounts sit on one synthetic connection and the stages run scoped to it, so the
 transfers stage can't pair a synthetic row with a real one. The rows are booked in a month
@@ -7,6 +8,7 @@ meanwhile. Messages carry ids only.
 """
 
 import datetime as dt
+import io
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
@@ -149,3 +151,101 @@ def test_auto_pairing_never_pairs_a_leg_linked_by_hand_on_staging() -> None:
                 f"row {row.id} was flagged as an ambiguous transfer"
             )
         assert Transaction.objects.get(id=credit.id).flow_kind == "refund"
+
+
+def _stale_pair(home: "Account", other: "Account", merchant: str) -> tuple[Any, ...]:
+    """An auto pair as the stage left it before #299: the credit leg still auto-linked as the
+    refund of an older purchase, its copied category kept.
+
+    Returns (purchase, credit, debit, link).
+    """
+    from ledger.models import RefundLink, TransferPair
+
+    purchase = add_transaction(
+        home, amount=-6000, day=MONTH + dt.timedelta(days=2), merchant=merchant
+    )
+    credit = add_transaction(
+        home,
+        amount=4321,
+        day=MONTH + dt.timedelta(days=5),
+        merchant=merchant,
+        flow_kind="transfer",
+        category=purchase.category,
+        category_source="refund",
+    )
+    debit = add_transaction(
+        other,
+        amount=-4321,
+        day=MONTH + dt.timedelta(days=8),
+        merchant=f"{merchant} Transfer",
+        flow_kind="transfer",
+    )
+    TransferPair.objects.create(out_txn=debit, in_txn=credit, method="auto", confidence=1)
+    link = RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="auto")
+    return purchase, credit, debit, link
+
+
+def test_a_sync_clears_an_older_pairs_auto_refund_link_on_staging() -> None:
+    from ledger.models import RefundLink, Transaction
+
+    merchant = f"Acceptance Stale Pair {new_tag()}"
+    with _two_accounts("Stale Pair") as (home, other):
+        _purchase, credit, debit, link = _stale_pair(home, other, merchant)
+
+        # The window starts after the credit, so the refunds stage never judges its link
+        # again. Only the transfers stage, keeping the pair from the debit, can drop it.
+        counts = _run_from(MONTH + dt.timedelta(days=7), home.connection_id)
+
+        assert counts["transfers"]["pairs_kept"] == 1, "the transfers stage did not keep the pair"
+        assert not RefundLink.objects.filter(id=link.id).exists(), (
+            "the kept pair's leg is still linked as a refund"
+        )
+        for row in (credit, debit):
+            got = Transaction.objects.get(id=row.id)
+            assert got.flow_kind == "transfer", f"row {row.id} reads as {got.flow_kind}"
+        assert Transaction.objects.get(id=credit.id).category_source == "", (
+            "the credit kept the category its refund link copied"
+        )
+
+
+def _clear_command() -> list[str]:
+    """Run `clear_pair_refund_links` as the prod one-off would, and give its output lines.
+
+    The test holds the sync lock, and Postgres advisory locks nest within a session, so
+    the command takes it too and no sync runs in between.
+    """
+    from django.core.management import call_command
+
+    out = io.StringIO()
+    call_command("clear_pair_refund_links", stdout=out)
+    return out.getvalue().splitlines()
+
+
+def test_the_clear_command_clears_a_pair_outside_any_sync_window_on_staging() -> None:
+    from ledger.models import RefundLink, Transaction
+
+    merchant = f"Acceptance Stale Command {new_tag()}"
+    with _two_accounts("Stale Command") as (home, other):
+        # Booked in 2001, so no sync window reaches the pair: only the command can clear it.
+        _purchase, credit, debit, link = _stale_pair(home, other, merchant)
+        hand_purchase, hand_credit, _hand_debit, _ = _stale_pair(home, other, merchant)
+        RefundLink.objects.filter(refund_txn=hand_credit).update(method="manual")
+
+        first = _clear_command()
+
+        assert not RefundLink.objects.filter(id=link.id).exists(), (
+            f"the command left the pair's auto link: {first}"
+        )
+        for row in (credit, debit):
+            got = Transaction.objects.get(id=row.id)
+            assert got.flow_kind == "transfer", f"row {row.id} reads as {got.flow_kind}"
+        assert RefundLink.objects.filter(
+            refund_txn=hand_credit, original_txn=hand_purchase, method="manual"
+        ).exists(), "the command removed a hand link"
+        assert merchant not in "\n".join(first), "the command printed a merchant"
+
+        second = _clear_command()
+
+        assert second[0].startswith("pairs=0 links_removed=0 "), second
+        assert second[-1] == "nothing to clear", second
+        assert RefundLink.objects.filter(refund_txn=hand_credit, method="manual").exists()
