@@ -1,7 +1,7 @@
 """Delivering queued pushes through APNs at most once (spec M5 section 4.3)."""
 
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from itertools import count
 from typing import Any
@@ -17,6 +17,7 @@ from insights.services.push import deliver, resolve_facts
 from ledger.models import FlowKind
 from notify.domain.apns import collapse_id
 from notify.models import Device, Notification
+from notify.services import RUN_BUDGET, STUCK_AFTER
 from tests.factories import AccountFactory, CategoryFactory, TransactionFactory
 from tests.fakes.apns import FakeApnsClient
 
@@ -89,6 +90,7 @@ def _counts(**nonzero: int) -> dict[str, int]:
             "devices_dropped",
             "config_error",
             "disabled",
+            "out_of_time",
         ),
         0,
     )
@@ -442,6 +444,93 @@ def test_widget_refresh_is_a_background_push() -> None:
         "",
         "",
     )
+
+
+class _Clock:
+    """A clock the fake client moves forward on every send."""
+
+    def __init__(self, start: datetime) -> None:
+        self.now = start
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+class _SlowClient(FakeApnsClient):
+    def __init__(self, clock: _Clock, per_send: timedelta) -> None:
+        super().__init__()
+        self.clock, self.per_send = clock, per_send
+
+    def send(self, token: str, environment: str, p: Any, now: Any) -> Any:
+        self.clock.now += self.per_send
+        return super().send(token, environment, p, now)
+
+
+def test_run_budget_sits_inside_stuck_after() -> None:
+    # A row still `sending` when the next run starts would be lost to failed/unknown.
+    assert timedelta(0) < RUN_BUDGET < STUCK_AFTER - timedelta(minutes=1)
+
+
+def test_run_stops_at_its_budget_and_puts_the_rest_back() -> None:
+    _device(TOKEN_A)
+    rows = [_row(age=timedelta(minutes=10 - i)) for i in range(5)]
+    start = timezone.now()
+    clock = _Clock(start)
+    # Each send takes 3 minutes, as a send might during an outage of slow timeouts.
+    client = _SlowClient(clock, timedelta(minutes=3))
+
+    counts = push._deliver(start, client, None, None, clock=clock)
+
+    # Rows start at 0, 3 and 6 minutes. At 9 the 8-minute budget is spent.
+    assert counts == _counts(sent=3, out_of_time=2)
+    assert len(client.sent) == 3
+    assert [_state(n)[0] for n in rows[:3]] == [Status.SENT] * 3
+    for n in rows[3:]:
+        assert _state(n) == (Status.PENDING, 0, "out_of_time")
+    assert not Notification.objects.filter(status=Status.SENDING).exists()
+
+    # The next run, inside its own budget, sends what was put back.
+    later = clock.now
+    assert push._deliver(later, client, None, None, clock=clock) == _counts(sent=2)
+    assert [_state(n)[0] for n in rows] == [Status.SENT] * 5
+    assert [_state(n)[1] for n in rows] == [0] * 5
+
+
+def test_run_budget_is_measured_from_the_claim() -> None:
+    _device(TOKEN_A)
+    n = _row()
+    start = timezone.now()
+    # The clock already reads past the budget when the first row comes up.
+    clock = _Clock(start + RUN_BUDGET)
+    client = FakeApnsClient()
+    assert push._deliver(start, client, None, None, clock=clock) == _counts(out_of_time=1)
+    assert client.sent == []
+    assert _state(n) == (Status.PENDING, 0, "out_of_time")
+
+
+def test_deliver_passes_its_clock_to_the_budget() -> None:
+    _device(TOKEN_A)
+    n = _row()
+    start = timezone.now()
+    client = FakeApnsClient()
+    assert deliver(start, client=client, clock=lambda: start + RUN_BUDGET) == _counts(
+        out_of_time=1
+    )
+    assert _state(n) == (Status.PENDING, 0, "out_of_time")
+
+
+def test_superseded_rows_are_not_put_back_when_time_runs_out() -> None:
+    _device(TOKEN_A)
+    food = CategoryFactory.create(name="Synthetic dining")
+    # The 100% row is older, so the 80% one is still behind it when time runs out.
+    hundred = _budget(100, food.pk)
+    eighty = _budget(80, food.pk)
+    start = timezone.now()
+    clock = _Clock(start + RUN_BUDGET)
+    counts = push._deliver(start, FakeApnsClient(), None, None, clock=clock)
+    assert counts == _counts(superseded=1, out_of_time=1)
+    assert _state(eighty) == (Status.SKIPPED, 0, "superseded")
+    assert _state(hundred) == (Status.PENDING, 0, "out_of_time")
 
 
 class TestResolveFacts:

@@ -7,11 +7,12 @@ token, a title, a body or any figure from a payload.
 """
 
 import logging
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import date, datetime
 from typing import Literal, Protocol
 
 from django.conf import settings
+from django.utils import timezone
 
 from connections.models import Account
 from connections.secrets import get_secret_store
@@ -36,6 +37,7 @@ COUNTS = (
     "devices_dropped",
     "config_error",
     "disabled",
+    "out_of_time",
 )
 _PERIODS = {7: "week", 30: "month", 91: "quarter", 365: "year"}
 
@@ -95,16 +97,19 @@ def deliver(
     client: Sender | None = None,
     notification_ids: Collection[int] | None = None,
     device_ids: Collection[int] | None = None,
+    clock: Callable[[], datetime] = timezone.now,
 ) -> dict[str, int]:
     """Claim due rows and send each to every active device. Returns counts by outcome.
 
     Scheduled runs pass neither id set. Acceptance tests pass both, so a synthetic row
-    reaches only a synthetic device and real pending rows are never touched."""
+    reaches only a synthetic device and real pending rows are never touched. `clock` is
+    checked against the run's time budget; a test that passes a fixed `now` passes a
+    clock that agrees with it."""
     if not apns_enabled():
         log.warning("push delivery off: APNs key id, team id or topic not set")
         return {"disabled": 1}
     if client is not None:
-        return _deliver(now, client, notification_ids, device_ids)
+        return _deliver(now, client, notification_ids, device_ids, clock=clock)
     key = get_secret_store().read(settings.APNS_KEY_SECRET_REF)
     http = build_http()
     try:
@@ -119,7 +124,7 @@ def deliver(
             # text could quote the key, so log only its class.
             log.error("push delivery off: APNs key can't sign error=%s", type(exc).__name__)
             return {"config_error": 1}
-        return _deliver(now, built, notification_ids, device_ids)
+        return _deliver(now, built, notification_ids, device_ids, clock=clock)
     finally:
         http.close()
 
@@ -129,7 +134,14 @@ def _deliver(
     client: Sender,
     notification_ids: Collection[int] | None,
     device_ids: Collection[int] | None,
+    *,
+    clock: Callable[[], datetime] = timezone.now,
 ) -> dict[str, int]:
+    """Send the claimed rows until they run out or the run's time budget does.
+
+    The claim stamps `claimed_at=now`, so the budget counts from `now`. `clock` reads the
+    time before each row; tests pass a fake one."""
+    deadline = now + services.RUN_BUDGET
     counts = dict.fromkeys(COUNTS, 0)
     claimed = services.claim_pending(now, notification_ids=notification_ids)
     active = Device.objects.filter(is_active=True).order_by("pk")
@@ -141,6 +153,14 @@ def _deliver(
         if n.status != Notification.Status.SENDING:
             counts["superseded"] += 1
             continue
+        if clock() >= deadline:
+            # Rows left `sending` would turn failed/unknown at the next run's claim. These
+            # were never tried, so they go back without costing an attempt.
+            rest = claimed[index:]
+            counts["superseded"] += sum(r.status != Notification.Status.SENDING for r in rest)
+            counts["out_of_time"] += _put_back(rest, "out_of_time")
+            log.warning("push delivery out of time; put back=%d", counts["out_of_time"])
+            break
         try:
             config_error = _send_one(now, client, n, devices, counts)
         except BaseException:
@@ -158,10 +178,13 @@ def _deliver(
     return counts
 
 
-def _put_back(rows: Collection[Notification], code: str) -> None:
-    for rest in rows:
-        if rest.status == Notification.Status.SENDING:
-            services.mark_config_error(rest, code)
+def _put_back(rows: Collection[Notification], code: str) -> int:
+    """Return untried rows to pending without costing an attempt. Returns how many."""
+    return sum(
+        services.mark_config_error(rest, code)
+        for rest in rows
+        if rest.status == Notification.Status.SENDING
+    )
 
 
 def _send_one(

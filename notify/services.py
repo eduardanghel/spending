@@ -46,6 +46,10 @@ def register_device(
 
 STALE_AFTER = timedelta(hours=48)
 STUCK_AFTER = timedelta(minutes=10)
+# How long one delivery run may spend sending, counted from its claim. It sits well inside
+# STUCK_AFTER, so a run slowed by APNs timeouts puts its unsent rows back before the next
+# run would find them still `sending` and fail them as unknown.
+RUN_BUDGET = timedelta(minutes=8)
 MAX_ATTEMPTS = 5
 _THRESHOLD_SUPERSEDED = 80
 _THRESHOLD_SUPERSEDING = 100
