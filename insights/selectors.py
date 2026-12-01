@@ -253,8 +253,9 @@ def _category_rows(start: date, end: date) -> list[CategoryRow]:
         "status",
         "needs_review",
         "category_id",
+        "account__type",
     )
-    return [CategoryRow(*v) for v in values]
+    return [CategoryRow(*v[:-1], account_type=v[-1]) for v in values]
 
 
 def totals_between(start: date, end: date) -> Totals:

@@ -209,3 +209,18 @@ def test_a_category_deleted_mid_request_gets_a_fallback_name(account: Account, r
             b = selectors.budget_report(dt.date(2026, 3, 1), today=today)
             names = [line.category.name for line in b.lines]
     assert names and set(names) == {selectors.MISSING_CATEGORY}
+
+
+def test_paired_move_into_tracked_savings_is_saved(account: Account) -> None:
+    # Issue #329: both legs are saving_investing, so `moved` nets to zero; `saved` must not.
+    savings = AccountFactory.create(type=Account.Type.SAVINGS, name="Pot")
+    day = dt.date(2026, 3, 10)
+    _txn(account, day, -60000, kind="saving_investing")
+    _txn(savings, day, 60000, kind="saving_investing")
+    _txn(savings, day, -10000, kind="transfer")
+    _txn(account, day, 10000, kind="transfer")
+
+    s = month_summary(dt.date(2026, 3, 1), today=dt.date(2026, 3, 31))
+
+    assert s.totals.saved == 50000
+    assert s.totals.moved == {"transfer": 0, "debt_repayment": 0, "saving_investing": 0}
