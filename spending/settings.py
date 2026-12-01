@@ -291,6 +291,17 @@ BANKSYNC_SECRET_REF = os.environ.get(
 )
 BANKSYNC_REQUESTS_PER_MINUTE = int(os.environ.get("BANKSYNC_REQUESTS_PER_MINUTE", "8"))
 
+# APNs: pushes are sent only when the key id, team id and topic are all set. The .p8 key
+# lives in Secret Manager under APNS_KEY_SECRET_REF.
+APNS_KEY_ID = os.environ.get("APNS_KEY_ID", "")
+APNS_TEAM_ID = os.environ.get("APNS_TEAM_ID", "")
+APNS_TOPIC = os.environ.get("APNS_TOPIC", "")
+if bool(APNS_KEY_ID) != bool(APNS_TEAM_ID):
+    raise ImproperlyConfigured("APNS_KEY_ID and APNS_TEAM_ID must both be set or both be empty")
+APNS_KEY_SECRET_REF = os.environ.get(
+    "APNS_KEY_SECRET_REF", f"projects/{GCP_PROJECT or 'local'}/secrets/apns-key"
+)
+
 
 def parse_min_confidence(raw: str) -> Decimal:
     """The model's answer is applied at or above this confidence. Must be in (0, 1]."""

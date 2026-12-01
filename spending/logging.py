@@ -137,6 +137,9 @@ def logging_config(level: str, fmt: Literal["json", "text"]) -> dict[str, Any]:
             "gunicorn.error": {"handlers": [], "propagate": True},
             # Access lines are INFO; TraceMiddleware already logs one line per request.
             "gunicorn.access": {"handlers": [], "level": "WARNING", "propagate": True},
+            # httpx logs every request's full URL at INFO, and an APNs URL carries the device token.
+            "httpx": {"handlers": [], "level": "WARNING", "propagate": True},
+            "httpcore": {"handlers": [], "level": "WARNING", "propagate": True},
             # Only this one: other django.security loggers keep their level.
             "django.security.DisallowedHost": {"filters": ["to_warning"], "propagate": True},
         },

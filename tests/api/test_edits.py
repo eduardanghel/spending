@@ -384,3 +384,22 @@ def test_writes_need_auth(anon_client: CheckedClient) -> None:
         403,
     )
     assert _budgets(anon_client, {"limits": {}}).status_code in (401, 403)
+
+
+def test_reregister_with_other_environment_updates_it(api_client: CheckedClient) -> None:
+    first = api_client.post("/api/v1/devices", {"apns_token": TOKEN}, format="json")
+    assert first.status_code == 201
+    assert Device.objects.get().environment == "production"
+    again = api_client.post(
+        "/api/v1/devices", {"apns_token": TOKEN, "environment": "sandbox"}, format="json"
+    )
+    assert again.status_code == 200
+    assert Device.objects.get().environment == "sandbox"
+
+
+def test_environment_rejects_other_values(api_client: CheckedClient) -> None:
+    response = api_client.post(
+        "/api/v1/devices", {"apns_token": TOKEN, "environment": "staging"}, format="json"
+    )
+    assert response.status_code == 400
+    assert not Device.objects.exists()

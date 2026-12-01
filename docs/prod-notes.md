@@ -8,6 +8,25 @@ it changes. Once a step is done, move its entry under Done.
 
 ## Pending
 
+### Turn on push delivery in `prod.tfvars` (PR for issue #308)
+
+Pushes are sent only when `apns_key_id`, `apns_team_id` and `apns_topic` are all set. The topic
+is already in `infra/envs/prod.tfvars`. Once M5-H1 has made the APNs key, add its key id and
+your team id to `infra/envs/prod.tfvars`, on `staging` and deployed there first:
+
+```hcl
+apns_key_id  = "<key id>"
+apns_team_id = "<team id>"
+```
+
+Then add the key's contents as the `apns-key` secret in prod (the container already exists):
+
+```bash
+gcloud secrets versions add apns-key --project spending-prd-b7e4 --data-file=AuthKey_<key id>.p8
+```
+
+Until both are done, queued pushes stay pending and the sender logs one warning.
+
 ### Add the admin's older URL to `prod.tfvars` (#258)
 
 From the next prod deploy, the prod admin answers only on

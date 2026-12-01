@@ -197,7 +197,7 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
   - `Push(kind: Literal["alert", "background"], title: str, body: str, link: str, collapse_id: str)`; `apns_body(push) -> dict` (`{"aps": {"alert": {"title", "body"}, "sound": "default"}, "link": ...}` or `{"aps": {"content-available": 1}}`); `collapse_id(dedupe_key) -> str` (SHA-256 hex, first 64 chars).
   - `Message(title: str, body: str, link: str)`; `format_amount(minor: int, currency: str) -> str` (`"312.40 GBP"`, `"1,500 JPY"`, `"-12.30 GBP"`); `render(type: str, facts: Mapping[str, object]) -> Message`, one branch per `Notification.Type` value and `widget_refresh`, wording as S§4.3's table. Facts per type are documented in the module docstring (the keys task 3.4 resolves).
   - `ROUTES: frozenset[str]` = `home`, `transactions`, `budgets`, `inbox`, `wealth`, `subscriptions`, `connections` (a constant, so the runtime image needs nothing from `ios/`), and `link(route, *, id=None, month=None) -> str`, which refuses a route not in it. `ios/deeplinks.json` holds the same list for the Swift side.
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_iat_is_stable_within_40_minutes_and_never_older`: times 00:00:00, 00:39:59 share an iat; 00:40:00 starts a new one; `now - iat < 2400` for 1,000 random times.
   - `test_outcome_table`: every row above.
   - `test_format_amount_by_exponent`: GBP, JPY, KWD, negative, thousands separators.
@@ -206,10 +206,10 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
   - `test_unknown_sync_code_gets_generic_sentence`.
   - `test_link_refuses_unknown_route`.
   - `test_routes_match_shared_list`: `ROUTES` equals the names in `ios/deeplinks.json`.
-- [ ] **Step 2: Run** `uv run pytest tests/notify -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Thousands separators with `f"{major:,}"` on the integer part; the fraction from `divmod` on the minor units (no `float`, no `Decimal` needed). Add `notify/domain` to the float-scan test's module list.
-- [ ] **Step 4: Run** the same. Expected: PASS.
-- [ ] **Step 5: Commit** "Render push text and decide APNs outcomes in pure code".
+- [x] **Step 2: Run** `uv run pytest tests/notify -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Thousands separators with `f"{major:,}"` on the integer part; the fraction from `divmod` on the minor units (no `float`, no `Decimal` needed). Add `notify/domain` to the float-scan test's module list.
+- [x] **Step 4: Run** the same. Expected: PASS.
+- [x] **Step 5: Commit** "Render push text and decide APNs outcomes in pure code".
 
 ### Task 3.2: Notification state and device environment
 
@@ -221,14 +221,14 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
 
 **Interfaces:**
 - Produces: `Notification.Status` (`pending`, `sending`, `sent`, `failed`, `skipped`), fields `status` (`db_default="pending"`, indexed with `send_after`), `attempts` (`db_default=0`), `last_error` (CharField 40, `db_default=""`), `send_after` (DateTimeField, null), `claimed_at` (DateTimeField, null). `Notification.Type.WIDGET_REFRESH = "widget_refresh"`. `Device.Environment` (`sandbox`, `production`), `environment` (`db_default="production"`). `POST /devices` body gains optional `environment`.
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_existing_rows_become_skipped_before_sending`: a migration test (`MigrationExecutor` back to 0002, create two rows, forward) leaves both `skipped` with `last_error="before_sending"`; the reverse sets them back to `pending`.
   - `test_reregister_with_other_environment_updates_it`.
   - `test_environment_rejects_other_values`: 400.
-- [ ] **Step 2: Run** `uv run pytest tests/notify tests/api/test_edits.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement**, `makemigrations notify -n delivery_state`, write the data migration, `make schema`.
-- [ ] **Step 4: Run** `make check` and `uv run python manage.py makemigrations --check`. Expected: PASS, "No changes detected".
-- [ ] **Step 5: Commit** "Track each push's delivery and which APNs host a device uses".
+- [x] **Step 2: Run** `uv run pytest tests/notify tests/api/test_edits.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement**, `makemigrations notify -n delivery_state`, write the data migration, `make schema`.
+- [x] **Step 4: Run** `make check` and `uv run python manage.py makemigrations --check`. Expected: PASS, "No changes detected".
+- [x] **Step 5: Commit** "Track each push's delivery and which APNs host a device uses".
 
 ### Task 3.3: APNs adapter and settings
 
@@ -243,17 +243,17 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
 **Interfaces:**
 - Consumes: `notify.domain.apns`, `connections.secrets.SecretStore` is in `connections`, which `notify` may not import, so the key is passed in: `ApnsClient(key_pem: str, key_id: str, team_id: str, topic: str, http: httpx.Client)`.
 - Produces: `ApnsClient.send(token: str, environment: str, push: Push, now: datetime) -> ApnsResult(status: int, reason: str, outcome: Outcome)`; hosts `https://api.push.apple.com` and `https://api.sandbox.push.apple.com`; headers `authorization: bearer <jwt>`, `apns-topic`, `apns-push-type`, `apns-priority` (10 alert, 5 background), `apns-collapse-id`, `apns-expiration` (now + 24 h). The JWT is cached per `iat` bucket in the instance. A transport error returns status 0, outcome RETRY. `apns_enabled() -> bool` is true when key id, team id and topic are set.
-- [ ] **Step 1: Write failing tests** against `httpx.MockTransport`
+- [x] **Step 1: Write failing tests** against `httpx.MockTransport`
   - `test_alert_request_shape`: path `/3/device/<token>`, the headers above, JSON body from `apns_body`.
   - `test_sandbox_device_goes_to_sandbox_host`.
   - `test_jwt_verifies_with_public_key_and_has_bucketed_iat`: decode with PyJWT and a test EC key.
   - `test_same_bucket_reuses_token_new_bucket_rebuilds`.
   - `test_timeout_is_retry`.
   - `test_reason_parsed_from_error_body`.
-- [ ] **Step 2: Run** `uv run pytest tests/notify/test_apns_client.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** `httpx.Client(http2=True, timeout=httpx.Timeout(10.0))` built by a factory `build_http() -> httpx.Client`. Record the `h2` Ruling in the PR summary.
-- [ ] **Step 4: Run** `make check` and `terraform fmt -recursive infra`. Expected: PASS, no diff.
-- [ ] **Step 5: Commit** "Add an APNs client with a shared provider token".
+- [x] **Step 2: Run** `uv run pytest tests/notify/test_apns_client.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** `httpx.Client(http2=True, timeout=httpx.Timeout(10.0))` built by a factory `build_http() -> httpx.Client`. Record the `h2` Ruling in the PR summary.
+- [x] **Step 4: Run** `make check` and `terraform fmt -recursive infra`. Expected: PASS, no diff.
+- [x] **Step 5: Commit** "Add an APNs client with a shared provider token".
 
 ### Task 3.4: Delivery service
 
@@ -267,7 +267,7 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
 - Produces:
   - `notify.services.claim_pending(now: datetime, limit: int = 200, *, notification_ids: Collection[int] | None = None) -> list[Notification]` (when `notification_ids` is given, every step below, ageing and superseding included, touches only those rows; marks `sending`, sets `claimed_at`; first marks rows older than 48 h `skipped`/`stale` and `sending` rows claimed over 10 minutes ago `failed`/`unknown`; supersedes 80% budget rows paired with a 100% in the claim). `mark_sent(n)`, `mark_retry(n, code)` (attempts + 1, `failed` at 5), `mark_config_error(n, code)` (back to `pending`, attempts unchanged), `mark_skipped(n, code)`, `deactivate_device(device)`.
   - `insights.services.push.deliver(now: datetime, *, client: ApnsClient | None = None, notification_ids: Collection[int] | None = None, device_ids: Collection[int] | None = None) -> dict[str, int]`. Scheduled runs pass neither id set. Acceptance tests always pass both, so a synthetic row never reaches a real device registered on staging and real pending rows are never sent by a test (S§4.3, "Scoped delivery"). It returns counts `sent`, `retry`, `failed`, `skipped`, `superseded`, `devices_dropped`, `config_error`, `disabled`. When `apns_enabled()` is false it logs one WARNING and returns `{"disabled": 1}` without claiming anything. `resolve_facts(n: Notification) -> Mapping[str, object]` builds the facts `render` needs.
-- [ ] **Step 1: Write failing tests** (fake client from `tests/fakes/apns.py` that records calls and answers per token)
+- [x] **Step 1: Write failing tests** (fake client from `tests/fakes/apns.py` that records calls and answers per token)
   - `test_sends_to_every_active_device_and_marks_sent`.
   - `test_rows_older_than_48h_are_skipped_not_sent`.
   - `test_stuck_sending_row_becomes_failed_unknown`.
@@ -282,23 +282,23 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
   - `test_logs_carry_no_token_title_or_body` (caplog).
   - `test_scoped_run_touches_only_given_rows_and_devices`: two pending rows and two active devices; `deliver(notification_ids=[a], device_ids=[d1])` sends `a` to `d1` only, and row `b` stays `pending` with `claimed_at` null.
   - `test_scoped_claim_does_not_age_or_supersede_other_rows`: a 49-hour-old row and an 80% row outside the scope are left `pending`.
-- [ ] **Step 2: Run** `uv run pytest tests/notify tests/insights/test_push.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Each send's outcome is written in its own short transaction, so a crash loses at most the row in flight (which then becomes `failed`/`unknown`).
-- [ ] **Step 4: Run** `make check`. Expected: PASS.
-- [ ] **Step 5: Commit** "Deliver queued pushes at most once".
+- [x] **Step 2: Run** `uv run pytest tests/notify tests/insights/test_push.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Each send's outcome is written in its own short transaction, so a crash loses at most the row in flight (which then becomes `failed`/`unknown`).
+- [x] **Step 4: Run** `make check`. Expected: PASS.
+- [x] **Step 5: Commit** "Deliver queued pushes at most once".
 
 ### Task 3.5: Acceptance
 
 **Files:**
 - Create: `tests/acceptance/test_push.py`
 
-- [ ] **Step 1: Write**
+- [x] **Step 1: Write**
   - `test_apns_key_is_accepted`: skip with reason "APNs key not set (M5-H1)" while `apns_enabled()` is false; otherwise send a background push to `"0" * 64` on the production host and assert status 400 and reason `BadDeviceToken` (403 fails the test with the reason).
   - `test_delivery_on_staging_drops_a_fake_device`: register a fake device (64 hex chars, random), queue a synthetic `pension_reminder` with a unique dedupe key, run `deliver(notification_ids=[row.id], device_ids=[device.id])` with the real client when enabled (else a recording fake, and the test says which). Assert the device is inactive and the row isn't `sent`. Snapshot the other pending rows' ids and statuses first and assert they're unchanged. Clean up. Never call `deliver` unscoped here: Eddie's TestFlight app registers a real device on staging (M5-H2), and an unscoped run would push the synthetic row to his phone.
   - `test_superseded_80_on_staging`: a synthetic 80% and 100% pair and a fake device, delivered in a run scoped to those ids, with the same snapshot check.
   - `test_pre_existing_rows_skipped`: no row with `created_at` before the `notify` delivery-state migration's apply time is `pending`. The apply time is read from `django_migrations.applied` for that migration's app and name.
-- [ ] **Step 2: Run** `--collect-only`. Expected: collected.
-- [ ] **Step 3: Commit** "Check push delivery on staging".
+- [x] **Step 2: Run** `--collect-only`. Expected: collected.
+- [x] **Step 3: Commit** "Check push delivery on staging".
 
 ## Chunk 4: When pushes go out
 
