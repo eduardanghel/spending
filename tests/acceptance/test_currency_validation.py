@@ -14,27 +14,12 @@ import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
 
 from tests.acceptance.admin_pages import admin_client
+from tests.acceptance.currency_fields import currency_fields
 from tests.acceptance.insights_data import synthetic_account, synthetic_category
 
 if TYPE_CHECKING:
     from django.test import Client
     from django.test.client import _MonkeyPatchedWSGIResponse as Response
-
-# Every currency field the admin can edit, as (app label, model, field).
-CURRENCY_FIELDS = [
-    ("connections", "Account", "currency"),
-    ("connections", "BalanceSnapshot", "currency"),
-    ("connections", "BalanceSnapshot", "reporting_currency"),
-    ("insights", "Budget", "currency"),
-    ("insights", "Subscription", "currency"),
-    ("insights", "ManualValuation", "currency"),
-    ("insights", "DebtTerms", "currency"),
-    ("ledger", "FxRate", "currency"),
-    ("ledger", "FxRate", "quote_currency"),
-    ("ledger", "Transaction", "currency"),
-    ("ledger", "Transaction", "original_currency"),
-    ("ledger", "Transaction", "reporting_currency"),
-]
 
 # Its own month, so no other acceptance test's budget clashes with it.
 BUDGET_MONTH = dt.date(2001, 11, 1)
@@ -96,14 +81,17 @@ def test_no_stored_currency_is_one_the_api_cannot_serve(
 ) -> None:
     """Read-only: rows saved before the validator existed could still hold such a code.
 
-    Fixing one changes data, so that is left to Eddie; this only reports it.
+    Fixing one changes data, so that is left to Eddie; this only reports it. The fields come
+    from the models, so a currency field added later is checked without editing this file.
     """
     from django.apps import apps
 
     from spending.money import currency_code
 
+    fields = currency_fields()
+    assert fields, "found no field guarded by validate_currency_code"
     bad: dict[str, list[str]] = {}
-    for app_label, model_name, field in CURRENCY_FIELDS:
+    for app_label, model_name, field in fields:
         model = apps.get_model(app_label, model_name)
         codes = model.objects.exclude(**{field: ""}).values_list(field, flat=True).distinct()
         for code in codes:
