@@ -233,7 +233,7 @@ screen. If he later prefers generic text ("Budget alert"), it changes only `rend
 | `month_end` | "November recap" / "Spent 2,310.00 GBP, saved 600.00 GBP" | `spending://home?month=2026-11` |
 | `pension_reminder` | "Pension balance due" / "Enter this month's balance" | `spending://wealth` |
 | `subscription_new`, `subscription_price` | "New subscription" / "9.99 GBP every month" | `spending://subscriptions` |
-| `promo_ending` | "0% rate ends 12 Jan" / account type and days left | `spending://wealth` |
+| `promo_ending` | "0% rate ends 12 Jan" (the promo rate in the account's current terms) / "Card · 10 days left", counted from the send date, or "ends today". A row whose promo has ended or whose terms changed since queueing is skipped. | `spending://wealth` |
 | `widget_refresh` | none (background push, `content-available`) | none |
 
 ### 4.4 When pushes go out (chunk 4)

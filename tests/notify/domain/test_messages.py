@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -38,7 +39,12 @@ FACTS: dict[str, dict[str, object]] = {
     "pension_reminder": {"month": "2026-11", "account_id": 9},
     "subscription_new": {"amount": 999, "currency": "GBP", "period": "month"},
     "subscription_price": {"amount": 1099, "currency": "GBP", "period": "month"},
-    "promo_ending": {"promo_ends_on": "2027-01-12", "days_left": 12, "account_type": "Credit card"},
+    "promo_ending": {
+        "promo_ends_on": "2027-01-12",
+        "days_left": 12,
+        "promo_apr": Decimal("0.000"),
+        "account_type": "Credit card",
+    },
     "widget_refresh": {},
 }
 
@@ -50,6 +56,30 @@ def test_format_amount_by_exponent() -> None:
     assert format_amount(-1230, "GBP") == "-12.30 GBP"
     assert format_amount(5, "GBP") == "0.05 GBP"
     assert format_amount(123456789, "GBP") == "1,234,567.89 GBP"
+
+
+@pytest.mark.parametrize(
+    ("rate", "shown"),
+    [
+        (Decimal("0.000"), "0%"),
+        (Decimal("0"), "0%"),
+        (Decimal("1.900"), "1.9%"),
+        (Decimal("12.500"), "12.5%"),
+        (Decimal("10.000"), "10%"),
+        (Decimal("2.495"), "2.495%"),
+    ],
+)
+def test_promo_title_shows_the_real_rate(rate: Decimal, shown: str) -> None:
+    promo = render("promo_ending", {**FACTS["promo_ending"], "promo_apr": rate})
+    assert promo.title == f"{shown} rate ends 12 Jan"
+
+
+@pytest.mark.parametrize(
+    ("days", "body"), [(2, "2 days left"), (1, "1 day left"), (0, "ends today")]
+)
+def test_promo_days_left(days: int, body: str) -> None:
+    promo = render("promo_ending", {**FACTS["promo_ending"], "days_left": days})
+    assert promo.body == f"Credit card · {body}"
 
 
 def test_render_matches_the_spec_table() -> None:

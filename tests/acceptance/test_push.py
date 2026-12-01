@@ -45,6 +45,13 @@ def _untouched(
     )
 
 
+def _say(record_property: Callable[[str, object], None], path: str) -> None:
+    """State which client ran. The acceptance job runs pytest with -rA, which reprints a
+    passed test's captured stdout, so the verifier reads this line in the job's log."""
+    record_property("push_path", path)
+    print(f"push delivery ran against the {path}")
+
+
 @contextmanager
 def _delivery_client(record_property: Callable[[str, object], None]) -> Iterator[Any]:
     """Yield the client for `deliver`: None for the real APNs path, else a fake.
@@ -56,12 +63,12 @@ def _delivery_client(record_property: Callable[[str, object], None]) -> Iterator
     from notify.apns import apns_enabled
 
     if apns_enabled():
-        record_property("push_path", "real APNs client")
+        _say(record_property, "real APNs client")
         yield None
         return
     from tests.acceptance.fake_apns import FakeApnsClient
 
-    record_property("push_path", "fake APNs client (APNs not configured here, M5-H1)")
+    _say(record_property, "fake APNs client (APNs not configured here, M5-H1)")
     warnings.warn("push delivery ran against the fake APNs client (M5-H1)", stacklevel=2)
     with override_settings(APNS_KEY_ID="TESTKEY", APNS_TEAM_ID="TESTTEAM", APNS_TOPIC="test.topic"):
         yield FakeApnsClient(default=(400, "BadDeviceToken"))

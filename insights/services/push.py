@@ -7,15 +7,16 @@ token, a title, a body or any figure from a payload.
 """
 
 import logging
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import date, datetime
 from typing import Literal, Protocol
 
 from django.conf import settings
+from django.utils import timezone
 
 from connections.models import Account
 from connections.secrets import get_secret_store
-from insights.models import Subscription
+from insights.models import DebtTerms, Subscription
 from insights.selectors import totals_between
 from ledger.models import Category, Transaction
 from notify import services
@@ -36,6 +37,7 @@ COUNTS = (
     "devices_dropped",
     "config_error",
     "disabled",
+    "out_of_time",
 )
 _PERIODS = {7: "week", 30: "month", 91: "quarter", 365: "year"}
 
@@ -50,10 +52,19 @@ def period_name(interval_days: int) -> str:
     return _PERIODS.get(interval_days, f"{interval_days} days")
 
 
-def resolve_facts(n: Notification) -> Mapping[str, object]:
+class Skip(Exception):
+    """The row no longer makes sense to send. `code` goes in its `last_error`."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def resolve_facts(n: Notification, today: date) -> Mapping[str, object]:
     """The payload plus the names and figures `render` needs (see `notify.domain.messages`).
 
-    Raises if an object the payload points at is gone."""
+    `today` is the local date at send time. Raises `Skip` for a row that went out of date
+    after it was queued, and anything else if an object the payload points at is gone."""
     facts: dict[str, object] = dict(n.payload)
     p = n.payload
     match n.type:
@@ -77,12 +88,21 @@ def resolve_facts(n: Notification) -> Mapping[str, object]:
             facts["period"] = period_name(sub.interval_days)
         case Type.PROMO_ENDING:
             account = Account.objects.get(pk=p["account_id"])
+            ends = date.fromisoformat(p["promo_ends_on"])
+            terms = DebtTerms.objects.filter(account=account).first()
+            # A moved date queues a fresh warning under its own dedupe key, so this one is stale.
+            if terms is None or terms.promo_ends_on != ends or terms.promo_apr is None:
+                raise Skip("promo_changed")
+            if today > ends:
+                raise Skip("promo_ended")
             facts["account_type"] = account.get_type_display()
+            facts["promo_apr"] = terms.promo_apr
+            facts["days_left"] = (ends - today).days
     return facts
 
 
-def render_push(n: Notification) -> Push:
-    message = render(n.type, resolve_facts(n))
+def render_push(n: Notification, today: date) -> Push:
+    message = render(n.type, resolve_facts(n, today))
     kind: Literal["alert", "background"] = (
         "background" if n.type == Type.WIDGET_REFRESH else "alert"
     )
@@ -95,16 +115,19 @@ def deliver(
     client: Sender | None = None,
     notification_ids: Collection[int] | None = None,
     device_ids: Collection[int] | None = None,
+    clock: Callable[[], datetime] = timezone.now,
 ) -> dict[str, int]:
     """Claim due rows and send each to every active device. Returns counts by outcome.
 
     Scheduled runs pass neither id set. Acceptance tests pass both, so a synthetic row
-    reaches only a synthetic device and real pending rows are never touched."""
+    reaches only a synthetic device and real pending rows are never touched. `clock` is
+    checked against the run's time budget; a test that passes a fixed `now` passes a
+    clock that agrees with it."""
     if not apns_enabled():
         log.warning("push delivery off: APNs key id, team id or topic not set")
         return {"disabled": 1}
     if client is not None:
-        return _deliver(now, client, notification_ids, device_ids)
+        return _deliver(now, client, notification_ids, device_ids, clock=clock)
     key = get_secret_store().read(settings.APNS_KEY_SECRET_REF)
     http = build_http()
     try:
@@ -119,7 +142,7 @@ def deliver(
             # text could quote the key, so log only its class.
             log.error("push delivery off: APNs key can't sign error=%s", type(exc).__name__)
             return {"config_error": 1}
-        return _deliver(now, built, notification_ids, device_ids)
+        return _deliver(now, built, notification_ids, device_ids, clock=clock)
     finally:
         http.close()
 
@@ -129,7 +152,14 @@ def _deliver(
     client: Sender,
     notification_ids: Collection[int] | None,
     device_ids: Collection[int] | None,
+    *,
+    clock: Callable[[], datetime] = timezone.now,
 ) -> dict[str, int]:
+    """Send the claimed rows until they run out or the run's time budget does.
+
+    The claim stamps `claimed_at=now`, so the budget counts from `now`. `clock` reads the
+    time before each row; tests pass a fake one."""
+    deadline = now + services.RUN_BUDGET
     counts = dict.fromkeys(COUNTS, 0)
     claimed = services.claim_pending(now, notification_ids=notification_ids)
     active = Device.objects.filter(is_active=True).order_by("pk")
@@ -141,6 +171,14 @@ def _deliver(
         if n.status != Notification.Status.SENDING:
             counts["superseded"] += 1
             continue
+        if clock() >= deadline:
+            # Rows left `sending` would turn failed/unknown at the next run's claim. These
+            # were never tried, so they go back without costing an attempt.
+            rest = claimed[index:]
+            counts["superseded"] += sum(r.status != Notification.Status.SENDING for r in rest)
+            counts["out_of_time"] += _put_back(rest, "out_of_time")
+            log.warning("push delivery out of time; put back=%d", counts["out_of_time"])
+            break
         try:
             config_error = _send_one(now, client, n, devices, counts)
         except BaseException:
@@ -158,10 +196,13 @@ def _deliver(
     return counts
 
 
-def _put_back(rows: Collection[Notification], code: str) -> None:
-    for rest in rows:
-        if rest.status == Notification.Status.SENDING:
-            services.mark_config_error(rest, code)
+def _put_back(rows: Collection[Notification], code: str) -> int:
+    """Return untried rows to pending without costing an attempt. Returns how many."""
+    return sum(
+        services.mark_config_error(rest, code)
+        for rest in rows
+        if rest.status == Notification.Status.SENDING
+    )
 
 
 def _send_one(
@@ -170,7 +211,11 @@ def _send_one(
     """Send one row to every device and record its outcome. Returns the code of a config
     error that must stop the batch, else an empty string."""
     try:
-        push = render_push(n)
+        push = render_push(n, timezone.localdate(now))
+    except Skip as skip:
+        log.info("push skipped id=%d type=%s code=%s", n.pk, n.type, skip.code)
+        counts["skipped"] += services.mark_skipped(n, skip.code)
+        return ""
     except Exception as exc:
         # The exception's text can quote a payload figure, so log only its class.
         log.error("push render failed id=%d type=%s error=%s", n.pk, n.type, type(exc).__name__)
