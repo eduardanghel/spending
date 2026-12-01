@@ -70,6 +70,11 @@ locals {
 
     CATEGORISER_MODEL    = var.categoriser_model
     CATEGORISER_LOCATION = var.categoriser_location
+
+    APNS_KEY_ID         = var.apns_key_id
+    APNS_TEAM_ID        = var.apns_team_id
+    APNS_TOPIC          = var.apns_topic
+    APNS_KEY_SECRET_REF = google_secret_manager_secret.provider["apns-key"].id
   })
 
   # One definition of the proxy sidecar, used by every service and job.

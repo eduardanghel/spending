@@ -76,6 +76,24 @@ variable "apple_allowed_subs" {
   description = "Comma-separated Apple user ids (sub) allowed to sign in. Empty refuses every sign-in."
 }
 
+variable "apns_key_id" {
+  type        = string
+  default     = ""
+  description = "Key id of the APNs auth key (.p8). Empty turns push delivery off."
+}
+
+variable "apns_team_id" {
+  type        = string
+  default     = ""
+  description = "Apple developer team id, the issuer of the APNs provider token. Empty turns push delivery off."
+}
+
+variable "apns_topic" {
+  type        = string
+  default     = ""
+  description = "Bundle id of the iOS app for this environment, sent as apns-topic. Empty turns push delivery off."
+}
+
 variable "categoriser_model" {
   type        = string
   default     = "gemini-3.1-flash-lite"

@@ -119,3 +119,23 @@ def test_a_bad_categoriser_setting_stops_startup(name: str, bad: str) -> None:
     assert out.returncode != 0
     assert name in out.stderr
     assert "ImproperlyConfigured" in out.stderr
+
+
+@pytest.mark.parametrize(
+    "env", [{"APNS_KEY_ID": "K"}, {"APNS_TEAM_ID": "T"}, {"APNS_TOPIC": "x", "APNS_KEY_ID": "K"}]
+)
+def test_apns_key_id_without_team_id_or_the_reverse_stops_startup(env: dict[str, str]) -> None:
+    out = _run("print(settings.APNS_TOPIC)", **env)
+    assert out.returncode != 0
+    assert "APNS_KEY_ID and APNS_TEAM_ID" in out.stderr
+
+
+def test_apns_topic_alone_is_the_normal_off_state() -> None:
+    out = _run("print(settings.APNS_TOPIC)", APNS_TOPIC="io.example.app")
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["io.example.app"]
+
+
+def test_apns_ids_both_set_start_up() -> None:
+    out = _run("print(settings.APNS_KEY_ID)", APNS_KEY_ID="K", APNS_TEAM_ID="T")
+    assert out.returncode == 0, out.stderr

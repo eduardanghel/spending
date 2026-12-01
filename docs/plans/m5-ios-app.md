@@ -243,17 +243,17 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
 **Interfaces:**
 - Consumes: `notify.domain.apns`, `connections.secrets.SecretStore` is in `connections`, which `notify` may not import, so the key is passed in: `ApnsClient(key_pem: str, key_id: str, team_id: str, topic: str, http: httpx.Client)`.
 - Produces: `ApnsClient.send(token: str, environment: str, push: Push, now: datetime) -> ApnsResult(status: int, reason: str, outcome: Outcome)`; hosts `https://api.push.apple.com` and `https://api.sandbox.push.apple.com`; headers `authorization: bearer <jwt>`, `apns-topic`, `apns-push-type`, `apns-priority` (10 alert, 5 background), `apns-collapse-id`, `apns-expiration` (now + 24 h). The JWT is cached per `iat` bucket in the instance. A transport error returns status 0, outcome RETRY. `apns_enabled() -> bool` is true when key id, team id and topic are set.
-- [ ] **Step 1: Write failing tests** against `httpx.MockTransport`
+- [x] **Step 1: Write failing tests** against `httpx.MockTransport`
   - `test_alert_request_shape`: path `/3/device/<token>`, the headers above, JSON body from `apns_body`.
   - `test_sandbox_device_goes_to_sandbox_host`.
   - `test_jwt_verifies_with_public_key_and_has_bucketed_iat`: decode with PyJWT and a test EC key.
   - `test_same_bucket_reuses_token_new_bucket_rebuilds`.
   - `test_timeout_is_retry`.
   - `test_reason_parsed_from_error_body`.
-- [ ] **Step 2: Run** `uv run pytest tests/notify/test_apns_client.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** `httpx.Client(http2=True, timeout=httpx.Timeout(10.0))` built by a factory `build_http() -> httpx.Client`. Record the `h2` Ruling in the PR summary.
-- [ ] **Step 4: Run** `make check` and `terraform fmt -recursive infra`. Expected: PASS, no diff.
-- [ ] **Step 5: Commit** "Add an APNs client with a shared provider token".
+- [x] **Step 2: Run** `uv run pytest tests/notify/test_apns_client.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** `httpx.Client(http2=True, timeout=httpx.Timeout(10.0))` built by a factory `build_http() -> httpx.Client`. Record the `h2` Ruling in the PR summary.
+- [x] **Step 4: Run** `make check` and `terraform fmt -recursive infra`. Expected: PASS, no diff.
+- [x] **Step 5: Commit** "Add an APNs client with a shared provider token".
 
 ### Task 3.4: Delivery service
 
