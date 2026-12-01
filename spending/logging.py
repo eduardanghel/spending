@@ -146,5 +146,11 @@ def logging_config(level: str, fmt: Literal["json", "text"]) -> dict[str, Any]:
             # statement row's amount and merchant. The importer refuses such a file as
             # bad_file and logs that instead.
             "mt940": {"level": "CRITICAL", "propagate": True},
+            # pdfminer quotes a content-stream operand it can't use, such as a string where
+            # a number belongs, at WARNING with %r: that string is text drawn on the page.
+            # pdfplumber quotes a metadata value's parse error. Neither logs at CRITICAL,
+            # and the PDF importers refuse a file they can't read as bad_file.
+            "pdfminer": {"level": "CRITICAL", "propagate": True},
+            "pdfplumber": {"level": "CRITICAL", "propagate": True},
         },
     }
