@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 from django.db.backends.base.base import BaseDatabaseWrapper
 
-from spending.money import minor_exponent
+from tests.acceptance.api_helpers import money
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
     add_raw_transaction,
@@ -219,11 +219,9 @@ def test_manual_link_nets_category_spend_on_staging(
         assert resp.status == 200, f"{path} got {resp.status}"
         lines = {line["category"]["id"]: line for line in resp.body["lines"]}
         assert category.id in lines, "the category is missing from /budgets"
-        assert lines[category.id]["spent"] == {
-            "amount": 3500,
-            "currency": settings.REPORTING_CURRENCY,
-            "exponent": minor_exponent(settings.REPORTING_CURRENCY),
-        }, "the category's month spend did not net the hand-linked refund"
+        assert lines[category.id]["spent"] == money(3500, settings.REPORTING_CURRENCY), (
+            "the category's month spend did not net the hand-linked refund"
+        )
 
 
 def test_recategorising_a_purchase_moves_its_refunds_on_staging(

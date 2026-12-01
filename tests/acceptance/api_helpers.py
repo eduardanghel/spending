@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from spending.money import minor_exponent
 from tests.acceptance.fetching import Fetch
 
 if TYPE_CHECKING:
@@ -31,6 +32,14 @@ def retry(check: Callable[[], None]) -> None:
             if attempt == ATTEMPTS - 1:
                 raise
             time.sleep(RETRY_PAUSE_SECONDS)
+
+
+def money(amount: int, currency: str) -> dict[str, Any]:
+    """An amount as the API shows it. Every expected Money in the acceptance suite is built
+    here, so a change to the Money contract is made once (a unit test enforces this)."""
+    if type(amount) is not int:
+        raise TypeError(f"money amount {amount!r} must be an int of minor units")
+    return {"amount": amount, "currency": currency, "exponent": minor_exponent(currency)}
 
 
 def money_is_int(value: Any, path: str = "body") -> None:

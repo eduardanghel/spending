@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
 
-from spending.money import minor_exponent
+from tests.acceptance.api_helpers import money
 from tests.acceptance.conftest import Fetch
 
 MONTH = dt.date(2001, 3, 1)
@@ -27,21 +27,13 @@ def _expected(by: str) -> dict[str, Any]:
         "month": f"{MONTH:%Y-%m}",
         "by": by,
         "currency": b.currency,
-        "total": {
-            "amount": b.total,
-            "currency": b.currency,
-            "exponent": minor_exponent(b.currency),
-        },
+        "total": money(b.total, b.currency),
         "unconverted": b.unconverted,
         "groups": [
             {
                 "key": g.key,
                 "name": g.name,
-                "spend": {
-                    "amount": g.spend,
-                    "currency": g.currency,
-                    "exponent": minor_exponent(g.currency),
-                },
+                "spend": money(g.spend, g.currency),
                 "count": g.count,
             }
             for g in b.groups
