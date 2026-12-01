@@ -187,6 +187,18 @@ def mark_config_error(n: Notification, code: str) -> bool:
     return _finish(n, from_statuses=(Status.SENDING,), status=Status.PENDING, last_error=code[:40])
 
 
+def mark_partly_sent(n: Notification, sent_to: Collection[int], code: str) -> bool:
+    """Put back a row some devices already have, recording which, without costing an
+    attempt. The next run sends it only to the devices not in `sent_to`."""
+    return _finish(
+        n,
+        from_statuses=(Status.SENDING,),
+        status=Status.PENDING,
+        sent_to=sorted(sent_to),
+        last_error=code[:40],
+    )
+
+
 def mark_skipped(n: Notification, code: str) -> bool:
     return _finish(n, from_statuses=(Status.SENDING,), status=Status.SKIPPED, last_error=code[:40])
 
