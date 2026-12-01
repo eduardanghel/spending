@@ -12,8 +12,7 @@ from typing import Any
 
 import pytest
 
-from spending.money import minor_exponent
-from tests.acceptance.api_helpers import read, retry
+from tests.acceptance.api_helpers import money, read, retry
 from tests.acceptance.conftest import Fetch, assert_canonical_next
 from tests.acceptance.insights_data import (
     add_debt_terms,
@@ -37,14 +36,11 @@ def wire(serializer: Any) -> Any:
     return json.loads(JSONRenderer().render(serializer.data))
 
 
-def money(amount: int) -> dict[str, Any]:
+def reporting(amount: int) -> dict[str, Any]:
+    """`amount` in the reporting currency."""
     from django.conf import settings
 
-    return {
-        "amount": amount,
-        "currency": settings.REPORTING_CURRENCY,
-        "exponent": minor_exponent(settings.REPORTING_CURRENCY),
-    }
+    return money(amount, settings.REPORTING_CURRENCY)
 
 
 def test_review_on_staging(fetch: Fetch, api_token: str, api_url: str) -> None:
@@ -104,7 +100,7 @@ def test_review_on_staging(fetch: Fetch, api_token: str, api_url: str) -> None:
                 row.id,
                 None,
             )
-            assert txn["amount"] == money(-1234)
+            assert txn["amount"] == reporting(-1234)
             assert (txn["suggestion_id"], txn["confidence"]) == (suggestion.id, "0.500")
             sub = found[f"sub:{subscription.id}"]
             assert (sub["kind"], sub["transaction_id"], sub["subscription_id"]) == (
@@ -112,7 +108,7 @@ def test_review_on_staging(fetch: Fetch, api_token: str, api_url: str) -> None:
                 None,
                 subscription.id,
             )
-            assert sub["amount"] == money(-999)
+            assert sub["amount"] == reporting(-999)
 
         retry(check)
 
@@ -190,10 +186,10 @@ def test_budgets_on_staging(fetch: Fetch, api_token: str) -> None:
             assert body == want
             lines = {line["category"]["id"]: line for line in body["lines"]}
             line = lines[budgeted.id]
-            assert (line["limit"], line["spent"]) == (money(10000), money(2500))
+            assert (line["limit"], line["spent"]) == (reporting(10000), reporting(2500))
             assert (line["percent"], line["status"]) == (25, "ok")
             line = lines[unbudgeted.id]
-            assert (line["limit"], line["spent"]) == (None, money(700))
+            assert (line["limit"], line["spent"]) == (None, reporting(700))
             assert (line["percent"], line["status"]) == (None, "unbudgeted")
 
         retry(check)
@@ -257,8 +253,8 @@ def test_debts_on_staging(fetch: Fetch, api_token: str) -> None:
             line = next((d for d in body if d["account_id"] == card.id), None)
             assert line is not None, "the card is missing from /debts"
             assert line["name"] == card.name
-            assert line["owed"] == money(210000)
-            assert line["monthly_payment"] == money(30000)
+            assert line["owed"] == reporting(210000)
+            assert line["monthly_payment"] == reporting(30000)
             assert line["terms"]["apr"] == "24.900"
             assert line["terms"]["promo_apr"] == "0.000"
             assert line["terms"]["promo_ends_on"] == promo_ends_on.isoformat()
@@ -295,9 +291,9 @@ def test_subscriptions_on_staging(fetch: Fetch, api_token: str) -> None:
             assert line is not None, "the subscription is missing from /subscriptions"
             assert line["merchant"] == subscription.merchant
             assert line["interval_days"] == 14
-            assert line["typical"] == money(1500)
+            assert line["typical"] == reporting(1500)
             # 1500 * 30 // 14, rounded down.
-            assert line["monthly_equivalent"] == money(3214)
+            assert line["monthly_equivalent"] == reporting(3214)
             assert (line["status"], line["last_seen"]) == ("active", today.isoformat())
             assert line["price_rise_pending"] is False
 
@@ -330,7 +326,7 @@ def test_trips_on_staging(fetch: Fetch, api_token: str) -> None:
             assert line["name"] == trip.name
             assert (line["start"], line["end"]) == (start.isoformat(), end.isoformat())
             assert line["countries"] == ["JP"]
-            assert line["spend"] == money(3500)
+            assert line["spend"] == reporting(3500)
             assert line["unconverted"] == 0
 
         retry(check)

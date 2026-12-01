@@ -8,8 +8,7 @@ import datetime as dt
 import uuid
 from typing import Any
 
-from spending.money import minor_exponent
-from tests.acceptance.api_helpers import started_sync_request
+from tests.acceptance.api_helpers import money, started_sync_request
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
     add_transaction,
@@ -90,11 +89,7 @@ def test_budget_put_on_staging(fetch: Fetch, api_token: str) -> None:
                 method="PUT",
             )
             assert resp.status == 200, f"PUT got {resp.status}"
-            expected = {
-                "amount": 45000,
-                "currency": settings.REPORTING_CURRENCY,
-                "exponent": minor_exponent(settings.REPORTING_CURRENCY),
-            }
+            expected = money(45000, settings.REPORTING_CURRENCY)
 
             def limit_of(body: Any) -> Any:
                 lines = {line["category"]["id"]: line for line in body["lines"]}

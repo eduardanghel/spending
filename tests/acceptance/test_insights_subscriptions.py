@@ -6,8 +6,7 @@ import datetime as dt
 import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
 
-from spending.money import minor_exponent
-from tests.acceptance.api_helpers import read, retry
+from tests.acceptance.api_helpers import money, read, retry
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
     add_raw_transaction,
@@ -141,18 +140,10 @@ def test_foreign_subscription_in_reporting_currency_on_staging(
             body = read(fetch, api_token, "/api/v1/subscriptions")
             line = next((s for s in body if s["id"] == subscription.id), None)
             assert line is not None, "the subscription is missing from /subscriptions"
-            assert line["typical"] == {
-                "amount": 1250,
-                "currency": currency,
-                "exponent": minor_exponent(currency),
-            }
+            assert line["typical"] == money(1250, currency)
             assert line["typical_reporting"] == in_reporting(1250, currency)
             # 1250 * 30 // 14, then converted once.
-            assert line["monthly_equivalent"] == {
-                "amount": 2678,
-                "currency": currency,
-                "exponent": minor_exponent(currency),
-            }
+            assert line["monthly_equivalent"] == money(2678, currency)
             assert line["monthly_equivalent_reporting"] == in_reporting(2678, currency)
             assert line["unconverted"] == 0
 

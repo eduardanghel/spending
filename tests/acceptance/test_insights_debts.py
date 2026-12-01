@@ -5,8 +5,7 @@ import datetime as dt
 import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
 
-from spending.money import minor_exponent
-from tests.acceptance.api_helpers import read, retry
+from tests.acceptance.api_helpers import money, read, retry
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
     add_debt_terms,
@@ -90,19 +89,11 @@ def test_foreign_debt_in_reporting_currency_on_staging(fetch: Fetch, api_token: 
             body = read(fetch, api_token, "/api/v1/debts")
             line = next((d for d in body if d["account_id"] == card.id), None)
             assert line is not None, "the card is missing from /debts"
-            assert line["owed"] == {
-                "amount": 210000,
-                "currency": currency,
-                "exponent": minor_exponent(currency),
-            }
+            assert line["owed"] == money(210000, currency)
             assert line["owed_reporting"] == in_reporting(210000, currency)
             assert line["monthly_payment_reporting"] == in_reporting(30000, currency)
             terms = line["terms"]
-            assert terms["min_payment"] == {
-                "amount": 2501,
-                "currency": currency,
-                "exponent": minor_exponent(currency),
-            }
+            assert terms["min_payment"] == money(2501, currency)
             assert terms["min_payment_reporting"] == in_reporting(2501, currency)
             projection = line["projection"]
             for name in ("balance_at_promo_end", "total_interest"):

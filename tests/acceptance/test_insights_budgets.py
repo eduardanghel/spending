@@ -3,8 +3,7 @@
 import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
 
-from spending.money import minor_exponent
-from tests.acceptance.api_helpers import read, retry
+from tests.acceptance.api_helpers import money, read, retry
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
     add_raw_transaction,
@@ -107,12 +106,8 @@ def test_budgeted_child_spend_shows_once_on_staging(fetch: Fetch, api_token: str
             assert body["month"] == month, f"asked for {month}, got {body['month']}"
             return {line["category"]["id"]: line for line in body["lines"]}
 
-        def money(minor: int) -> dict[str, object]:
-            return {
-                "amount": minor,
-                "currency": account.currency,
-                "exponent": minor_exponent(account.currency),
-            }
+        def in_account(minor: int) -> dict[str, object]:
+            return money(minor, account.currency)
 
         # All of the parent's spend sits in its budgeted child: no unbudgeted line.
         add_transaction(account, amount=-3000, day=today, merchant="Shop", category=budgeted)
@@ -120,7 +115,7 @@ def test_budgeted_child_spend_shows_once_on_staging(fetch: Fetch, api_token: str
         def only_the_child() -> None:
             found = lines()
             assert budgeted.id in found, "the budgeted child has no line"
-            assert found[budgeted.id]["spent"] == money(3000)
+            assert found[budgeted.id]["spent"] == in_account(3000)
             assert parent.id not in found, "the parent showed the budgeted child's spend again"
 
         retry(only_the_child)
@@ -132,8 +127,8 @@ def test_budgeted_child_spend_shows_once_on_staging(fetch: Fetch, api_token: str
             found = lines()
             assert budgeted.id in found, "the budgeted child has no line"
             assert parent.id in found, "the parent has no unbudgeted line"
-            assert found[budgeted.id]["spent"] == money(3000)
+            assert found[budgeted.id]["spent"] == in_account(3000)
             line = found[parent.id]
-            assert (line["status"], line["spent"]) == ("unbudgeted", money(1200))
+            assert (line["status"], line["spent"]) == ("unbudgeted", in_account(1200))
 
         retry(child_and_parent)

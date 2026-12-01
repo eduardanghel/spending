@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from spending.money import minor_exponent
+from tests.acceptance.api_helpers import money
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import add_raw_transaction, new_tag, synthetic_account
 
@@ -305,11 +305,9 @@ def test_trip_cost_nets_a_refund_after_the_trip_on_staging(
         assert resp.status == 200, f"{path} got {resp.status}"
         line = next((t for t in resp.body if t["id"] == trip.id), None)
         assert line is not None, "the trip is missing from /trips"
-        assert line["spend"] == {
-            "amount": 4200,
-            "currency": settings.REPORTING_CURRENCY,
-            "exponent": minor_exponent(settings.REPORTING_CURRENCY),
-        }, "the trip's cost did not net the refund of its purchase"
+        assert line["spend"] == money(4200, settings.REPORTING_CURRENCY), (
+            "the trip's cost did not net the refund of its purchase"
+        )
         assert line["unconverted"] == 0
 
         path = f"/api/v1/transactions?trip={trip.id}&limit=100"
