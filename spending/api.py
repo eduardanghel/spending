@@ -18,6 +18,8 @@ from rest_framework.response import Response
 from rest_framework.utils.urls import replace_query_param
 from rest_framework.views import APIView
 
+from spending.money import minor_exponent
+
 _INT64 = 2**63
 
 
@@ -37,13 +39,17 @@ class Money(serializers.Serializer[Any]):
 
     amount = serializers.IntegerField(min_value=-_INT64, max_value=_INT64 - 1)
     currency = serializers.CharField(min_length=3, max_length=3)
+    exponent = serializers.IntegerField(
+        min_value=0,
+        help_text="ISO 4217 decimal places of the currency: 31240 GBP is 312.40, 1500 JPY is 1500.",
+    )
 
 
 @extend_schema_field(Money(allow_null=True))
 class MoneyField(serializers.Field[Any, Any, Any, Any]):
-    """Read-only. Reads two attributes off the object and writes them as one Money value,
-    or null when the amount is unknown. As the child of a DictField or ListField, pass
-    `source=None`: the parent hands each value straight in."""
+    """Read-only. Reads two attributes off the object and writes them, with the currency's
+    exponent, as one Money value, or null when the amount is unknown. As the child of a
+    DictField or ListField, pass `source=None`: the parent hands each value straight in."""
 
     def __init__(self, amount_attr: str, currency_attr: str, **kwargs: Any) -> None:
         self.amount_attr = amount_attr
@@ -61,7 +67,8 @@ class MoneyField(serializers.Field[Any, Any, Any, Any]):
             raise TypeError(
                 f"{self.amount_attr} must be int minor units, not {type(amount).__name__}"
             )
-        return {"amount": amount, "currency": getattr(value, self.currency_attr)}
+        currency = getattr(value, self.currency_attr)
+        return {"amount": amount, "currency": currency, "exponent": minor_exponent(currency)}
 
 
 @extend_schema_field(

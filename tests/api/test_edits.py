@@ -214,7 +214,7 @@ def test_put_budgets_upsert_and_delete(api_client: CheckedClient) -> None:
     response = _budgets(api_client, {"limits": {str(groceries.id): 40000, str(eating.id): 10000}})
     assert response.status_code == 200
     limits = {line["category"]["id"]: line["limit"] for line in response.json()["lines"]}
-    assert limits[groceries.id] == {"amount": 40000, "currency": "GBP"}
+    assert limits[groceries.id] == {"amount": 40000, "currency": "GBP", "exponent": 2}
     assert Budget.objects.filter(month=month).count() == 2
 
     response = _budgets(api_client, {"limits": {str(groceries.id): 45000, str(eating.id): None}})
@@ -247,7 +247,7 @@ def test_removing_a_months_last_budget_sticks(api_client: CheckedClient) -> None
     assert Budget.objects.get(month=dt.date(2026, 10, 1)).limit == 100
     assert _budgets(api_client, {"limits": {str(groceries.id): 300}}).status_code == 200
     lines = api_client.get("/api/v1/budgets", {"month": "2026-12"}).json()["lines"]
-    assert [line["limit"] for line in lines] == [{"amount": 300, "currency": "GBP"}]
+    assert [line["limit"] for line in lines] == [{"amount": 300, "currency": "GBP", "exponent": 2}]
 
 
 def test_put_budgets_bad_input_is_400_and_writes_nothing(api_client: CheckedClient) -> None:
@@ -331,7 +331,7 @@ def test_valuation_creates_and_snapshots(api_client: CheckedClient) -> None:
     body = {"account": account.id, "as_of": "2026-10-31", "amount": 1234500}
     response = api_client.post("/api/v1/valuations", body, format="json")
     assert response.status_code == 201
-    assert response.json()["amount"] == {"amount": 1234500, "currency": "GBP"}
+    assert response.json()["amount"] == {"amount": 1234500, "currency": "GBP", "exponent": 2}
     valuation = ManualValuation.objects.get()
     assert valuation.currency == "GBP"
     assert BalanceSnapshot.objects.get(account=account).amount == 1234500

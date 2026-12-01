@@ -39,7 +39,7 @@ def _cat(name: str, parent: Category | None = None) -> Category:
 
 
 def _money(amount: int) -> dict[str, Any]:
-    return {"amount": amount, "currency": "GBP"}
+    return {"amount": amount, "currency": "GBP", "exponent": 2}
 
 
 def test_summary_equals_selector(account: Account, api_client: CheckedClient) -> None:
@@ -72,7 +72,7 @@ def test_summary_equals_selector(account: Account, api_client: CheckedClient) ->
         "budgets": [
             {
                 "category": {"id": b.category_id, "name": names[b.category_id]},
-                "limit": {"amount": b.limit, "currency": b.currency},
+                "limit": {"amount": b.limit, "currency": b.currency, "exponent": 2},
                 "spent": _money(b.spent),
                 "percent": b.percent,
                 "status": b.status,

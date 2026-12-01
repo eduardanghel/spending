@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from spending.money import minor_exponent
 from tests.acceptance.api_helpers import read, retry
 from tests.acceptance.conftest import Fetch, assert_canonical_next
 from tests.acceptance.insights_data import (
@@ -39,7 +40,11 @@ def wire(serializer: Any) -> Any:
 def money(amount: int) -> dict[str, Any]:
     from django.conf import settings
 
-    return {"amount": amount, "currency": settings.REPORTING_CURRENCY}
+    return {
+        "amount": amount,
+        "currency": settings.REPORTING_CURRENCY,
+        "exponent": minor_exponent(settings.REPORTING_CURRENCY),
+    }
 
 
 def test_review_on_staging(fetch: Fetch, api_token: str, api_url: str) -> None:

@@ -34,7 +34,7 @@ def _txn(account: Account, amount: int, merchant: str = "", **kw: Any) -> None:
 
 
 def _money(amount: int) -> dict[str, Any]:
-    return {"amount": amount, "currency": "GBP"}
+    return {"amount": amount, "currency": "GBP", "exponent": 2}
 
 
 def test_merchants_fold_case_and_spaces(account: Account) -> None:

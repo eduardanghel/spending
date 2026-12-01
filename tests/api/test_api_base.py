@@ -28,6 +28,7 @@ from rest_framework.views import APIView
 from ledger.models import Transaction
 from ledger.services.review import SETTABLE_KINDS
 from spending.api import KeysetPagination, MoneyField
+from spending.money import minor_exponent
 from spending.urls import build_urlpatterns
 from tests.api.conftest import CheckedClient, assert_no_float, check_body
 
@@ -153,8 +154,8 @@ def test_money_field() -> None:
     assert field.to_representation(SimpleNamespace(amount=-1234, currency="GBP")) == {
         "amount": -1234,
         "currency": "GBP",
+        "exponent": 2,
     }
-    assert field.to_representation(SimpleNamespace(amount=None, currency="GBP")) is None
     assert field.read_only
 
 
@@ -169,7 +170,34 @@ def test_money_field_refuses_anything_but_an_int(amount: object) -> None:
 def test_money_field_with_other_attribute_names() -> None:
     field = MoneyField("amount_gbp", "reporting_currency")
     obj = SimpleNamespace(amount_gbp=5, reporting_currency="GBP", amount=1, currency="USD")
-    assert field.to_representation(obj) == {"amount": 5, "currency": "GBP"}
+    assert field.to_representation(obj) == {
+        "amount": 5,
+        "currency": "GBP",
+        "exponent": 2,
+    }
+
+
+@pytest.mark.parametrize(
+    ("amount", "currency", "exponent"),
+    [(1500, "JPY", 0), (1234, "KWD", 3), (1, "CLF", 4), (31240, "GBP", 2)],
+)
+def test_money_exponent_follows_iso(amount: int, currency: str, exponent: int) -> None:
+    field = MoneyField("amount", "currency")
+    out = field.to_representation(SimpleNamespace(amount=amount, currency=currency))
+    assert out == {"amount": amount, "currency": currency, "exponent": exponent}
+    assert out["exponent"] == minor_exponent(currency)
+
+
+def test_money_null_stays_null() -> None:
+    field = MoneyField("amount", "currency")
+    assert field.to_representation(SimpleNamespace(amount=None, currency="GBP")) is None
+
+
+def test_schema_money_requires_exponent() -> None:
+    doc = SchemaGenerator(urlconf="tests.urlconfs.api").get_schema(public=True)  # type: ignore[no-untyped-call]
+    money = doc["components"]["schemas"]["Money"]
+    assert {"amount", "currency", "exponent"} <= set(money["required"])
+    assert money["properties"]["exponent"]["type"] == "integer"
 
 
 # --- keyset paging ---------------------------------------------------------------------
@@ -340,3 +368,35 @@ def test_schema_declares_the_error_answers_each_edit_can_give() -> None:
     resolve = ops["review_resolve"]["description"]
     assert "malformed or unknown id" in resolve, resolve
     assert "action that doesn't fit the item" in resolve, resolve
+
+
+# Operations allowed a non-JSON request body (a file upload). Chunk 2 adds import_statement.
+NON_JSON_BODY_OPERATIONS = {"import_statement"}
+
+
+def test_schema_write_bodies_are_json_only() -> None:
+    doc = SchemaGenerator(urlconf="tests.urlconfs.api").get_schema(public=True)  # type: ignore[no-untyped-call]
+    offenders = {}
+    inspected = 0
+    for route, methods in doc["paths"].items():
+        for method, op in methods.items():
+            body = op.get("requestBody") if isinstance(op, dict) else None
+            if not body or op.get("operationId") in NON_JSON_BODY_OPERATIONS:
+                continue
+            inspected += 1
+            if set(body["content"]) != {"application/json"}:
+                offenders[f"{method.upper()} {route}"] = sorted(body["content"])
+    assert inspected > 0, "no request bodies in the schema; nothing was checked"
+    assert not offenders
+
+
+def test_form_body_is_refused(
+    api_client: CheckedClient, make_txn: Callable[..., Transaction]
+) -> None:
+    row = make_txn()
+    response = api_client.patch(
+        f"/api/v1/transactions/{row.id}",
+        "category=1",
+        content_type="application/x-www-form-urlencoded",
+    )
+    assert response.status_code == 415

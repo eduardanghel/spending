@@ -103,13 +103,13 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
 - Produces: the rule that only `import_statement` may list a non-JSON request body (chunk 2
   adds it).
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_schema_write_bodies_are_json_only`: load the generated schema; every operation's `requestBody.content` keys are exactly `{"application/json"}`, except an allow-list holding only `import_statement` (empty match today).
   - `test_form_body_is_refused`: `PATCH /api/v1/transactions/{id}` with `application/x-www-form-urlencoded` answers 415.
-- [ ] **Step 2: Run** `uv run pytest tests/api/test_api_base.py -q`. Expected: FAIL.
-- [ ] **Step 3: Set the parser default**, then `make schema`.
-- [ ] **Step 4: Run** `uv run pytest tests/api -q`. Expected: PASS (existing tests already send JSON).
-- [ ] **Step 5: Commit** "Accept only JSON bodies on API writes".
+- [x] **Step 2: Run** `uv run pytest tests/api/test_api_base.py -q`. Expected: FAIL.
+- [x] **Step 3: Set the parser default**, then `make schema`.
+- [x] **Step 4: Run** `uv run pytest tests/api -q`. Expected: PASS (existing tests already send JSON).
+- [x] **Step 5: Commit** "Accept only JSON bodies on API writes".
 
 ### Task 1.2: Exponent on every amount, connector type on connections
 
@@ -125,24 +125,24 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
   required. `ConnectionHealth.connector_type` is the `ConnectorType` value (string enum in the
   schema).
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_money_exponent_follows_iso`: `MoneyField` on `(1500, "JPY")` gives exponent 0, `(1234, "KWD")` 3, `(1, "CLF")` 4, `(31240, "GBP")` 2, each from `spending.money.minor_exponent`.
   - `test_money_null_stays_null`: an unknown amount is still `null`, not an object.
   - `test_connections_carry_connector_type`.
   - `test_schema_money_requires_exponent`: the `Money` component lists `exponent` in `required`.
-- [ ] **Step 2: Run** `uv run pytest tests/api -q`. Expected: FAIL.
-- [ ] **Step 3: Implement**, `make schema`, update architecture §8's money bullet and add the decision record.
-- [ ] **Step 4: Run** `make check`. Expected: PASS.
-- [ ] **Step 5: Commit** "Send each amount's ISO exponent so clients need no currency table".
+- [x] **Step 2: Run** `uv run pytest tests/api -q`. Expected: FAIL.
+- [x] **Step 3: Implement**, `make schema`, update architecture §8's money bullet and add the decision record.
+- [x] **Step 4: Run** `make check`. Expected: PASS.
+- [x] **Step 5: Commit** "Send each amount's ISO exponent so clients need no currency table".
 
 ### Task 1.3: Acceptance
 
 **Files:**
 - Create: `tests/acceptance/test_api_contract.py`
 
-- [ ] **Step 1: Write** `test_deployed_schema_writes_are_json_only` (fetch `/api/v1/schema` with `api_token`, same rule as 1.1) and `test_money_carries_exponent_on_staging` (walk `/summary`, `/transactions?limit=5` and `/widget`; every object with `amount` and `currency` has `exponent == minor_exponent(currency)`).
-- [ ] **Step 2: Run** `uv run pytest tests/acceptance/test_api_contract.py --collect-only -q`. Expected: 2 tests collected.
-- [ ] **Step 3: Commit** "Check the client contract on staging".
+- [x] **Step 1: Write** `test_deployed_schema_writes_are_json_only` (fetch `/api/v1/schema` with `api_token`, same rule as 1.1) and `test_money_carries_exponent_on_staging` (walk `/summary`, `/transactions?limit=5` and `/widget`; every object with `amount` and `currency` has `exponent == minor_exponent(currency)`).
+- [x] **Step 2: Run** `uv run pytest tests/acceptance/test_api_contract.py --collect-only -q`. Expected: 2 tests collected.
+- [x] **Step 3: Commit** "Check the client contract on staging".
 
 ## Chunk 2: `POST /api/v1/imports`
 

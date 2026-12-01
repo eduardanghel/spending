@@ -3,6 +3,7 @@
 import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
 
+from spending.money import minor_exponent
 from tests.acceptance.api_helpers import read, retry
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
@@ -169,10 +170,22 @@ def test_foreign_review_items_in_reporting_currency_on_staging(
                 found.update((r["id"], r) for r in page["results"])
             assert wanted <= found.keys(), f"missing from the inbox: {wanted - found.keys()}"
             txn = found[f"txn:{row.id}"]
-            assert txn["amount"] == {"amount": -1000, "currency": currency}
-            assert txn["amount_reporting"] == {"amount": -861, "currency": reporting}
+            assert txn["amount"] == {
+                "amount": -1000,
+                "currency": currency,
+                "exponent": minor_exponent(currency),
+            }
+            assert txn["amount_reporting"] == {
+                "amount": -861,
+                "currency": reporting,
+                "exponent": minor_exponent(reporting),
+            }
             sub = found[f"sub:{subscription.id}"]
-            assert sub["amount"] == {"amount": -999, "currency": currency}
+            assert sub["amount"] == {
+                "amount": -999,
+                "currency": currency,
+                "exponent": minor_exponent(currency),
+            }
             assert sub["amount_reporting"] == in_reporting(-999, currency)
 
         retry(check)
