@@ -18,6 +18,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
 from connections.models import Account
+from ledger.domain.accounts import as_account_type
 from ledger.domain.totals import TotalRow, totals
 from ledger.models import Category, RefundLink, Transaction, TransferPair
 from ledger.pipeline import StageContext
@@ -96,7 +97,7 @@ def _spend(rows: list[Transaction]) -> int:
                 r.flow_kind,
                 r.status,
                 False,
-                account_type=r.account.type,
+                account_type=as_account_type(r.account.type),
             )
             for r in rows
         ),

@@ -24,6 +24,7 @@ from insights.domain.networth import (
 )
 from insights.models import Budget, Subscription
 from ledger import selectors as ledger_selectors
+from ledger.domain.accounts import as_account_type
 from ledger.domain.fx import to_reporting
 from ledger.domain.totals import (
     CategoryRow,
@@ -255,7 +256,7 @@ def _category_rows(start: date, end: date) -> list[CategoryRow]:
         "category_id",
         "account__type",
     )
-    return [CategoryRow(*v[:-1], account_type=v[-1]) for v in values]
+    return [CategoryRow(*v[:-1], account_type=as_account_type(v[-1])) for v in values]
 
 
 def totals_between(start: date, end: date) -> Totals:

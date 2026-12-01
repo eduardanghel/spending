@@ -3,6 +3,7 @@ import datetime as dt
 import pytest
 
 from connections.models import Account
+from ledger.domain.accounts import as_account_type
 from ledger.domain.totals import TotalRow, totals
 from ledger.models import Transaction, Trip
 from tests.api.conftest import CheckedClient
@@ -134,7 +135,7 @@ def test_trip_spend_equals_totals(api_client: CheckedClient, account: Account) -
 
     expected = totals(
         [
-            TotalRow(*row[:-1], account_type=row[-1])
+            TotalRow(*row[:-1], account_type=as_account_type(row[-1]))
             for row in Transaction.objects.filter(trip=trip).values_list(
                 "amount_reporting",
                 "reporting_currency",

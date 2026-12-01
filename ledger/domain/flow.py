@@ -10,23 +10,25 @@ is the name of one of Eddie's investing institutions, which the caller passes in
 import re
 from dataclasses import dataclass
 
+from ledger.domain.accounts import AccountType
+
 # FlowKind and Transaction.ReviewReason values; a test checks they stay valid.
 SPEND, INCOME, TRANSFER = "spend", "income", "transfer"
 SAVING_INVESTING, REFUND, FEE = "saving_investing", "refund", "fee"
 INTEREST, DEBT_REPAYMENT = "interest", "debt_repayment"
 TRANSFER_UNMATCHED, TRANSFER_AMBIGUOUS = "transfer_unmatched", "transfer_ambiguous"
 
-_DEBT_ACCOUNTS = frozenset({"card", "loan"})
-_INVESTING_ACCOUNTS = frozenset({"savings", "broker", "pension"})
+_DEBT_ACCOUNTS: frozenset[AccountType] = frozenset({"card", "loan"})
+_INVESTING_ACCOUNTS: frozenset[AccountType] = frozenset({"savings", "broker", "pension"})
 
 
 @dataclass(frozen=True, slots=True)
 class FlowInput:
     amount: int
-    account_type: str
+    account_type: AccountType
     descriptor: str  # read only to find an investing institution's name (data, never code)
     hint: str  # "" or a FlowHint value, from the provider's structured fields
-    pair_in_account_type: str | None  # set when this row is in a pair
+    pair_in_account_type: AccountType | None  # set when this row is in a pair
     current_reason: str  # so transfer_ambiguous is respected
     rule_kind: str = ""  # the flow kind one of Eddie's rules sets, "" when none does
     is_refund: bool = False  # the row is linked to the purchase it reverses

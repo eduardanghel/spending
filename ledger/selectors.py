@@ -16,6 +16,7 @@ from django.conf import settings
 from django.db.models import F, Q, QuerySet
 
 from connections.models import Account, BalanceSnapshot
+from ledger.domain.accounts import as_account_type
 from ledger.domain.country import country_name
 from ledger.domain.fx import MAX_AGE_DAYS
 from ledger.domain.rules import fold
@@ -63,7 +64,7 @@ def reconcile(
         candidates = candidates.filter(connection_id__in=connection_ids)
     account_list = list(candidates)
     ids = [a.pk for a in account_list]
-    account_types = {a.pk: a.type for a in account_list}
+    account_types = {a.pk: as_account_type(a.type) for a in account_list}
 
     rows: dict[int, list[TotalRow]] = defaultdict(list)
     native_net: dict[int, int] = defaultdict(int)
@@ -201,7 +202,7 @@ def spend_breakdown(month: date, *, by: str, today: date) -> SpendBreakdown:
             kind,
             status,
             review,
-            account_type=account_type,
+            account_type=as_account_type(account_type),
             key=fold(value) if by == "merchant" else value,
             name=value if by == "merchant" else country_name(value),
         )
@@ -368,7 +369,15 @@ def trips() -> list[TripLine]:
         *refunds,
     ):
         rows[trip_id].append(
-            TotalRow(reporting, reporting_cur, amount, kind, status, review, account_type=acc_type)
+            TotalRow(
+                reporting,
+                reporting_cur,
+                amount,
+                kind,
+                status,
+                review,
+                account_type=as_account_type(acc_type),
+            )
         )
     return [
         TripLine(

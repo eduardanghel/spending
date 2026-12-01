@@ -15,6 +15,7 @@ from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from connections.models import Account, Institution
+from ledger.domain.accounts import AccountType, as_account_type
 from ledger.domain.flow import TRANSFER_UNMATCHED, FlowInput, classify
 from ledger.domain.rules import RuleSpec, RuleTarget, first_flow_kind
 from ledger.domain.transfers import MAX_DAY_GAP
@@ -135,13 +136,13 @@ def _decide(
     rows: list[Transaction], names: dict[int, str], rules: list[RuleSpec]
 ) -> dict[int, _Decision]:
     """Each row's kind and stage-owned reason, from its pairs and refund links as read now."""
-    pair_type: dict[int, str] = {}
+    pair_type: dict[int, AccountType] = {}
     ids = [r.id for r in rows]
     pairs = TransferPair.objects.filter(Q(out_txn_id__in=ids) | Q(in_txn_id__in=ids))
     for out_id, in_id, in_type in pairs.values_list(
         "out_txn_id", "in_txn_id", "in_txn__account__type"
     ):
-        pair_type[out_id] = pair_type[in_id] = in_type
+        pair_type[out_id] = pair_type[in_id] = as_account_type(in_type)
     refunds = set(
         RefundLink.objects.filter(refund_txn_id__in=ids).values_list("refund_txn_id", flat=True)
     )
@@ -161,7 +162,7 @@ def _decide(
         kind, reason = classify(
             FlowInput(
                 amount=row.amount,
-                account_type=row.account.type,
+                account_type=as_account_type(row.account.type),
                 descriptor=row.description or row.merchant,
                 hint=row.flow_hint,
                 pair_in_account_type=pair_type.get(row.id),

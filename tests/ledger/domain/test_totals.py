@@ -3,6 +3,7 @@ from typing import Any
 
 import pytest
 
+from ledger.domain.accounts import ACCOUNT_TYPES, AccountType
 from ledger.domain.flow import TRANSFER_UNMATCHED, FlowInput, classify
 from ledger.domain.totals import (
     CategoryRow,
@@ -105,7 +106,7 @@ def test_total_equals_sum_of_rows() -> None:
                 status=rng.choice(["booked", "booked", "pending"]),
                 needs_review=rng.random() < 0.2,
                 reporting_currency=rng.choice([GBP, GBP, GBP, "EUR"]),
-                account_type=rng.choice(["", "current", "card", "savings", "broker", "pension"]),
+                account_type=rng.choice(sorted(ACCOUNT_TYPES)),
             )
         )
     t = run(*rows)
@@ -431,7 +432,7 @@ def test_row_without_account_type_is_refused(cls: type[TotalRow]) -> None:
 # only changes once it is paired or Eddie's rule gives it a move kind.
 
 
-def _unpaired(amount: int, account_type: str, hint: str = "") -> TotalRow:
+def _unpaired(amount: int, account_type: AccountType, hint: str = "") -> TotalRow:
     flow = FlowInput(
         amount=amount,
         account_type=account_type,
@@ -445,7 +446,7 @@ def _unpaired(amount: int, account_type: str, hint: str = "") -> TotalRow:
 
 
 @pytest.mark.parametrize("account_type", ["savings", "broker", "pension"])
-def test_unpaired_outflow_from_savings_is_spend_and_leaves_saved(account_type: str) -> None:
+def test_unpaired_outflow_from_savings_is_spend_and_leaves_saved(account_type: AccountType) -> None:
     r = _unpaired(-25000, account_type)
     assert (r.flow_kind, r.needs_review) == ("spend", False)
     t = run(r)
@@ -454,7 +455,9 @@ def test_unpaired_outflow_from_savings_is_spend_and_leaves_saved(account_type: s
 
 
 @pytest.mark.parametrize("account_type", ["savings", "broker", "pension"])
-def test_unmatched_transfer_out_of_savings_is_spend_and_leaves_saved(account_type: str) -> None:
+def test_unmatched_transfer_out_of_savings_is_spend_and_leaves_saved(
+    account_type: AccountType,
+) -> None:
     flow = FlowInput(-25000, account_type, "SYNTHETIC PAYEE", "transfer", None, "")
     assert classify(flow, frozenset()) == ("spend", TRANSFER_UNMATCHED)
     t = run(_unpaired(-25000, account_type, hint="transfer"))
@@ -499,7 +502,7 @@ def test_rule_marking_a_savings_outflow_as_a_transfer_lowers_saved() -> None:
 @pytest.mark.parametrize("account_type", ["savings", "broker", "pension"])
 @pytest.mark.parametrize("hint", ["", "transfer"])
 def test_wealth_outflow_to_an_investing_institution_is_neither_spend_nor_saved(
-    account_type: str, hint: str
+    account_type: AccountType, hint: str
 ) -> None:
     flow = FlowInput(-25000, account_type, "TOP UP SYNTHVEST ISA", hint, None, "")
     kind, reason = classify(flow, frozenset({"synthvest"}))
@@ -522,3 +525,24 @@ def test_wealth_to_investing_outflow_leaves_other_rows_totals_alone() -> None:
     assert (after.saved, after.spend, after.income) == (before.saved, before.spend, 0)
     assert (before.saved, before.spend) == (60000, 1200)
     assert after.moved["saving_investing"] == before.moved["saving_investing"] - 25000
+
+
+@pytest.mark.parametrize("cls", [TotalRow, CategoryRow, KeyedRow])
+@pytest.mark.parametrize("account_type", ["saving", "Savings", ""])
+def test_row_with_unknown_account_type_is_refused(cls: type[TotalRow], account_type: str) -> None:
+    # A typo would otherwise read as a spending account and quietly change `saved`.
+    extras: dict[type[TotalRow], dict[str, Any]] = {
+        CategoryRow: {"category_id": None},
+        KeyedRow: {"key": "k", "name": "k"},
+    }
+    with pytest.raises(ValueError, match="account type"):
+        cls(
+            -1000,
+            GBP,
+            -1000,
+            "saving_investing",
+            "booked",
+            False,
+            account_type=account_type,  # type: ignore[arg-type]
+            **extras.get(cls, {}),
+        )
