@@ -18,6 +18,7 @@ from connections.models import Account, BalanceSnapshot
 from insights.models import Budget, DebtTerms, ManualValuation, Subscription
 from ledger.models import FxRate, Transaction
 from spending.validators import validate_currency_code
+from tests.acceptance.currency_fields import currency_fields
 from tests.factories import (
     AccountFactory,
     BalanceSnapshotFactory,
@@ -59,6 +60,12 @@ FIELDS: list[tuple[type[Model], str, Callable[[], Model]]] = [
     (Transaction, "reporting_currency", TransactionFactory.create),
 ]
 IDS = [f"{model.__name__}.{field}" for model, field, _ in FIELDS]
+
+
+def test_fields_lists_every_currency_validated_field() -> None:
+    """A new currency field left out of FIELDS would go untested, so this names it."""
+    listed = {(model._meta.app_label, model.__name__, field) for model, field, _ in FIELDS}
+    assert listed == set(currency_fields())
 
 
 def _codes(error: ValidationError, field: str) -> list[str | None]:
