@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from connections.domain.statements import StatementError
 from connections.models import RawRecord
-from ledger.forms import ImportForm, import_error_message, other_counts
+from ledger.forms import ImportForm, other_counts
 from ledger.models import (
     Category,
     FlowKind,
@@ -30,6 +30,7 @@ from ledger.selectors import reconcile
 from ledger.services import legs, review
 from ledger.services.categories import set_branch_is_spend
 from ledger.services.flow import reclassify
+from ledger.services.imports import import_error_message
 from ledger.services.refunds import hold_for_link
 from ledger.services.trips import TripEditRefused, TripGone, edit_trip
 

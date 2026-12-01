@@ -21,9 +21,11 @@ from django.utils import timezone
 from connections.connectors.base import AccountInfo
 from connections.connectors.files import importer_for
 from connections.domain.raw import file_payload
-from connections.domain.statements import Statement, StatementError
+from connections.domain.statements import Statement
+from connections.domain.statements import StatementError as StatementError  # re-exported
 from connections.models import Account, Connection, ConnectorType, Institution, RawRecord
 from connections.services.ingest import raw_hash, upsert_account
+from ledger.domain.import_messages import import_error_message as import_error_message
 from ledger.models import Transaction
 from ledger.pipeline import NormaliseError
 from ledger.services.failures import record_connection_ok

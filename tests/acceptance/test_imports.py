@@ -146,7 +146,7 @@ def test_mt940_import_on_staging(db_connection: BaseDatabaseWrapper) -> None:
 def test_revoked_file_connection_refused_on_staging(db_connection: BaseDatabaseWrapper) -> None:
     from connections.domain.statements import StatementError
     from connections.models import Connection, ConnectorType, Institution, RawRecord
-    from ledger.forms import import_error_message
+    from ledger.domain.import_messages import import_error_message
     from ledger.services.imports import import_statement
 
     if os.environ.get("ENVIRONMENT") == "prod":
