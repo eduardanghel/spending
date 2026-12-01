@@ -191,7 +191,6 @@ def match_window(ctx: StageContext) -> StageResult:
         )
         _clear(made, held)
         counts["pairs_created"] = len(made)
-        counts["ambiguous"] = len(ambiguous)
 
         # Decided again under the locks: a row Eddie settled or paired since the read is
         # his now.
@@ -208,4 +207,9 @@ def match_window(ctx: StageContext) -> StageResult:
         unflag = [i for i in unflag if i in held and held[i].review_reason == _AMBIGUOUS]
         _set_reason(flag, needs_review=True, review_reason=_AMBIGUOUS)
         _set_reason(unflag, needs_review=False, review_reason="")
+        # The window's ambiguous rows that carry the flag now, those flagged by an earlier
+        # run included. A row Eddie settled since the first read isn't one of them.
+        counts["ambiguous"] = Transaction.objects.filter(
+            id__in=ambiguous, review_reason=_AMBIGUOUS
+        ).count()
     return StageResult(NAME, ok=True, counts=counts)

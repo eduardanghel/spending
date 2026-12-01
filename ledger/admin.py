@@ -400,6 +400,19 @@ class TransferPairAdminForm(forms.ModelForm[TransferPair]):
             self.released = [i for i in was if i not in ids]
         held = legs.hold_legs(ids, also=self.released)
         self.held = set(held)
+        # As `pair_with` and the transfers stage: a pending row may yet change or vanish.
+        unbooked = [
+            (field, row)
+            for field, row in (("out_txn", out), ("in_txn", into))
+            if held.get(row.id, row).status != Transaction.Status.BOOKED
+        ]
+        for field, _row in unbooked:
+            self.add_error(
+                field,
+                ValidationError("Only booked transactions can be paired.", code="invalid"),
+            )
+        if unbooked:
+            return cleaned
         try:
             legs.refuse_hand_links(ids)
         except ValidationError as exc:
@@ -433,17 +446,29 @@ class TransferPairAdmin(admin.ModelAdmin[TransferPair]):
     ) -> None:
         super().save_model(request, obj, form, change)
         # Under the form's locks, as `pair_with` does: pairing is Eddie's newest word, so
-        # it clears a "not a transfer" lock and the transfer item on the legs. A leg is no
-        # purchase and no refund now, so its auto links go, and every row whose kind this
-        # changes, a leg the edit let go included, takes its new kind at once.
+        # it clears a "not a transfer" lock and the transfer item on the legs. An edit that
+        # keeps the legs, such as a new confidence, says nothing new about them, so a lock
+        # or item set since stays. A leg is no purchase and no refund now, so its auto
+        # links go, and every row whose kind this changes, a leg the edit let go
+        # included, takes its new kind at once.
         ids = [obj.out_txn_id, obj.in_txn_id]
-        Transaction.objects.filter(id__in=ids).update(
-            review_reason="", needs_review=False, flow_kind_locked=False, updated_at=timezone.now()
-        )
+        if not change or {"out_txn", "in_txn"} & set(form.changed_data):
+            Transaction.objects.filter(id__in=ids).update(
+                review_reason="",
+                needs_review=False,
+                flow_kind_locked=False,
+                updated_at=timezone.now(),
+            )
         pair_form = cast(TransferPairAdminForm, form)
         unlinked, freed = legs.clear_legs(ids, pair_form.held)
         released = pair_form.released
         reclassify([*ids, *released, *unlinked, *freed])
+
+    def delete_model(self, request: HttpRequest, obj: TransferPair) -> None:
+        legs.release_pairs(TransferPair.objects.filter(id=obj.id))
+
+    def delete_queryset(self, request: HttpRequest, queryset: QuerySet[TransferPair]) -> None:
+        legs.release_pairs(queryset)
 
 
 class RefundLinkAdminForm(forms.ModelForm[RefundLink]):
