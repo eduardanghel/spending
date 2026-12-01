@@ -221,14 +221,14 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
 
 **Interfaces:**
 - Produces: `Notification.Status` (`pending`, `sending`, `sent`, `failed`, `skipped`), fields `status` (`db_default="pending"`, indexed with `send_after`), `attempts` (`db_default=0`), `last_error` (CharField 40, `db_default=""`), `send_after` (DateTimeField, null), `claimed_at` (DateTimeField, null). `Notification.Type.WIDGET_REFRESH = "widget_refresh"`. `Device.Environment` (`sandbox`, `production`), `environment` (`db_default="production"`). `POST /devices` body gains optional `environment`.
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_existing_rows_become_skipped_before_sending`: a migration test (`MigrationExecutor` back to 0002, create two rows, forward) leaves both `skipped` with `last_error="before_sending"`; the reverse sets them back to `pending`.
   - `test_reregister_with_other_environment_updates_it`.
   - `test_environment_rejects_other_values`: 400.
-- [ ] **Step 2: Run** `uv run pytest tests/notify tests/api/test_edits.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement**, `makemigrations notify -n delivery_state`, write the data migration, `make schema`.
-- [ ] **Step 4: Run** `make check` and `uv run python manage.py makemigrations --check`. Expected: PASS, "No changes detected".
-- [ ] **Step 5: Commit** "Track each push's delivery and which APNs host a device uses".
+- [x] **Step 2: Run** `uv run pytest tests/notify tests/api/test_edits.py -q`. Expected: FAIL.
+- [x] **Step 3: Implement**, `makemigrations notify -n delivery_state`, write the data migration, `make schema`.
+- [x] **Step 4: Run** `make check` and `uv run python manage.py makemigrations --check`. Expected: PASS, "No changes detected".
+- [x] **Step 5: Commit** "Track each push's delivery and which APNs host a device uses".
 
 ### Task 3.3: APNs adapter and settings
 

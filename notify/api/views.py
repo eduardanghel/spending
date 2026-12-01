@@ -27,7 +27,9 @@ class DevicesView(APIView):
         body = DeviceRegistration(data=request.data)
         body.is_valid(raise_exception=True)
         try:
-            _, created = register_device(body.validated_data["apns_token"])
+            _, created = register_device(
+                body.validated_data["apns_token"], body.validated_data["environment"]
+            )
         except DjangoValidationError as exc:
             raise validation_error(exc) from None
         return Response(status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)

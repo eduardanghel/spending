@@ -991,8 +991,20 @@ components:
         apns_token:
           type: string
           maxLength: 200
+        environment:
+          allOf:
+          - $ref: '#/components/schemas/EnvironmentEnum'
+          default: production
       required:
       - apns_token
+    EnvironmentEnum:
+      enum:
+      - sandbox
+      - production
+      type: string
+      description: |-
+        * `sandbox` - Sandbox
+        * `production` - Production
     ErrorDetail:
       type: object
       properties:
