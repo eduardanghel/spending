@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from django.db.backends.base.base import BaseDatabaseWrapper
 
+from spending.money import minor_exponent
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
     add_raw_transaction,
@@ -221,6 +222,7 @@ def test_manual_link_nets_category_spend_on_staging(
         assert lines[category.id]["spent"] == {
             "amount": 3500,
             "currency": settings.REPORTING_CURRENCY,
+            "exponent": minor_exponent(settings.REPORTING_CURRENCY),
         }, "the category's month spend did not net the hand-linked refund"
 
 
