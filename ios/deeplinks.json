@@ -1,0 +1,4 @@
+{
+  "scheme": "spending",
+  "routes": ["home", "transactions", "budgets", "inbox", "wealth", "subscriptions", "connections"]
+}

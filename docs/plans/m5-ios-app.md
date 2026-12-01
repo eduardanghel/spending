@@ -197,7 +197,7 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
   - `Push(kind: Literal["alert", "background"], title: str, body: str, link: str, collapse_id: str)`; `apns_body(push) -> dict` (`{"aps": {"alert": {"title", "body"}, "sound": "default"}, "link": ...}` or `{"aps": {"content-available": 1}}`); `collapse_id(dedupe_key) -> str` (SHA-256 hex, first 64 chars).
   - `Message(title: str, body: str, link: str)`; `format_amount(minor: int, currency: str) -> str` (`"312.40 GBP"`, `"1,500 JPY"`, `"-12.30 GBP"`); `render(type: str, facts: Mapping[str, object]) -> Message`, one branch per `Notification.Type` value and `widget_refresh`, wording as S§4.3's table. Facts per type are documented in the module docstring (the keys task 3.4 resolves).
   - `ROUTES: frozenset[str]` = `home`, `transactions`, `budgets`, `inbox`, `wealth`, `subscriptions`, `connections` (a constant, so the runtime image needs nothing from `ios/`), and `link(route, *, id=None, month=None) -> str`, which refuses a route not in it. `ios/deeplinks.json` holds the same list for the Swift side.
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `test_iat_is_stable_within_40_minutes_and_never_older`: times 00:00:00, 00:39:59 share an iat; 00:40:00 starts a new one; `now - iat < 2400` for 1,000 random times.
   - `test_outcome_table`: every row above.
   - `test_format_amount_by_exponent`: GBP, JPY, KWD, negative, thousands separators.
@@ -206,10 +206,10 @@ Human issues: **M5-H1 (#8)** Apple Developer setup, APNs key, bundle ids, build-
   - `test_unknown_sync_code_gets_generic_sentence`.
   - `test_link_refuses_unknown_route`.
   - `test_routes_match_shared_list`: `ROUTES` equals the names in `ios/deeplinks.json`.
-- [ ] **Step 2: Run** `uv run pytest tests/notify -q`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Thousands separators with `f"{major:,}"` on the integer part; the fraction from `divmod` on the minor units (no `float`, no `Decimal` needed). Add `notify/domain` to the float-scan test's module list.
-- [ ] **Step 4: Run** the same. Expected: PASS.
-- [ ] **Step 5: Commit** "Render push text and decide APNs outcomes in pure code".
+- [x] **Step 2: Run** `uv run pytest tests/notify -q`. Expected: FAIL.
+- [x] **Step 3: Implement.** Thousands separators with `f"{major:,}"` on the integer part; the fraction from `divmod` on the minor units (no `float`, no `Decimal` needed). Add `notify/domain` to the float-scan test's module list.
+- [x] **Step 4: Run** the same. Expected: PASS.
+- [x] **Step 5: Commit** "Render push text and decide APNs outcomes in pure code".
 
 ### Task 3.2: Notification state and device environment
 

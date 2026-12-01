@@ -146,7 +146,7 @@ forbidden_modules = ["identity"]
 name = "Pure domain code does not import Django or httpx"
 type = "forbidden"
 # Every new `*/domain` package must be added here.
-source_modules = ["connections.domain", "identity.domain", "insights.domain", "ledger.domain", "spending.money"]
+source_modules = ["connections.domain", "identity.domain", "insights.domain", "ledger.domain", "notify.domain", "spending.money"]
 forbidden_modules = ["django", "httpx"]
 
 [[tool.importlinter.contracts]]
