@@ -17,16 +17,20 @@ A `saving_investing` row on a savings, broker or pension account is never counte
 either the inflow leg of a pair already counted from the other side, or a move between two
 savings accounts, which saves nothing.
 
-An unpaired row on a savings, broker or pension account is not a move, so it never
-changes `saved`: the flow stage makes an outflow `spend` (flagged `transfer_unmatched`
-when the provider called it a transfer) and an inflow `income`. Pairing it, or a rule of
-Eddie's that gives it a move kind, turns it into a withdrawal or deposit (issue #336).
+An unpaired row on a savings, broker or pension account never changes `saved`. The flow
+stage makes an outflow `spend` (flagged `transfer_unmatched` when the provider called it a
+transfer) and an inflow `income`. Pairing it, or a rule of Eddie's that gives it a move
+kind, turns it into a withdrawal or deposit (issue #336). The exception is an outflow
+whose descriptor names one of Eddie's investing institutions: the flow stage makes it
+`saving_investing`, so it is money moving between two wealth accounts and lands in
+`moved` only, in neither spend nor saved (issue #342).
 """
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
+from ledger.domain.accounts import AccountType, is_account_type
 from ledger.domain.flow import (
     DEBT_REPAYMENT,
     FEE,
@@ -43,7 +47,7 @@ BOOKED = "booked"
 MOVED_KINDS = (TRANSFER, DEBT_REPAYMENT, SAVING_INVESTING)
 _SPEND_KINDS = frozenset({SPEND, FEE, REFUND})
 # Account types money is saved in. Matches the flow stage's investing accounts.
-WEALTH_ACCOUNTS = frozenset({"savings", "broker", "pension"})
+WEALTH_ACCOUNTS: frozenset[AccountType] = frozenset({"savings", "broker", "pension"})
 _OUT_OF_WEALTH_KINDS = frozenset({TRANSFER, DEBT_REPAYMENT})
 
 
@@ -55,10 +59,14 @@ class TotalRow:
     flow_kind: str
     status: str
     needs_review: bool
-    # Type of the row's own account, which `saved` depends on. Required, so a caller that
-    # forgets it fails at construction instead of reading as a spending account.
-    # Keyword-only, so the subclasses can add positional fields after it.
-    account_type: str = field(kw_only=True)
+    # Type of the row's own account, which `saved` depends on. Required and checked, so a
+    # caller that forgets it or misspells it fails at construction instead of reading as
+    # a spending account. Keyword-only, so the subclasses can add positional fields after it.
+    account_type: AccountType = field(kw_only=True)
+
+    def __post_init__(self) -> None:
+        if not is_account_type(self.account_type):
+            raise ValueError(f"unknown account type {self.account_type!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,7 +125,7 @@ def contributes_to_spend(row: TotalRow, currency: str) -> bool:
     return _spend_value(row, currency) is not None
 
 
-def _saved_value(kind: str, account_type: str, value: int) -> int:
+def _saved_value(kind: str, account_type: AccountType, value: int) -> int:
     if account_type in WEALTH_ACCOUNTS:
         return value if kind in _OUT_OF_WEALTH_KINDS else 0
     return -value if kind == SAVING_INVESTING else 0

@@ -11,6 +11,7 @@ from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 
 from connections.models import Account, Connection
+from ledger.domain.accounts import as_account_type
 from ledger.domain.totals import TotalRow, totals
 from ledger.models import Category, RefundLink, Transaction
 from ledger.pipeline import StageContext
@@ -348,7 +349,7 @@ def test_category_netting() -> None:
                 r.flow_kind,
                 r.status,
                 r.needs_review,
-                account_type=r.account.type,
+                account_type=as_account_type(r.account.type),
             )
             for r in rows
         ],
@@ -558,7 +559,7 @@ def test_manual_link_nets_its_purchase_category() -> None:
                 r.flow_kind,
                 r.status,
                 r.needs_review,
-                account_type=r.account.type,
+                account_type=as_account_type(r.account.type),
             )
             for r in rows
         ],
