@@ -11,6 +11,8 @@ his call, so it is never paired or flagged. Logs carry no transaction contents.
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
+from functools import reduce
+from operator import or_
 from typing import Any
 
 from django.conf import settings
@@ -74,28 +76,42 @@ def _touched(links: Iterable[RefundLink]) -> set[int]:
 
 
 def _hold(
-    made: list[Match], *, also: list[int], kept: Collection[int] = ()
-) -> tuple[list[Match], set[int], dict[int, Transaction]]:
+    made: list[Match],
+    *,
+    also: list[int],
+    kept: Collection[int] = (),
+    drop: Collection[tuple[int, int, int]] = (),
+) -> tuple[list[Match], set[int], dict[int, Transaction], int]:
     """Lock every row the stage will write, and keep the pairs and legs that are still good.
 
     That is the legs about to be paired, `kept`, the legs of older pairs that carry refund
-    links, the rows those links join, and `also`, the rows it will flag or unflag, all in
-    one statement (`ledger.locking`). The rows were read without locks. Under them, a new
-    pair is dropped if a leg has since been linked by hand, paired, locked or unbooked, or
-    had a refund link made to a row the lock didn't take. Such a leg is left as it is now
-    for the next run to judge, as is a kept leg that fails `_still_stale`. Returns the new
-    pairs, the kept legs to clear and the rows held.
+    links, the rows those links join, `also`, the rows it will flag or unflag, and the legs
+    of `drop`, the stale pairs it deletes, all in one statement (`ledger.locking`). The
+    stale pairs go only once their legs are held, because a pair is locked after its legs
+    by every writer, and the other order deadlocks with a pair deleted in the admin. A
+    stale pair whose legs moved since the read is left for the next run to judge.
+
+    The rows were read without locks. Under them, a new pair is dropped if a leg has since
+    been linked by hand, paired, locked or unbooked, or had a refund link made to a row the
+    lock didn't take. Such a leg is left as it is now for the next run to judge, as is a
+    kept leg that fails `_still_stale`. Returns the new pairs, the kept legs to clear, the
+    rows held and how many stale pairs went.
     """
     ids = {i for m in made for i in (m.out_id, m.in_id)}
-    if not ids and not kept and not also:
-        return made, set(), {}
-    held = legs.hold_legs(ids | set(kept), also=also)
+    gone = {i for _, out, into in drop for i in (out, into)}
+    if not ids and not kept and not also and not gone:
+        return made, set(), {}, 0
+    held = legs.hold_legs(ids | set(kept), also=[*also, *gone])
+    removed = 0
+    if drop:
+        as_read = [Q(pk=pair_id, out_txn_id=out, in_txn_id=into) for pair_id, out, into in drop]
+        removed, _ = TransferPair.objects.filter(reduce(or_, as_read)).delete()
     bad = _touched(legs.hand_links(ids)) | legs.links_moved(ids, held)
     bad |= {i for i in ids if not _writable(held.get(i))}
     paired = TransferPair.objects.filter(Q(out_txn_id__in=ids) | Q(in_txn_id__in=ids))
     bad |= {i for pair in paired.values_list("out_txn_id", "in_txn_id") for i in pair}
     good = [m for m in made if m.out_id not in bad and m.in_id not in bad]
-    return good, _still_stale(kept, held), held
+    return good, _still_stale(kept, held), held, removed
 
 
 def _writable(row: Transaction | None) -> bool:
@@ -171,7 +187,7 @@ def match_window(ctx: StageContext) -> StageResult:
 
         # Every pair that touches a row in the window. Its legs never go back to the matcher.
         taken: set[int] = set()
-        remove: list[int] = []
+        remove: list[tuple[int, int, int]] = []
         kept: set[int] = set()
         gap = timedelta(days=MAX_DAY_GAP)
         near = {
@@ -196,11 +212,8 @@ def match_window(ctx: StageContext) -> StageResult:
                 counts["pairs_kept"] += 1
                 kept |= {out.id, into.id}
             else:
-                remove.append(pair.id)
+                remove.append((pair.id, out.id, into.id))
                 taken -= {out.id, into.id}
-        if remove:
-            TransferPair.objects.filter(id__in=remove).delete()
-            counts["pairs_removed"] = len(remove)
 
         found = match_transfers(
             [_leg(r) for r in rows.values() if r.id not in taken and eligible(r)]
@@ -214,10 +227,11 @@ def match_window(ctx: StageContext) -> StageResult:
             if r.id in acts and r.review_reason == _AMBIGUOUS and r.id not in ambiguous
         ]
         # A pair kept from before #299 may still carry auto links: they go, as on new pairs.
-        made, stale, held = _hold(
+        made, stale, held, counts["pairs_removed"] = _hold(
             [m for m in found.pairs if m.out_id in acts or m.in_id in acts],
             also=[*flag, *unflag],
             kept=_linked(kept),
+            drop=remove,
         )
         TransferPair.objects.bulk_create(
             TransferPair(
@@ -281,7 +295,7 @@ def clear_pair_links() -> PairLinks | None:
             # A pair with a leg Eddie linked by hand is his to settle, as in the stage.
             hand = _touched(legs.hand_links(linked))
             linked -= {i for pair in pairs if hand & set(pair) for i in pair}
-            stale, held = _hold([], also=[], kept=linked)[1:]
+            _, stale, held, _ = _hold([], also=[], kept=linked)
             removed = _clear(stale, held)
             left = _linked({i for pair in pairs for i in pair})
     return PairLinks(

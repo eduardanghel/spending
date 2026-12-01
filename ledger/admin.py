@@ -378,11 +378,24 @@ class TransactionAdmin(admin.ModelAdmin[Transaction]):
         return TemplateResponse(request, "admin/ledger/reconciliation.html", context)
 
 
-class TransferPairAdminForm(forms.ModelForm[TransferPair]):
+class TransferPairAdminForm(ShownValuesForm[TransferPair]):
     # The legs an edit takes out of the pair, which are no transfer once it saves.
     released: list[int]
     # The rows the form locked, which the save may lock again without waiting.
     held: set[int]
+
+    def shown_leg(self, name: str) -> int | None:
+        """The id of the leg the form showed, even if that row has since been deleted."""
+        bound = self[name]
+        if not (self.is_bound and bound.field.show_hidden_initial):
+            value = bound.initial
+        else:
+            widget = bound.field.hidden_widget()
+            value = widget.value_from_datadict(self.data, self.files, bound.html_initial_name)
+        try:
+            return int(getattr(value, "pk", value))
+        except (TypeError, ValueError):
+            return None
 
     def clean(self) -> dict[str, Any]:
         cleaned: dict[str, Any] = super().clean() or {}
@@ -394,19 +407,45 @@ class TransferPairAdminForm(forms.ModelForm[TransferPair]):
         # As `pair_with` does: the legs, their refunds and the purchases they refund stay
         # locked until the pair commits, so the refunds stage and a hand link both wait.
         # The legs an edit lets go are locked with them, since their kinds change too.
+        # They are the legs Eddie saw: the pair as it is now may have moved since.
         ids = [out.id, into.id]
+        shown = (self.shown_leg("out_txn"), self.shown_leg("in_txn"))
         if self.instance.pk is not None:
-            was = (self.instance.out_txn_id, self.instance.in_txn_id)
-            self.released = [i for i in was if i not in ids]
+            self.released = [i for i in shown if i is not None and i not in ids]
         held = legs.hold_legs(ids, also=self.released)
         self.held = set(held)
+        if self.instance.pk is not None:
+            # Locked after its legs, as every writer of a pair locks it. Another edit or a
+            # delete committed since the form opened would be undone by this save.
+            now = (
+                TransferPair.objects.select_for_update()
+                .filter(pk=self.instance.pk)
+                .values_list("out_txn_id", "in_txn_id")
+                .first()
+            )
+            if now != shown:
+                self.add_error(
+                    None,
+                    ValidationError(
+                        "This pair changed while you were editing. Reload and try again.",
+                        code="stale",
+                    ),
+                )
+                return cleaned
+        gone = [field for field, row in (("out_txn", out), ("in_txn", into)) if row.id not in held]
+        for field in gone:
+            self.add_error(
+                field, ValidationError("This transaction no longer exists.", code="invalid")
+            )
+        if gone:
+            return cleaned
         # As `pair_with` and the transfers stage: a pending row may yet change or vanish.
         unbooked = [
-            (field, row)
+            field
             for field, row in (("out_txn", out), ("in_txn", into))
-            if held.get(row.id, row).status != Transaction.Status.BOOKED
+            if held[row.id].status != Transaction.Status.BOOKED
         ]
-        for field, _row in unbooked:
+        for field in unbooked:
             self.add_error(
                 field,
                 ValidationError("Only booked transactions can be paired.", code="invalid"),

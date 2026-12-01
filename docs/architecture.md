@@ -259,8 +259,14 @@ transfers, flow_kind, categorise, refunds, subscriptions, trips, alerts.
   auto links' refunds and purchases in one statement and drops those links, and leaves
   alone a leg Eddie linked by hand (`ledger/services/legs.py`). The transfers stage locks
   the rows it flags or unflags, and the legs of kept pairs that still carry links, in that
-  same statement. Deleting a pair in the admin locks its legs the same way before the
-  delete. One known exception:
+  same statement. Transfer pairs are locked after their legs, never before: the stage
+  locks the legs of the stale pairs it deletes in that statement and deletes only those
+  whose legs are still the ones it read, the admin's pair form locks the pair after its
+  legs and refuses if they differ from what the form showed, and deleting a pair in the
+  admin locks its legs, then the pair. If an edit moved a leg in between, the delete rolls
+  back to a savepoint, which lets go of both locks, and reads again. Only if edits keep
+  moving the legs through three tries does it lock the newest legs late, after the pair;
+  a deadlock that could cause rolls one side back whole. One known exception:
   `remove_copies`
   (`ledger/services/copies.py`) locks the copies it deletes, then runs the transfers,
   flow-kind and refunds stages again in the same transaction, which lock more rows. It
