@@ -24,6 +24,8 @@ BUDGET_THRESHOLDS = (80, 100)
 LARGE_KINDS = (FlowKind.SPEND, FlowKind.FEE, FlowKind.REFUND)
 FRESH_FOR = timedelta(hours=24)
 BOOKED_WITHIN = timedelta(days=7)
+# Promo warnings are for these accounts only, at queue time and again at send time.
+PROMO_ACCOUNT_TYPES = (Account.Type.CARD, Account.Type.LOAN)
 
 
 def queue_alerts(ctx: StageContext, *, now: datetime) -> dict[str, int]:
@@ -94,7 +96,7 @@ def queue_promo_warnings(today: date, *, account_ids: Collection[int] | None = N
     many are new."""
     rows = DebtTerms.objects.filter(
         account__is_active=True,
-        account__type__in=[Account.Type.CARD, Account.Type.LOAN],
+        account__type__in=PROMO_ACCOUNT_TYPES,
         promo_ends_on__isnull=False,
     ).order_by("account_id")
     if account_ids is not None:

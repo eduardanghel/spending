@@ -196,3 +196,61 @@ def test_pre_existing_rows_skipped(db_connection: BaseDatabaseWrapper) -> None:
         f"{old_pending.count()} rows older than the delivery-state migration are still pending: "
         f"ids {list(old_pending.values_list('pk', flat=True)[:20])}"
     )
+
+
+@pytest.mark.parametrize("change", ["deactivated", "retyped"])
+def test_promo_for_a_closed_account_is_skipped_on_staging(
+    db_connection: BaseDatabaseWrapper, record_property: Callable[[str, object], None], change: str
+) -> None:
+    import datetime as dt
+
+    from django.utils import timezone
+
+    from connections.models import Account
+    from insights.services.push import deliver
+    from notify.models import Device, Notification
+    from notify.services import register_device
+    from tests.acceptance.insights_data import add_debt_terms, synthetic_account
+
+    today = timezone.localdate()
+    ends = today + dt.timedelta(days=30)
+    token = secrets.token_hex(32)
+    dedupe_key = f"acceptance-push-{uuid.uuid4().hex}"
+    with synthetic_account("Promo push", kind="card", connector_type="file") as card:
+        try:
+            add_debt_terms(card, apr="24.900", promo_apr="0", promo_ends_on=ends)
+            device, _ = register_device(token)
+            row = Notification.objects.create(
+                type=Notification.Type.PROMO_ENDING,
+                payload={
+                    "account_id": card.pk,
+                    "promo_ends_on": ends.isoformat(),
+                    "days_left": 30,
+                },
+                dedupe_key=dedupe_key,
+            )
+            if change == "deactivated":
+                Account.objects.filter(pk=card.pk).update(is_active=False)
+            else:
+                Account.objects.filter(pk=card.pk).update(type=Account.Type.CURRENT)
+            before = _snapshot([row.pk], [device.pk])
+            with _delivery_client(record_property) as client:
+                counts = deliver(
+                    timezone.now(),
+                    client=client,
+                    notification_ids=[row.pk],
+                    device_ids=[device.pk],
+                )
+            row.refresh_from_db()
+            device.refresh_from_db()
+            assert (row.status, row.last_error) == (
+                Notification.Status.SKIPPED,
+                "account_gone",
+            ), f"the row for a {change} account is {row.status}/{row.last_error}; counts={counts}"
+            assert counts.get("skipped") == 1, f"counts={counts}"
+            # Nothing was sent, so the fake device was never refused and stays active.
+            assert device.is_active, f"the row reached the device; counts={counts}"
+            assert _untouched(before, [row.pk], [device.pk]), "a scoped run touched other rows"
+        finally:
+            Notification.objects.filter(dedupe_key=dedupe_key).delete()
+            Device.objects.filter(apns_token=token).delete()

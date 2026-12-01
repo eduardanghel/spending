@@ -18,6 +18,7 @@ from connections.models import Account
 from connections.secrets import get_secret_store
 from insights.models import DebtTerms, Subscription
 from insights.selectors import totals_between
+from insights.services.alerts import PROMO_ACCOUNT_TYPES
 from ledger.models import Category, Transaction
 from notify import services
 from notify.apns import ApnsClient, ApnsResult, apns_enabled, build_http
@@ -87,12 +88,19 @@ def resolve_facts(n: Notification, today: date) -> Mapping[str, object]:
             facts["amount"], facts["currency"] = sub.typical_amount, sub.currency
             facts["period"] = period_name(sub.interval_days)
         case Type.PROMO_ENDING:
-            account = Account.objects.get(pk=p["account_id"])
+            # The same filter `queue_promo_warnings` uses: no warning for a closed account.
+            account = Account.objects.filter(
+                pk=p["account_id"], is_active=True, type__in=PROMO_ACCOUNT_TYPES
+            ).first()
+            if account is None:
+                raise Skip("account_gone")
             ends = date.fromisoformat(p["promo_ends_on"])
             terms = DebtTerms.objects.filter(account=account).first()
             # A moved date queues a fresh warning under its own dedupe key, so this one is stale.
-            if terms is None or terms.promo_ends_on != ends or terms.promo_apr is None:
+            if terms is None or terms.promo_ends_on != ends:
                 raise Skip("promo_changed")
+            if terms.promo_apr is None:
+                raise Skip("promo_unknown")
             if today > ends:
                 raise Skip("promo_ended")
             facts["account_type"] = account.get_type_display()

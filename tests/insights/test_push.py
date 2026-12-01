@@ -746,6 +746,63 @@ class TestPromoAtSendTime:
         assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
         assert _state(n) == (Status.SKIPPED, 0, "promo_changed")
 
+    def test_deactivated_account_is_skipped(self) -> None:
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 2))
+        Account.objects.filter(pk=n.payload["account_id"]).update(is_active=False)
+        client = FakeApnsClient()
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
+        assert client.sent == []
+        assert _state(n) == (Status.SKIPPED, 0, "account_gone")
+
+    @pytest.mark.parametrize("kind", [Account.Type.CURRENT, Account.Type.SAVINGS])
+    def test_account_retyped_away_from_debt_is_skipped(self, kind: str) -> None:
+        # The terms row stays behind when the account's type changes, dates and all.
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 2))
+        Account.objects.filter(pk=n.payload["account_id"]).update(type=kind)
+        client = FakeApnsClient()
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
+        assert client.sent == []
+        assert _state(n) == (Status.SKIPPED, 0, "account_gone")
+
+    def test_card_retyped_to_loan_is_still_sent(self) -> None:
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 2))
+        Account.objects.filter(pk=n.payload["account_id"]).update(type=Account.Type.LOAN)
+        client = FakeApnsClient()
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(sent=1)
+        assert client.sent[0].push.body == "Loan · 10 days left"
+
+    def test_deleted_account_is_skipped(self) -> None:
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 2))
+        account_id = n.payload["account_id"]
+        DebtTerms.objects.filter(account_id=account_id).delete()
+        Account.objects.filter(pk=account_id).delete()
+        client = FakeApnsClient()
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
+        assert _state(n) == (Status.SKIPPED, 0, "account_gone")
+
+    def test_missing_promo_rate_is_skipped_as_unknown(self) -> None:
+        # DebtTerms.clean() refuses this, but a raw update or an old row can still hold it.
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 2))
+        DebtTerms.objects.filter(account_id=n.payload["account_id"]).update(promo_apr=None)
+        client = FakeApnsClient()
+        assert self._send(self._at(date(2027, 1, 2)), client) == _counts(skipped=1)
+        assert client.sent == []
+        assert _state(n) == (Status.SKIPPED, 0, "promo_unknown")
+
+    def test_missing_rate_on_a_moved_date_is_still_promo_changed(self) -> None:
+        _device(TOKEN_A)
+        n = self._queued("0", queued_on=date(2027, 1, 2))
+        DebtTerms.objects.filter(account_id=n.payload["account_id"]).update(
+            promo_apr=None, promo_ends_on=date(2027, 3, 1)
+        )
+        assert self._send(self._at(date(2027, 1, 2)), FakeApnsClient()) == _counts(skipped=1)
+        assert _state(n) == (Status.SKIPPED, 0, "promo_changed")
+
 
 def test_crash_mid_batch_returns_untouched_rows_and_never_resends_the_one_in_flight() -> None:
     _device(TOKEN_A)
