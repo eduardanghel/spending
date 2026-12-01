@@ -3,6 +3,7 @@
 import pytest
 from django.db.backends.base.base import BaseDatabaseWrapper
 
+from spending.money import minor_exponent
 from tests.acceptance.api_helpers import read, retry
 from tests.acceptance.conftest import Fetch
 from tests.acceptance.insights_data import (
@@ -107,7 +108,11 @@ def test_budgeted_child_spend_shows_once_on_staging(fetch: Fetch, api_token: str
             return {line["category"]["id"]: line for line in body["lines"]}
 
         def money(minor: int) -> dict[str, object]:
-            return {"amount": minor, "currency": account.currency}
+            return {
+                "amount": minor,
+                "currency": account.currency,
+                "exponent": minor_exponent(account.currency),
+            }
 
         # All of the parent's spend sits in its budgeted child: no unbudgeted line.
         add_transaction(account, amount=-3000, day=today, merchant="Shop", category=budgeted)

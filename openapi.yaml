@@ -835,13 +835,32 @@ components:
         last_error_code:
           type: string
           nullable: true
+        connector_type:
+          $ref: '#/components/schemas/ConnectorTypeEnum'
       required:
+      - connector_type
       - consent_expires_at
       - id
       - institution
       - last_error_code
       - last_synced_at
       - status
+    ConnectorTypeEnum:
+      enum:
+      - banksync
+      - trading212
+      - schwab
+      - simplefin
+      - file
+      - manual
+      type: string
+      description: |-
+        * `banksync` - BankSync
+        * `trading212` - Trading 212 API + CSV
+        * `schwab` - Schwab Trader API
+        * `simplefin` - SimpleFIN Bridge
+        * `file` - File import
+        * `manual` - Manual entry
     Debt:
       type: object
       properties:
@@ -1032,9 +1051,15 @@ components:
           type: string
           maxLength: 3
           minLength: 3
+        exponent:
+          type: integer
+          minimum: 0
+          description: 'ISO 4217 decimal places of the currency: 31240 GBP is 312.40,
+            1500 JPY is 1500.'
       required:
       - amount
       - currency
+      - exponent
     NetWorth:
       type: object
       properties:

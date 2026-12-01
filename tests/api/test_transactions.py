@@ -45,8 +45,8 @@ def test_item_shape(api_client: CheckedClient, make_txn: Make, account: Account)
         "id": txn.pk,
         "booked_on": "2026-11-01",
         "merchant": "Cafe",
-        "amount": {"amount": -1000, "currency": "GBP"},
-        "amount_reporting": {"amount": -1000, "currency": "GBP"},
+        "amount": {"amount": -1000, "currency": "GBP", "exponent": 2},
+        "amount_reporting": {"amount": -1000, "currency": "GBP", "exponent": 2},
         "original": None,
         "fx_rate": None,
         "fx_source": "",
@@ -149,7 +149,7 @@ def test_fx_rate_is_string(api_client: CheckedClient, make_txn: Make) -> None:
     assert '"fx_rate":"1.1734000000"' in response.content.decode().replace(" ", "")
     item = response.json()["results"][0]
     assert item["fx_rate"] == "1.1734000000"
-    assert item["original"] == {"amount": -550, "currency": "USD"}
+    assert item["original"] == {"amount": -550, "currency": "USD", "exponent": 2}
 
 
 @pytest.mark.parametrize(

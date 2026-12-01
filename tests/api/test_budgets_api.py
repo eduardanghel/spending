@@ -4,6 +4,7 @@ import pytest
 
 from connections.models import Account
 from ledger.models import Category
+from spending.money import minor_exponent
 from tests.api.conftest import CheckedClient
 from tests.factories import BudgetFactory, CategoryFactory, TransactionFactory
 
@@ -68,22 +69,22 @@ def test_budgets_roll_forward_visible(api_client: CheckedClient, account: Accoun
     assert body["lines"] == [
         {
             "category": {"id": food.id, "name": "B Food"},
-            "limit": {"amount": 10000, "currency": gbp},
-            "spent": {"amount": 2500, "currency": gbp},
+            "limit": {"amount": 10000, "currency": gbp, "exponent": minor_exponent(gbp)},
+            "spent": {"amount": 2500, "currency": gbp, "exponent": minor_exponent(gbp)},
             "percent": 25,
             "status": "ok",
         },
         {
             "category": {"id": gifts.id, "name": "B Gifts"},
             "limit": None,
-            "spent": {"amount": 900, "currency": gbp},
+            "spent": {"amount": 900, "currency": gbp, "exponent": minor_exponent(gbp)},
             "percent": None,
             "status": "unbudgeted",
         },
         {
             "category": {"id": fun.id, "name": "B Fun"},
             "limit": None,
-            "spent": {"amount": 700, "currency": gbp},
+            "spent": {"amount": 700, "currency": gbp, "exponent": minor_exponent(gbp)},
             "percent": None,
             "status": "unbudgeted",
         },

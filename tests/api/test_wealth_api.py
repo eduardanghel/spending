@@ -56,19 +56,19 @@ def test_net_worth_range_and_thinning(api_client: CheckedClient) -> None:
     assert len(month["series"]) == 31
     assert month["series"][0] == {
         "day": "2026-10-30",
-        "total": {"amount": 80000, "currency": "GBP"},
+        "total": {"amount": 80000, "currency": "GBP", "exponent": 2},
         "unconverted": 0,
     }
-    assert month["series"][-1]["total"] == {"amount": 130000, "currency": "GBP"}
+    assert month["series"][-1]["total"] == {"amount": 130000, "currency": "GBP", "exponent": 2}
     assert month["latest"] == {
         "day": "2026-11-29",
         "by_group": {
-            "cash": {"amount": 150000, "currency": "GBP"},
-            "cards": {"amount": -20000, "currency": "GBP"},
+            "cash": {"amount": 150000, "currency": "GBP", "exponent": 2},
+            "cards": {"amount": -20000, "currency": "GBP", "exponent": 2},
         },
         "by_country": {
-            "GB": {"amount": 150000, "currency": "GBP"},
-            "US": {"amount": -20000, "currency": "GBP"},
+            "GB": {"amount": 150000, "currency": "GBP", "exponent": 2},
+            "US": {"amount": -20000, "currency": "GBP", "exponent": 2},
         },
         "unconverted": 0,
     }
@@ -157,16 +157,16 @@ def test_debts_payload(api_client: CheckedClient) -> None:
     assert bare_line["terms"] is None
     assert bare_line["projection"] is None
     assert bare_line["promo_warning"] is False
-    assert bare_line["owed"] == {"amount": 50000, "currency": "GBP"}
+    assert bare_line["owed"] == {"amount": 50000, "currency": "GBP", "exponent": 2}
 
     assert card_line["account_id"] == card.id
-    assert card_line["owed"] == {"amount": 210000, "currency": "GBP"}
+    assert card_line["owed"] == {"amount": 210000, "currency": "GBP", "exponent": 2}
     assert card_line["terms"] == {
         "apr": "24.900",
         "promo_apr": "0.000",
         "promo_ends_on": "2026-12-15",
-        "min_payment": {"amount": 5000, "currency": "GBP"},
-        "min_payment_reporting": {"amount": 5000, "currency": "GBP"},
+        "min_payment": {"amount": 5000, "currency": "GBP", "exponent": 2},
+        "min_payment_reporting": {"amount": 5000, "currency": "GBP", "exponent": 2},
     }
     assert card_line["owed_reporting"] == card_line["owed"]
     assert card_line["monthly_payment_reporting"] == card_line["monthly_payment"]
@@ -174,7 +174,7 @@ def test_debts_payload(api_client: CheckedClient) -> None:
     assert bare_line["owed_reporting"] == bare_line["owed"]
     assert bare_line["monthly_payment"] is None  # no history and no terms: nothing to show
     assert bare_line["monthly_payment_reporting"] is None
-    assert card_line["monthly_payment"] == {"amount": 30000, "currency": "GBP"}
+    assert card_line["monthly_payment"] == {"amount": 30000, "currency": "GBP", "exponent": 2}
     assert card_line["promo_warning"] is True
     projection = card_line["projection"]
     expected = debt.project(
@@ -186,13 +186,22 @@ def test_debts_payload(api_client: CheckedClient) -> None:
     assert projection == {
         "payoff_on": expected.payoff_on.isoformat() if expected.payoff_on else None,
         "months": expected.months,
-        "balance_at_promo_end": {"amount": expected.balance_at_promo_end, "currency": "GBP"},
-        "total_interest": {"amount": expected.total_interest, "currency": "GBP"},
+        "balance_at_promo_end": {
+            "amount": expected.balance_at_promo_end,
+            "currency": "GBP",
+            "exponent": 2,
+        },
+        "total_interest": {"amount": expected.total_interest, "currency": "GBP", "exponent": 2},
         "balance_at_promo_end_reporting": {
             "amount": expected.balance_at_promo_end,
             "currency": "GBP",
+            "exponent": 2,
         },
-        "total_interest_reporting": {"amount": expected.total_interest, "currency": "GBP"},
+        "total_interest_reporting": {
+            "amount": expected.total_interest,
+            "currency": "GBP",
+            "exponent": 2,
+        },
     }
     assert expected.months == 8
 
@@ -207,8 +216,8 @@ def test_debt_without_history_pays_the_minimum(api_client: CheckedClient) -> Non
     )
 
     (line,) = api_client.get("/api/v1/debts").json()
-    assert line["monthly_payment"] == {"amount": 7500, "currency": "GBP"}
-    assert line["monthly_payment_reporting"] == {"amount": 7500, "currency": "GBP"}
+    assert line["monthly_payment"] == {"amount": 7500, "currency": "GBP", "exponent": 2}
+    assert line["monthly_payment_reporting"] == {"amount": 7500, "currency": "GBP", "exponent": 2}
     # Worked by hand: 19.9% a year is 1.6583% a month, each month's interest rounded half-even
     # before the 75.00 comes off. Month 1: 800.00 owed, 13.27 interest, 738.27 left; month 2:
     # 12.24 on that, 675.51 left; and so on until month 12 starts at 61.73, adds 1.02 and is
@@ -218,9 +227,9 @@ def test_debt_without_history_pays_the_minimum(api_client: CheckedClient) -> Non
         "payoff_on": "2027-11-29",
         "months": 12,
         "balance_at_promo_end": None,
-        "total_interest": {"amount": 8775, "currency": "GBP"},
+        "total_interest": {"amount": 8775, "currency": "GBP", "exponent": 2},
         "balance_at_promo_end_reporting": None,
-        "total_interest_reporting": {"amount": 8775, "currency": "GBP"},
+        "total_interest_reporting": {"amount": 8775, "currency": "GBP", "exponent": 2},
     }
 
 
@@ -247,13 +256,13 @@ def test_foreign_debt_payload_has_reporting_amounts(api_client: CheckedClient) -
     [line] = api_client.get("/api/v1/debts").json()
 
     def gbp(amount: int) -> dict[str, object]:
-        return {"amount": amount, "currency": "GBP"}
+        return {"amount": amount, "currency": "GBP", "exponent": 2}
 
-    assert line["owed"] == {"amount": 210000, "currency": "EUR"}
+    assert line["owed"] == {"amount": 210000, "currency": "EUR", "exponent": 2}
     assert line["owed_reporting"] == gbp(178500)
     assert line["monthly_payment_reporting"] == gbp(25500)
     # 50.01 EUR at 0.85 is 4250.85 pence: rounded once, half-even, to 4251.
-    assert line["terms"]["min_payment"] == {"amount": 5001, "currency": "EUR"}
+    assert line["terms"]["min_payment"] == {"amount": 5001, "currency": "EUR", "exponent": 2}
     assert line["terms"]["min_payment_reporting"] == gbp(4251)
     projection = line["projection"]
     rates = {"EUR": Decimal("0.85")}

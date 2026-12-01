@@ -50,11 +50,11 @@ def test_review_lists_items_and_count(make_txn: MakeTxn, api_client: CheckedClie
     first = body["results"][0]
     assert first["kind"] == "transfer_unmatched"
     assert first["created"] == "2026-11-08"
-    assert first["amount"] == {"amount": -10000, "currency": "GBP"}
+    assert first["amount"] == {"amount": -10000, "currency": "GBP", "exponent": 2}
     assert first["merchant"] == "Synthetic Mover"
     assert first["subscription_id"] is None and first["confidence"] is None
     assert body["results"][1]["subscription_id"] is not None
-    assert body["results"][1]["amount"] == {"amount": -999, "currency": "GBP"}
+    assert body["results"][1]["amount"] == {"amount": -999, "currency": "GBP", "exponent": 2}
 
     page1 = api_client.get("/api/v1/review", {"limit": 2}).json()
     assert [r["id"] for r in page1["results"]] == [i.id for i in expected[:2]]
@@ -118,10 +118,10 @@ def test_review_items_carry_reporting_amounts(make_txn: MakeTxn, api_client: Che
     body = api_client.get("/api/v1/review").json()
 
     txn, sub, chf = body["results"]
-    assert txn["amount"] == {"amount": -1000, "currency": "EUR"}
-    assert txn["amount_reporting"] == {"amount": -861, "currency": "GBP"}
-    assert sub["amount"] == {"amount": -1250, "currency": "EUR"}
-    assert sub["amount_reporting"] == {"amount": -1062, "currency": "GBP"}
+    assert txn["amount"] == {"amount": -1000, "currency": "EUR", "exponent": 2}
+    assert txn["amount_reporting"] == {"amount": -861, "currency": "GBP", "exponent": 2}
+    assert sub["amount"] == {"amount": -1250, "currency": "EUR", "exponent": 2}
+    assert sub["amount_reporting"] == {"amount": -1062, "currency": "GBP", "exponent": 2}
     assert chf["amount_reporting"] is None
     assert body["unconverted"] == 1
 

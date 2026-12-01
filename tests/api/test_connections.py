@@ -1,8 +1,9 @@
 import datetime as dt
 
 import pytest
+from drf_spectacular.generators import SchemaGenerator
 
-from connections.models import Connection
+from connections.models import Connection, ConnectorType
 from tests.api.conftest import CheckedClient
 from tests.factories import ConnectionFactory
 
@@ -53,5 +54,22 @@ def test_shape_and_order(api_client: CheckedClient) -> None:
         "last_synced_at": "2026-11-20T08:00:00Z",
         "consent_expires_at": "2027-01-01T00:00:00Z",
         "last_error_code": None,
+        "connector_type": "manual",
     }
     assert body[0]["last_synced_at"] is None
+
+
+def test_connections_carry_connector_type(api_client: CheckedClient) -> None:
+    kinds = {
+        c.pk: kind
+        for kind in ConnectorType.values
+        for c in [_conn(f"Bank {kind}", institution__connector_type=kind)]
+    }
+    body = api_client.get(URL).json()
+    assert {c["id"]: c["connector_type"] for c in body} == kinds
+    doc = SchemaGenerator(urlconf="tests.urlconfs.api").get_schema(public=True)  # type: ignore[no-untyped-call]
+    schemas = doc["components"]["schemas"]
+    prop = schemas["ConnectionHealth"]["properties"]["connector_type"]
+    enum = schemas[prop["$ref"].rsplit("/", 1)[1]]
+    assert enum["enum"] == list(ConnectorType.values)
+    assert "connector_type" in schemas["ConnectionHealth"]["required"]

@@ -365,6 +365,8 @@ fixtures or logs.
   values that selectors and services have already computed.
 - Every response that shows money shows both `amount_reporting` and `reporting_currency`
   and the original `amount` + `currency`, in minor units. Clients format it, the API never sends float money.
+  Every amount goes out as `{amount, currency, exponent}`, with `exponent` from
+  `spending.money.minor_exponent`, so a client needs no currency table.
 - The OpenAPI schema comes from drf-spectacular and is the contract for the Swift client.
 - Every operation has a `summary` and a `description` in its `extend_schema`; a test fails
   otherwise. Endpoints the spec plans but the code doesn't serve yet are described by hand in

@@ -44,12 +44,12 @@ def test_subscription_monthly_equivalent_integer(api_client: CheckedClient) -> N
         "monthly_equivalent_reporting",
         "unconverted",
     }
-    assert first["typical"] == {"amount": 1000, "currency": "GBP"}
+    assert first["typical"] == {"amount": 1000, "currency": "GBP", "exponent": 2}
     # Already in the reporting currency: the same numbers, and nothing unconverted.
     assert first["typical_reporting"] == first["typical"]
     assert first["monthly_equivalent_reporting"] == first["monthly_equivalent"]
     assert first["unconverted"] == 0
-    assert first["monthly_equivalent"] == {"amount": 4285, "currency": "GBP"}
+    assert first["monthly_equivalent"] == {"amount": 4285, "currency": "GBP", "exponent": 2}
     assert first["price_rise_pending"] is True
     assert first["last_seen"] == "2026-11-01"
     assert body[1]["monthly_equivalent"]["amount"] == 329
@@ -75,12 +75,16 @@ def test_foreign_subscription_in_the_reporting_currency(api_client: CheckedClien
 
     away, francs = api_client.get("/api/v1/subscriptions").json()
 
-    assert away["typical"] == {"amount": 1250, "currency": "EUR"}
+    assert away["typical"] == {"amount": 1250, "currency": "EUR", "exponent": 2}
     # 12.50 EUR at 0.85 is 1062.5p, which rounds half-even to 1062p.
-    assert away["typical_reporting"] == {"amount": 1062, "currency": "GBP"}
+    assert away["typical_reporting"] == {"amount": 1062, "currency": "GBP", "exponent": 2}
     # The monthly equivalent is 1250 * 30 // 14 = 2678 cents, converted once: 2276.3p.
-    assert away["monthly_equivalent"] == {"amount": 2678, "currency": "EUR"}
-    assert away["monthly_equivalent_reporting"] == {"amount": 2276, "currency": "GBP"}
+    assert away["monthly_equivalent"] == {"amount": 2678, "currency": "EUR", "exponent": 2}
+    assert away["monthly_equivalent_reporting"] == {
+        "amount": 2276,
+        "currency": "GBP",
+        "exponent": 2,
+    }
     assert away["unconverted"] == 0
     # No CHF rate at all: both reporting amounts are null, and the line says so.
     assert francs["typical_reporting"] is None
@@ -155,8 +159,8 @@ def test_trip_spend_equals_totals(api_client: CheckedClient, account: Account) -
         "start": "2026-09-01",
         "end": "2026-09-14",
         "countries": ["JP"],
-        "spend": {"amount": expected.spend, "currency": "GBP"},
+        "spend": {"amount": expected.spend, "currency": "GBP", "exponent": 2},
         "unconverted": expected.unconverted,
     }
     assert body[0]["end"] is None
-    assert body[0]["spend"] == {"amount": 4000, "currency": "GBP"}
+    assert body[0]["spend"] == {"amount": 4000, "currency": "GBP", "exponent": 2}

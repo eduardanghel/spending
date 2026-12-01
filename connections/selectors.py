@@ -17,6 +17,7 @@ class ConnectionHealth:
     last_synced_at: datetime | None
     consent_expires_at: datetime | None
     last_error_code: str | None
+    connector_type: str
 
 
 def error_code(last_error: str) -> str | None:
@@ -37,6 +38,7 @@ def connection_health() -> list[ConnectionHealth]:
             last_synced_at=c.last_synced_at,
             consent_expires_at=c.consent_expires_at,
             last_error_code=error_code(c.last_error),
+            connector_type=c.institution.connector_type,
         )
         for c in rows
     ]
