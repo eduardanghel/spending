@@ -8,7 +8,7 @@ it changes. Once a step is done, move its entry under Done.
 
 ## Pending
 
-### Turn on push delivery in `prod.tfvars` (PR for issue #308)
+### Turn on push delivery in `prod.tfvars` (#324)
 
 Pushes are sent only when `apns_key_id`, `apns_team_id` and `apns_topic` are all set. The topic
 is already in `infra/envs/prod.tfvars`. Once M5-H1 has made the APNs key, add its key id and
