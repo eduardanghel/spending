@@ -360,8 +360,9 @@ def test_quiet_pass_reads_state_in_a_few_calls(tmp_path: Path) -> None:
     result, calls = _run(tmp_path, _state([_issue(1, "kind:chunk")]))
     assert result.returncode == 0, result.stderr
     assert "nothing to do" in result.stdout
-    # snapshot.py's twelve: agent runs are listed once per status, so none is missed.
-    assert len(calls) <= 12, calls
+    # snapshot.py's thirteen: agent runs are listed once per status, so none is missed,
+    # and once unfiltered, because the filtered listings can lag.
+    assert len(calls) <= 13, calls
 
 
 def test_pass_stops_when_rate_low(tmp_path: Path) -> None:

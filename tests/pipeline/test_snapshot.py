@@ -44,7 +44,11 @@ if key not in responses:
     sys.exit(f"fake gh: no response for {key}")
 data = responses[key]
 if args[:2] == ["run", "list"] and opt("--status"):
+    # GitHub answers a filtered listing from a search index that can lag the runs by
+    # half an hour. A test sets index_<workflow> to what that stale index holds.
+    data = responses.get("index_" + opt("--workflow"), data)
     data = [r for r in data if r.get("status") == opt("--status")]
+if args[:2] == ["run", "list"]:
     data = data[: int(opt("--limit") or 20)]
 print(json.dumps(data))
 """
@@ -419,14 +423,18 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
 
     assert snap["runs_complete"] is True
 
-    # Twelve batch calls (the issues took two pages here, so 13), plus one per run in
+    # Thirteen batch calls (the issues took two pages here, so 14), plus one per run in
     # flight. Agent runs are listed once per status that hasn't completed, so a long run
-    # can't fall off the end of one listing of every run.
+    # can't fall off the end of one listing of every run, and once unfiltered, because the
+    # filtered listings can lag.
     batch = [c for c in calls if c[:2] != ["run", "view"]]
-    assert len(batch) == 13
+    assert len(batch) == 14
     assert [c[2] for c in calls if c[:2] == ["run", "view"]] == ["402", "401"]
     agent = [c for c in calls if c[:2] == ["run", "list"] and "agent.yml" in c]
-    statuses = [(c[c.index("--status") + 1], c[c.index("--limit") + 1]) for c in agent]
+    statuses = [
+        (c[c.index("--status") + 1] if "--status" in c else None, c[c.index("--limit") + 1])
+        for c in agent
+    ]
     # In lifecycle order: a run that moves on between two calls is seen in the later one.
     assert statuses == [
         ("requested", "100"),
@@ -435,6 +443,7 @@ def test_snapshot_shapes_from_fixture(tmp_path: Path) -> None:
         ("queued", "100"),
         ("in_progress", "100"),
         ("completed", "100"),
+        (None, "100"),
     ]
 
 
@@ -460,6 +469,54 @@ def test_long_run_is_listed_however_many_runs_finished_since(tmp_path: Path) -> 
     assert [r["number"] for r in snap["runs"]] == [78, 77]  # waiting is listed before in_progress
     assert snap["runs_complete"] is True
     assert len(snap["recent_runs"]) == 100
+
+
+def test_runs_the_status_index_has_not_caught_up_with_are_listed(tmp_path: Path) -> None:
+    # On 2 December GitHub's filtered run listings lagged half an hour behind and listed
+    # nothing in flight. The orchestrator took build #354, running for 15 minutes, as dead
+    # and started it twice more. The newest runs, unfiltered, say what is really going on.
+    responses = _responses()
+    old_done = [_agent_run(n, "completed", f"Agent review #{n}") for n in range(100, 110)]
+    responses["index_agent.yml"] = [
+        _agent_run(60, "queued"),  # the index still has it queued; it has since finished
+        *old_done,
+    ]
+    responses["runs_agent.yml"] = [
+        _agent_run(354, "in_progress"),  # started after the index stopped
+        _agent_run(355, "pending", "Agent review #355"),
+        _agent_run(60, "completed"),
+        *old_done,
+    ]
+    responses["jobs_1354"] = {"jobs": []}
+    responses["jobs_1355"] = {"jobs": []}
+    snap, calls = _run(tmp_path, responses)
+    assert sorted(r["number"] for r in snap["runs"]) == [354, 355]
+    assert {r["number"]: r["status"] for r in snap["runs"]} == {354: "in_progress", 355: "pending"}
+    assert snap["runs_complete"] is True
+    # The finished run counts as finished, so its own hand-back isn't taken for a new start.
+    assert {"mode": "build", "number": 60, "updatedAt": "2026-11-29T09:00:00Z"} in snap[
+        "recent_runs"
+    ]
+    unfiltered = [
+        c for c in calls if c[:2] == ["run", "list"] and "agent.yml" in c and "--status" not in c
+    ]
+    assert len(unfiltered) == 1
+    assert unfiltered[0][unfiltered[0].index("--limit") + 1] == "100"
+
+
+def test_index_too_far_behind_the_newest_runs_fails_closed(tmp_path: Path) -> None:
+    # The newest 100 runs, unfiltered, don't reach back to any run the index knows about.
+    # A long build may sit in the gap between them, so the listing can't be trusted.
+    responses = _responses()
+    responses["index_agent.yml"] = [_agent_run(n, "completed") for n in range(10)]
+    responses["runs_agent.yml"] = [
+        *[_agent_run(n, "completed", f"Agent review #{n}") for n in range(100, 200)],
+        _agent_run(77, "in_progress"),
+        *[_agent_run(n, "completed") for n in range(10)],
+    ]
+    snap, calls = _run(tmp_path, responses)
+    assert snap["runs_complete"] is False
+    assert not [c for c in calls if c[:2] == ["run", "view"]]
 
 
 def test_full_page_of_runs_fails_closed(tmp_path: Path) -> None:
