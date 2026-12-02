@@ -28,7 +28,7 @@ from tests.factories import (
     TransactionFactory,
     TransferPairFactory,
 )
-from tests.rowlocks import DEBITS_FIRST_LOCK, backend_pid, wait_until_blocked
+from tests.rowlocks import DEBITS_FIRST_LOCK, backend_pid, rows_locked_by, wait_until_blocked
 
 pytestmark = pytest.mark.django_db
 
@@ -586,13 +586,6 @@ def _table(sql: str) -> str:
     return found.group(1)
 
 
-def _rows_locked_by(sql: str) -> set[int]:
-    """The ids a lock query took, found by running it again without the lock."""
-    with connection.cursor() as cursor:
-        cursor.execute(sql.replace(' FOR UPDATE OF "ledger_transaction"', "").replace("%", "%%"))
-        return {row[0] for row in cursor.fetchall()}
-
-
 def test_the_stage_locks_every_row_in_one_statement_debits_first() -> None:
     """Rows locked over several statements can deadlock against an edit locking the same
     rows in one, because a later statement may take a debit after credits.
@@ -625,7 +618,7 @@ def test_the_stage_locks_every_row_in_one_statement_debits_first() -> None:
     assert len(rows) == 1, locks
     assert re.search(DEBITS_FIRST_LOCK, rows[0]), rows[0]
     everything = {linked.id, kept.id, bought.id, gone.id, hand.id, orphan.id}
-    assert _rows_locked_by(rows[0]) == everything
+    assert rows_locked_by(rows[0]) == everything
     [links] = [sql for sql in locks if sql not in rows]
     assert re.search(r'ORDER BY "ledger_refundlink"\."id" ASC FOR UPDATE', links), links
 

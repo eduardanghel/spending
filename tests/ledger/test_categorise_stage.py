@@ -1,5 +1,6 @@
 """The categorise stage (spec S4.2, S4.3): rules, moved kinds, scoping, then the model step."""
 
+import contextlib
 import re
 from collections.abc import Callable
 from datetime import date, timedelta
@@ -7,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 from django.db.models import F
 from django.test.utils import CaptureQueriesContext
 
@@ -20,7 +21,7 @@ from ledger.services.categorise import CATEGORISED_KINDS, categorise_window, loa
 from ledger.stages import CategoriseStage, RefundsStage
 from tests.factories import AccountFactory, CategoryFactory, RuleFactory, TransactionFactory
 from tests.fakes.categoriser import FakeCategoriser
-from tests.rowlocks import DEBITS_FIRST_LOCK
+from tests.rowlocks import DEBITS_FIRST_LOCK, row_locks, rows_locked_by
 
 pytestmark = pytest.mark.django_db
 
@@ -752,16 +753,23 @@ def test_the_stage_locks_its_rows_debits_first_in_one_statement_per_step() -> No
     unknown = _txn(a, merchant="Unknown Shop")
     assert salary.id < spend.id
 
-    with CaptureQueriesContext(connection) as ctx:
+    counts: dict[str, int] = {}
+    # Rolled back, so the lock query can be run again on the rows it saw.
+    with CaptureQueriesContext(connection) as ctx, contextlib.suppress(_Undo), transaction.atomic():
         counts = _run().counts
+        raise _Undo
 
     assert (counts["rule_applied"], counts["moved_cleared"]) == (2, 1)
     assert counts["disabled_review"] == 1
-    locks = [q["sql"] for q in ctx.captured_queries if "FOR UPDATE" in q["sql"]]
-    rows = [sql for sql in locks if re.match(r'SELECT .*? FROM "ledger_transaction"', sql)]
+    rows = row_locks(ctx.captured_queries)
     # the rules step, then the inbox for the row no rule matched
-    assert len(rows) == 2, locks
+    assert len(rows) == 2, rows
     for sql in rows:
         assert re.search(DEBITS_FIRST_LOCK, sql), sql
-    assert str(moved.id) not in rows[0]  # one statement for both sorts, not a list of ids
-    assert _fresh(unknown).category_review
+    # One statement took both sorts: the rows to apply rules to and the moved row.
+    assert rows_locked_by(rows[0]) == {salary.id, spend.id, moved.id, unknown.id}
+    assert rows_locked_by(rows[1]) == {unknown.id}
+
+
+class _Undo(Exception):
+    pass

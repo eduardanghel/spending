@@ -5,6 +5,7 @@ locks out of order. Each step waits for an explicit signal that the other side i
 on a lock, read from `pg_locks`, so a slow thread can't make a broken order pass.
 """
 
+import re
 import time
 
 import pytest
@@ -16,6 +17,8 @@ DEBITS_FIRST_LOCK = (
     r'ORDER BY "ledger_transaction"\."amount" >= 0 ASC, (?:"ledger_transaction"\."id"|1) ASC '
     r"FOR UPDATE"
 )
+
+_LOCK_CLAUSE = re.compile(r" FOR (?:NO KEY )?UPDATE(?: OF .*)?$")
 
 _BLOCKED = "select exists(select 1 from pg_locks where pid = %s and not granted)"
 
@@ -40,3 +43,25 @@ def wait_until_blocked(pid: int, timeout: float = 10) -> None:
             return
         time.sleep(0.01)
     pytest.fail(f"backend {pid} never waited for a lock")
+
+
+def row_locks(queries: list[dict[str, str]]) -> list[str]:
+    """The statements among `queries` that lock transaction rows, in the order they ran."""
+    return [q["sql"] for q in queries if _LOCK_CLAUSE.search(q["sql"]) and _table(q["sql"])]
+
+
+def _table(sql: str) -> bool:
+    """Whether the query reads from transaction rows, ignoring the tables of subqueries."""
+    found = re.match(r'SELECT .*? FROM "(\w+)"', sql)
+    return found is not None and found.group(1) == "ledger_transaction"
+
+
+def rows_locked_by(sql: str) -> set[int]:
+    """The ids a lock query took, found by running it again without the lock.
+
+    The query's first column must be the row id, as it is for model rows and `values("id")`.
+    Run it in the same transaction as the lock, or before anything changes the rows.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(_LOCK_CLAUSE.sub("", sql).replace("%", "%%"))
+        return {row[0] for row in cursor.fetchall()}
