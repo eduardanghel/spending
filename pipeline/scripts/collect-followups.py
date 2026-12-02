@@ -17,7 +17,10 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +54,19 @@ clean = _sibling("sanitize").clean
 # lose the PR's follow-ups for good. Every call here is safe to repeat except creating the
 # tracker, which passes retry=False so a retry can't open a second one.
 gh = _sibling("gh_retry").caller("collect-followups")
+
+
+@contextmanager
+def _body_file(text: str) -> Iterator[str]:
+    """A temp file holding text, for gh's --body-file.
+
+    The tracker only grows, and Linux refuses any one argument over 128 KiB, so its body
+    can't go on gh's command line.
+    """
+    with tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        yield f.name
 
 
 def section_items(text: str) -> list[str]:
@@ -142,19 +158,20 @@ def main(pr: str) -> None:
         tracker = _tracker()
         if tracker is None:
             body = append_items(INTRO + "\n", items, int(pr))
-            gh(
-                "issue",
-                "create",
-                "-R",
-                R,
-                "--title",
-                TITLE,
-                "--label",
-                "tracker",
-                "--body",
-                body,
-                retry=False,
-            )
+            with _body_file(body) as path:
+                gh(
+                    "issue",
+                    "create",
+                    "-R",
+                    R,
+                    "--title",
+                    TITLE,
+                    "--label",
+                    "tracker",
+                    "--body-file",
+                    path,
+                    retry=False,
+                )
             break
         old = tracker["body"] or ""
         body = append_items(old, items, int(pr))
@@ -164,7 +181,8 @@ def main(pr: str) -> None:
             sys.exit(f"the tracker #{tracker['number']} lost the follow-ups from #{pr} again")
         if attempt:
             time.sleep(RETRY_SLEEP)
-        gh("issue", "edit", str(tracker["number"]), "-R", R, "--body", body)
+        with _body_file(body) as path:
+            gh("issue", "edit", str(tracker["number"]), "-R", R, "--body-file", path)
     print(f"collected follow-ups from #{pr}")
 
 
