@@ -85,6 +85,15 @@ with open(path) as f:
     state = json.load(f)
 state["calls"].append(args)
 out = ""
+
+
+def given_body(args):
+    if "--body-file" in args:
+        with open(args[args.index("--body-file") + 1], encoding="utf-8") as f:
+            return f.read()
+    return args[args.index("--body") + 1]
+
+
 if args[:2] == ["pr", "view"] and state.get("fail_view", 0) > 0:
     state["fail_view"] -= 1  # a transient API error, as right after a merge
     with open(path, "w") as f:
@@ -97,12 +106,12 @@ elif args[:2] == ["issue", "list"]:
     open_trackers = [] if state["body"] is None else [state["body"]]
     out = json.dumps([{"number": 88, "title": "Follow-ups", "body": b} for b in open_trackers])
 elif args[:2] == ["issue", "create"]:
-    state["body"] = args[args.index("--body") + 1]
+    state["body"] = given_body(args)
 elif args[:2] == ["issue", "edit"]:
     if state["drop"] > 0:
         state["drop"] -= 1  # a concurrent write that lands over ours
     else:
-        state["body"] = args[args.index("--body") + 1]
+        state["body"] = given_body(args)
 with open(path, "w") as f:
     json.dump(state, f)
 print(out)
@@ -152,6 +161,26 @@ def test_a_new_tracker_states_the_backlog_rule(tmp_path: Path) -> None:
     assert rule in intro
     assert "When no follow-up issue is being built" not in intro
     assert "- [ ] Retry the bank sync (from #20)" in state["body"]
+
+
+def test_main_appends_to_a_tracker_bigger_than_one_argument_can_hold(tmp_path: Path) -> None:
+    # Linux caps one argv string at 128 KiB, and the append-only tracker outgrew that, so
+    # passing its body as `--body` failed with "Argument list too long" (#351).
+    line = "- [x] An old follow-up that was already triaged into an issue long ago (from #1)\n"
+    big = TRACKER + line * (140 * 1024 // len(line))
+    assert len(big.encode()) > 128 * 1024
+    proc, state = _main(tmp_path, drop=0, body=big)
+    assert proc.returncode == 0, proc.stderr
+    assert state["body"].startswith(big.rstrip())
+    assert state["body"].endswith("- [ ] Retry the bank sync (from #20)\n")
+
+
+def test_a_new_tracker_is_written_from_a_file_too(tmp_path: Path) -> None:
+    proc, state = _main(tmp_path, drop=0, body=None)
+    assert proc.returncode == 0, proc.stderr
+    create = next(c for c in state["calls"] if c[:2] == ["issue", "create"])
+    assert "--body-file" in create
+    assert "--body" not in create
 
 
 def test_main_fails_when_every_write_is_lost(tmp_path: Path) -> None:
