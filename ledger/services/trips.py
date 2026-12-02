@@ -17,6 +17,7 @@ from django.db.models import Count, Q
 from django.utils import timezone
 
 from ledger.domain.trips import Span, country_counts, detect_trips, trip_name
+from ledger.locking import DEBITS_FIRST
 from ledger.models import FlowKind, Residence, Transaction, Trip
 from ledger.pipeline import StageContext, StageResult
 from spending.errors import SafeError
@@ -230,17 +231,34 @@ def tag_trips(ctx: StageContext, *, today: date) -> StageResult:
             target = trip_of.get(row.id)
             if target != row.trip_id:
                 writes.setdefault(target, []).append(row.id)
+        free_now = _hold(writes, to_delete)
         now = timezone.now()
         for target, ids in writes.items():
-            written = Transaction.objects.filter(id__in=ids, trip_locked=False).update(
-                trip_id=target, updated_at=now
-            )
+            mine = [i for i in ids if i in free_now]
+            written = Transaction.objects.filter(id__in=mine).update(trip_id=target, updated_at=now)
             counts["rows_tagged" if target is not None else "rows_untagged"] += written
 
         if to_delete:
             Trip.objects.filter(id__in=to_delete).delete()
             counts["trips_removed"] += len(to_delete)
     return StageResult(NAME, ok=True, counts=dict(counts))
+
+
+def _hold(writes: Mapping[int | None, list[int]], to_delete: list[int]) -> set[int]:
+    """Lock the rows the stage is about to tag or untag, and the rows on the trips it deletes,
+    in one statement, debits first (`ledger.locking`). Returns the rows it may still write:
+    those Eddie hasn't locked to a trip since the read.
+
+    One update per trip locks rows in whatever order each reaches them, which can deadlock
+    against an edit locking the same rows in order. Deleting a trip clears the trip of every
+    row on it, so those rows are taken now too, rather than late.
+    """
+    wanted = Q(id__in=[i for ids in writes.values() for i in ids])
+    if to_delete:
+        wanted |= Q(trip_id__in=to_delete)
+    locked = Transaction.objects.filter(wanted).select_for_update(of=("self",))
+    rows = locked.order_by(*DEBITS_FIRST).values_list("id", "trip_locked")
+    return {i for i, trip_locked in rows if not trip_locked}
 
 
 class TripGone(SafeError):
