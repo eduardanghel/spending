@@ -1,6 +1,7 @@
 """The FX stage and the daily rates task (spec S4.5). Every rate and amount is hand-computed."""
 
 import ast
+import contextlib
 import json
 import logging
 import re
@@ -12,7 +13,9 @@ from typing import Any
 
 import httpx
 import pytest
+from django.db import connection, transaction
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from iso4217 import Currency
 
@@ -29,6 +32,7 @@ from tests.factories import (
     FxRateFactory,
     TransactionFactory,
 )
+from tests.rowlocks import DEBITS_FIRST_LOCK, after_row_lock, row_locks, rows_locked_by
 
 pytestmark = pytest.mark.django_db
 
@@ -596,3 +600,62 @@ def test_the_currency_scan_is_not_hollow() -> None:
     assert _is_iso_code("GBP")
     assert not _is_iso_code("ecb")
     assert not _is_iso_code("ABC")
+
+
+# --- lock order (#348) ----------------------------------------------------------------------
+
+
+class _Undo(Exception):
+    pass
+
+
+def test_the_stage_locks_every_row_it_converts_in_one_statement_debits_first() -> None:
+    """Rows locked as each update reaches them come in no set order, and can deadlock
+    against an edit that locks the same rows debits first (`ledger.locking`). A credit
+    has the lowest id here, and there is a row for each way of converting."""
+    acc = _account()
+    salary = _txn(acc, 2500, "GBP", FRI)
+    same = _txn(acc, -4567, "GBP", FRI)
+    card = _txn(acc, -1250, "EUR", FRI, original_amount=-1000, original_currency="GBP")
+    foreign = _txn(acc, -1250, "EUR", FRI)
+    _txn(acc, -100, "GBP", FRI, amount_reporting=-100, reporting_currency="GBP", fx_source="none")
+    _seed("EUR", "GBP", "0.8", FRI - timedelta(days=7), MON)
+
+    counts: dict[str, int] = {}
+    # Rolled back, so the lock query can be run again on the rows it saw.
+    with (
+        CaptureQueriesContext(connection) as ctx,
+        contextlib.suppress(_Undo),
+        transaction.atomic(),
+    ):
+        _, counts = _run(_no_fetch(), MON)
+        raise _Undo
+    assert counts == _counts(converted_same=2, converted_card=1, converted_ecb=1)
+
+    rows = row_locks(ctx.captured_queries)
+    assert len(rows) == 1, rows
+    assert re.search(DEBITS_FIRST_LOCK, rows[0]), rows[0]
+    assert rows_locked_by(rows[0]) == {salary.id, same.id, card.id, foreign.id}
+
+
+def test_a_row_needing_a_rate_only_after_the_lock_waits_for_the_next_run() -> None:
+    """Converting it would lock it late, after rows locked in order, so it is left."""
+    acc = _account()
+    _txn(acc, -4567, "GBP", FRI)  # something to lock
+    late = _txn(
+        acc, -300, "GBP", FRI, amount_reporting=-300, reporting_currency="GBP", fx_source="none"
+    )
+
+    def unconvert() -> None:
+        Transaction.objects.filter(id=late.id).update(
+            amount_reporting=None, reporting_currency="", fx_source=""
+        )
+
+    with after_row_lock(unconvert):
+        _, counts = _run(_no_fetch(), MON)
+    assert counts == _counts(converted_same=1)
+    assert _fx(late) == (None, "", None, "")
+
+    _, counts = _run(_no_fetch(), MON)
+    assert counts == _counts(converted_same=1)
+    assert _fx(late) == (-300, "GBP", None, "none")

@@ -8,7 +8,7 @@ fetched first. Logs carry counts and error codes, never amounts.
 
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -23,6 +23,7 @@ from connections.connectors.base import ConnectorError
 from connections.connectors.frankfurter import fetch_ecb_quotes
 from connections.models import BalanceSnapshot
 from ledger.domain.fx import MAX_AGE_DAYS, card_amount, pick_rate, rates_to
+from ledger.locking import DEBITS_FIRST
 from ledger.models import FxRate, Transaction
 from ledger.pipeline import StageContext, StageResult
 from spending.money import Money, convert
@@ -106,8 +107,11 @@ def ensure_rates(http: httpx.Client, start: date, end: date) -> int:
     return written
 
 
-def _scope(table: _Table, ctx: StageContext) -> QuerySet[Any]:
+def _scope(table: _Table, ctx: StageContext, held: Collection[int] | None = None) -> QuerySet[Any]:
+    """The table's rows the stage may convert. With `held`, transactions only among those."""
     qs = table.objects()
+    if held is not None and table is _TRANSACTIONS:
+        qs = qs.filter(id__in=list(held))
     if ctx.connection_ids:
         qs = qs.filter(account__connection_id__in=ctx.connection_ids)
     # Rows still unconverted (or converted into an old setting) are always in scope, so a
@@ -121,7 +125,19 @@ def _scope(table: _Table, ctx: StageContext) -> QuerySet[Any]:
     return qs.filter(wanted)
 
 
-def _convert_same(table: _Table, ctx: StageContext) -> int:
+def _hold(ctx: StageContext) -> list[int]:
+    """Lock every transaction row the stage may convert, in one statement, debits first
+    (`ledger.locking`), and return their ids.
+
+    An update locks rows in whatever order it reaches them, which can deadlock against an
+    edit locking the same rows in order. So every later write is kept to these rows, and
+    one that only came into scope after the lock waits for the next run.
+    """
+    held = _scope(_TRANSACTIONS, ctx).select_for_update(of=("self",)).order_by(*DEBITS_FIRST)
+    return list(held.values_list("id", flat=True))
+
+
+def _convert_same(table: _Table, ctx: StageContext, held: Collection[int]) -> int:
     """Rows already in the reporting currency take their own amount. Returns the rows it
     changed: a window brings converted rows back into scope, and those already right
     aren't rewritten or counted."""
@@ -131,10 +147,11 @@ def _convert_same(table: _Table, ctx: StageContext) -> int:
     if table.has_rate:
         fields |= {"fx_rate": None, "fx_source": _NONE}
         done &= Q(fx_rate__isnull=True, fx_source=_NONE)
-    return int(_scope(table, ctx).filter(currency=reporting).exclude(done).update(**fields))
+    rows = _scope(table, ctx, held).filter(currency=reporting).exclude(done)
+    return int(rows.update(**fields))
 
 
-def _convert_card(ctx: StageContext) -> int:
+def _convert_card(ctx: StageContext, held: Collection[int]) -> int:
     """Rows whose own card amount is in the reporting currency take it, with no rate.
 
     Returns the rows it changed. A window brings converted rows back into scope, and
@@ -142,7 +159,7 @@ def _convert_card(ctx: StageContext) -> int:
     """
     reporting = settings.REPORTING_CURRENCY
     rows = (
-        _scope(_TRANSACTIONS, ctx)
+        _scope(_TRANSACTIONS, ctx, held)
         .filter(original_currency=reporting)
         .exclude(currency=reporting)
         .order_by("id")
@@ -163,9 +180,11 @@ def _convert_card(ctx: StageContext) -> int:
     return len(changed)
 
 
-def _foreign(table: _Table, ctx: StageContext) -> QuerySet[Any]:
+def _foreign(
+    table: _Table, ctx: StageContext, held: Collection[int] | None = None
+) -> QuerySet[Any]:
     reporting = settings.REPORTING_CURRENCY
-    qs = _scope(table, ctx).exclude(currency=reporting)
+    qs = _scope(table, ctx, held).exclude(currency=reporting)
     if table.has_rate:
         # A card-scheme rate is the statement's own number: the ECB never replaces it.
         qs = qs.exclude(fx_source=_CARD, reporting_currency=reporting)
@@ -288,10 +307,11 @@ def convert_to_reporting(ctx: StageContext, *, http: httpx.Client, today: date) 
 
     # One transaction for every write, so a failure leaves nothing half converted.
     with transaction.atomic():
+        held = _hold(ctx)
         for table in _TABLES:
-            counts["converted_same"] += _convert_same(table, ctx)
-        counts["converted_card"] += _convert_card(ctx)
-        foreign = {table: list(_foreign(table, ctx)) for table in _TABLES}
+            counts["converted_same"] += _convert_same(table, ctx, held)
+        counts["converted_card"] += _convert_card(ctx, held)
+        foreign = {table: list(_foreign(table, ctx, held)) for table in _TABLES}
         currencies = {row.currency for rows in foreign.values() for row in rows}
         if span is not None and currencies:
             rates = _load_rates(currencies, first, last, fetched)
