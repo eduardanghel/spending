@@ -47,6 +47,10 @@ def test_unknown_dependency_names_itself(apply_plan: ModuleType) -> None:
 FAKE_GH = r"""#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
+if "--body-file" in args:  # logged as the text it holds
+    i = args.index("--body-file") + 1
+    with open(args[i], encoding="utf-8") as f:
+        args[i] = f.read()
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps(args) + "\n")
 if args[:2] == ["issue", "list"]:
@@ -98,7 +102,7 @@ def test_main_creates_and_writes_each_issue(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     assert _verbs(calls).count("issue create") == 1
     edit = next(c for c in calls if c[:2] == ["issue", "edit"])
-    assert "<!-- plan-key: M3-1 -->" in edit[edit.index("--body") + 1]
+    assert "<!-- plan-key: M3-1 -->" in edit[edit.index("--body-file") + 1]
 
 
 def test_main_retries_a_call_that_fails_for_a_moment(tmp_path: Path) -> None:

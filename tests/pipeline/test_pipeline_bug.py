@@ -54,6 +54,9 @@ class _FakeGh:
         self.created = ""
 
     def __call__(self, *args: str, tries: int = 1) -> str:
+        if "--body-file" in args:  # recorded as the text it holds
+            i = args.index("--body-file") + 1
+            args = (*args[:i], Path(args[i]).read_text(encoding="utf-8"), *args[i + 1 :])
         self.calls.append(args)
         if args[:2] == self.fail and self.fail_times > 0:
             self.fail_times -= 1

@@ -1,9 +1,11 @@
 """agent-context.sh's triage brief: which tracker items one triage run is given."""
 
+import importlib.util
 import os
 import subprocess
 import time
 from pathlib import Path
+from types import ModuleType
 
 SCRIPT = Path(__file__).resolve().parents[2] / "pipeline" / "scripts" / "agent-context.sh"
 
@@ -86,3 +88,52 @@ def test_marker_after_crlf_lines(tmp_path: Path) -> None:
     )
     items, _ = _brief(tmp_path, body)
     assert items == [1, 3]
+
+
+def _tracker_module() -> ModuleType:
+    path = SCRIPT.with_name("tracker.py")
+    spec = importlib.util.spec_from_file_location("tracker", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_stamped_items_go_out_by_their_stamp_without_it(tmp_path: Path) -> None:
+    body = (
+        "Follow-ups.\n\n- [ ] Old one (from #9) <!-- item: 63 -->\n"
+        "- [ ] Older wording kept   <!-- item: 75 -->\n"
+        "- [ ] Appended later (from #40)\n- [ ]   <!-- item: 90 -->\n"
+        "<!-- tracker-last-item: 700 -->\n"
+    )
+    items, md = _brief(tmp_path, body)
+    assert items == [63, 75, 76, 90]
+    assert md.splitlines() == [
+        "63. Old one (from #9)",
+        "75. Older wording kept",
+        "76. Appended later (from #40)",
+        "90. ",
+    ]
+
+
+def test_the_brief_numbers_items_as_apply_triage_does(tmp_path: Path) -> None:
+    # After a rotation the brief and apply-triage.py must agree on every unticked number,
+    # or a triage would tick the wrong items.
+    tracker = _tracker_module()
+    lines = [
+        f"- [{' ' if i % 9 == 0 else 'x'}] Follow-up {i}, long enough to fill the body (from #{i})"
+        + " padding" * 12
+        for i in range(1, 270)
+    ]
+    body = "Follow-ups.\n\n" + "\n".join(lines) + "\n"
+    rotated, _ = tracker.rotate(body)
+    rotated += (
+        f"- [ ] New after the rotation (from #300) {tracker.stamp(tracker.next_number(rotated))}\n"
+    )
+    expected = sorted(tracker.unticked(rotated))
+    assert expected[:3] == [9, 18, 27]
+    assert expected[-1] == 270
+    items, md = _brief(tmp_path, rotated)
+    assert items == expected
+    assert md.splitlines()[-1] == "270. New after the rotation (from #300)"
+    assert "<!--" not in md

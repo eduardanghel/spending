@@ -34,6 +34,7 @@ def _sibling(name: str) -> Any:
 _gh_retry = _sibling("gh_retry")
 # Tries again when a call fails for a moment; creating an issue passes retry=False.
 gh: Callable[..., str] = _gh_retry.caller("apply-plan")
+body_file = _sibling("body_file").body_file
 
 
 def dep_number(dep: str | int, numbers: dict[str, int], known: dict[str, int]) -> int:
@@ -90,19 +91,12 @@ def main(path: str) -> None:
         else:
             placeholder = f"(being written from the plan)\n\n<!-- plan-key: {key} -->"
             # Not repeated: a create that failed may have landed. A rerun finds it by its key.
-            url = gh(
-                "issue",
-                "create",
-                "-R",
-                R,
-                "--title",
-                it["title"],
-                "--milestone",
-                milestone,
-                "--body",
-                placeholder,
-                retry=False,
-            )
+            with body_file(placeholder) as path:
+                url = gh(
+                    *("issue", "create", "-R", R, "--title", it["title"]),
+                    *("--milestone", milestone, "--body-file", path),
+                    retry=False,
+                )
             numbers[key] = int(url.rsplit("/", 1)[1])
             if it.get("human"):
                 created_human.append(numbers[key])
@@ -115,21 +109,22 @@ def main(path: str) -> None:
         if deps:
             body += "\n\nDepends on: " + ", ".join(f"#{d}" for d in deps)
         body += f"\n\n<!-- plan-key: {key} -->"
-        args = ["issue", "edit", str(n), "-R", R, "--title", it["title"], "--body", body]
-        args += ["--milestone", milestone]
-        if it.get("human"):
-            args += ["--add-label", "human-task", "--add-label", "needs-human"]
-            dropped = "ready"
-        else:
-            args += ["--add-label", "kind:chunk", "--add-label", "ready"]
-            dropped = "draft"
-        try:
-            # gh refuses to remove a label the repo doesn't have, and says so. Any other
-            # failure is retried with the removal kept, and fails the run if it lasts.
-            gh(*args, "--remove-label", dropped, expected=f"'{re.escape(dropped)}' not found")
-        except _gh_retry.GhExpected:
-            print(f"#{n}: no {dropped!r} label to remove, so the edit goes without removing it")
-            gh(*args)
+        with body_file(body) as path:
+            args = ["issue", "edit", str(n), "-R", R, "--title", it["title"], "--body-file", path]
+            args += ["--milestone", milestone]
+            if it.get("human"):
+                args += ["--add-label", "human-task", "--add-label", "needs-human"]
+                dropped = "ready"
+            else:
+                args += ["--add-label", "kind:chunk", "--add-label", "ready"]
+                dropped = "draft"
+            try:
+                # gh refuses to remove a label the repo doesn't have, and says so. Any other
+                # failure is retried with the removal kept, and fails the run if it lasts.
+                gh(*args, "--remove-label", dropped, expected=f"'{re.escape(dropped)}' not found")
+            except _gh_retry.GhExpected:
+                print(f"#{n}: no {dropped!r} label to remove, so the edit goes without it")
+                gh(*args)
         print(f"#{n} {key}: {it['title']}")
 
     for n in created_human:
@@ -137,22 +132,16 @@ def main(path: str) -> None:
             f"@{OWNER} New task for you from the {milestone} plan. The steps are above, "
             "and closing this issue unblocks the work that depends on it."
         )
-        gh("issue", "comment", str(n), "-R", R, "--body", note)
+        with body_file(note) as path:
+            gh("issue", "comment", str(n), "-R", R, "--body-file", path)
 
     plan_issue = os.environ.get("PLAN_ISSUE", "")
     for r in plan.get("retire", []):
         num = str(r["issue"])
         if num == plan_issue:
             continue  # the plan issue is closed as completed by the orchestrator
-        gh(
-            "issue",
-            "comment",
-            num,
-            "-R",
-            R,
-            "--body",
-            f"Retired by the {milestone} plan: {r['reason']}",
-        )
+        with body_file(f"Retired by the {milestone} plan: {r['reason']}") as path:
+            gh("issue", "comment", num, "-R", R, "--body-file", path)
         gh("issue", "close", num, "-R", R, "--reason", "not planned")
         print(f"#{num} retired")
 

@@ -2412,6 +2412,29 @@ def test_later_items_are_triaged_again_after_a_day(tmp_path: Path) -> None:
     assert TRIAGE in _acts(result)
 
 
+# A rotated tracker: the ticked lines went to an archive, and the rest keep their numbers.
+ROTATED_BODY = (
+    "Non-blocking follow-ups.\n\n- [ ] Cache FX (from #2) <!-- item: 63 -->\n"
+    "- [ ] Page the API (from #5) <!-- item: 75 -->\n<!-- tracker-last-item: 80 -->\n"
+)
+
+
+def test_no_triage_again_when_stamped_items_were_all_left_for_later(tmp_path: Path) -> None:
+    # Numbered by position, these would be items 1 and 2, which weren't left for later.
+    body = ROTATED_BODY + _later("63,75", 3600)
+    result, _ = _run(tmp_path, _state([_tracker(body)]))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+    assert "every unticked item was left for later" in result.stdout
+
+
+def test_triage_again_for_a_stamped_item_not_left_for_later(tmp_path: Path) -> None:
+    body = ROTATED_BODY + _later("63", 3600)
+    result, _ = _run(tmp_path, _state([_tracker(body)]))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE in _acts(result)
+
+
 def test_only_the_newest_triage_marker_counts(tmp_path: Path) -> None:
     # An older marker left nothing for later; the newest left item 2.
     body = TRACKER_BODY + _later("", 7200) + _later("2", 60)

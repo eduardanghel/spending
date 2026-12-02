@@ -15,8 +15,9 @@ After each triage the tracker gets a pipeline marker, `<!-- triage-later: 4,9 at
 with the items still left for later and the time. The orchestrator waits for new items, or
 a day, before triaging again, and the brief offers items that aren't `later` first.
 
-Items are numbered by their position among all the tracker's checklist lines, ticked or
-not. The tracker is append-only, so the numbers hold while items are appended mid-run.
+Items are numbered as tracker.py says: by the stamp at the end of their line, or else one
+past the line before. A number never changes, so it holds while items are appended or
+ticked lines are archived mid-run.
 
 Each created issue carries a pipeline-written marker per item it covers
 (`<!-- triage-item: <tracker>#<n> -->`), added after cleaning, so the agent can't forge one.
@@ -34,7 +35,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -44,9 +44,6 @@ R = os.environ["GITHUB_REPOSITORY"]
 MAX_ISSUES = 5
 DECISIONS = ("promoted", "covered", "dropped", "later")
 LABELS = {"follow-up": "C5DEF5", "kind:chunk": "C2E0C6", "ready": "0E8A16"}
-# A checklist line. agent-context.sh numbers items with the same pattern in awk, so change
-# both together.
-CHECKLIST = re.compile(r"^([ \t]*[-*+][ \t]+\[)([ xX])(\][ \t]+)(.*?)[ \t]*$")
 DEPENDS = re.compile(r"^\s*depends on", re.IGNORECASE)
 # The pipeline's record of the last triage: the items it left for later, and when. The
 # orchestrator and agent-context.sh read the newest one, so a triage that leaves everything
@@ -71,36 +68,11 @@ def _sibling(name: str) -> Any:
 clean: Callable[[str], str] = _sibling("sanitize").clean
 # Tries again when a call fails for a moment; creating an issue passes retry=False.
 gh: Callable[..., str] = _sibling("gh_retry").caller("apply-triage")
-
-
-def _lines(body: str) -> list[str]:
-    # Split on \n alone, as agent-context.sh's awk does, so both number items the same way.
-    return body.split("\n")
-
-
-def unticked(body: str) -> dict[int, str]:
-    """The unticked checklist items, by their 1-based position among all checklist lines."""
-    found: dict[int, str] = {}
-    n = 0
-    for line in _lines(body):
-        if m := CHECKLIST.match(line.removesuffix("\r")):
-            n += 1
-            if m.group(2) == " ":
-                found[n] = m.group(4)
-    return found
-
-
-def tick(body: str, numbers: set[int]) -> str:
-    """The body with those checklist positions ticked, and every other byte left alone."""
-    out: list[str] = []
-    n = 0
-    for line in _lines(body):
-        if m := CHECKLIST.match(line.removesuffix("\r")):
-            n += 1
-            if n in numbers and m.group(2) == " ":
-                line = m.group(1) + "x" + line[m.end(1) + 1 :]
-        out.append(line)
-    return "\n".join(out)
+body_file = _sibling("body_file").body_file
+_tracker = _sibling("tracker")
+# Items by number, and ticking them, as agent-context.sh and orchestrate.sh number them.
+unticked: Callable[[str], dict[int, str]] = _tracker.unticked
+tick: Callable[[str, set[int]], str] = _tracker.tick
 
 
 def validate(
@@ -158,12 +130,6 @@ def validate(
     if missing:
         errors.append(f"items with no decision: {', '.join(map(str, missing))}")
     return errors
-
-
-def _body_file(text: str) -> str:
-    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
-        f.write(text)
-        return f.name
 
 
 def _tracker_body(tracker: str) -> str:
@@ -229,7 +195,8 @@ def _tick_tracker(
             raise SystemExit(f"the tracker #{tracker} lost its ticks again")
         if attempt:
             time.sleep(RETRY_SLEEP)
-        gh("issue", "edit", tracker, "-R", R, "--body-file", _body_file(ticked))
+        with body_file(ticked) as path:
+            gh("issue", "edit", tracker, "-R", R, "--body-file", path)
 
 
 def main(result_path: str, tracker: str, run_url: str) -> int:
@@ -245,7 +212,8 @@ def main(result_path: str, tracker: str, run_url: str) -> int:
     if errors:
         note = f"Triage result rejected, so nothing was changed · [run]({run_url})\n\n"
         note += "\n".join(f"- {clean(e)}" for e in errors)
-        gh("issue", "comment", tracker, "-R", R, "--body-file", _body_file(note))
+        with body_file(note) as path:
+            gh("issue", "comment", tracker, "-R", R, "--body-file", path)
         print("\n".join(errors), file=sys.stderr)
         return 1
 
@@ -271,11 +239,14 @@ def main(result_path: str, tracker: str, run_url: str) -> int:
         body = clean(issue["body"].rstrip())
         body += f"\n\n_Triaged from the Follow-ups tracker #{tracker} ([run]({run_url}))._\n"
         body += "\n".join(_marker(tracker, n) for n in covers)
-        args = ["issue", "create", "-R", R, "--title", clean(key), "--body-file", _body_file(body)]
-        for label in LABELS:
-            args += ["--label", label]
+        labels = [arg for label in LABELS for arg in ("--label", label)]
         # Not repeated: a create that failed may have landed. A rerun finds it by its markers.
-        url = gh(*args, retry=False)
+        with body_file(body) as path:
+            url = gh(
+                *("issue", "create", "-R", R, "--title", clean(key), "--body-file", path),
+                *labels,
+                retry=False,
+            )
         created[key] = int(url.rsplit("/", 1)[1])
 
     # Read again just before writing: a merge may have appended items during the run. Items
@@ -300,7 +271,8 @@ def main(result_path: str, tracker: str, run_url: str) -> int:
             f"| {t['item']} | {_cell(items.get(t['item'], ''))} | {t['decision']} | {_cell(why)} |"
         )
     note = f"Triaged · [run]({run_url})\n\n" + "\n".join(rows)
-    gh("issue", "comment", tracker, "-R", R, "--body-file", _body_file(note))
+    with body_file(note) as path:
+        gh("issue", "comment", tracker, "-R", R, "--body-file", path)
     for title, n in created.items():
         print(f"#{n} {clean(title)}")
     return 0

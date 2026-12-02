@@ -20,6 +20,7 @@ Env: GITHUB_REPOSITORY, GH_TOKEN, DRY_RUN.
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -28,6 +29,8 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 Action = tuple[str, str]
 MARKER = re.compile(r"<!-- pipeline-failure: (.*?) -->")
@@ -47,6 +50,18 @@ MAX_BODY = 60000
 # them out rather than give up on the first one.
 GH_TRIES = 4
 RETRY_SLEEP = float(os.environ.get("RETRY_SLEEP", "5"))
+
+
+def _sibling(name: str) -> Any:
+    # python3 -I leaves this script's directory off sys.path, so load it by path.
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+body_file = _sibling("body_file").body_file
 
 
 class GhError(Exception):
@@ -194,7 +209,8 @@ def reopen(repo: str, number: str, run_url: str, error: str) -> None:
         *("--add-label", "ready"),
     )
     text = f"Still failing after the fix · {run_url}\n\n{_fence(error)}"
-    gh("issue", "comment", number, "-R", repo, "--body", text)
+    with body_file(text) as path:
+        gh("issue", "comment", number, "-R", repo, "--body-file", path)
 
 
 def mark_waiting(repo: str, related: str, number: str) -> None:
@@ -209,7 +225,8 @@ def mark_waiting(repo: str, related: str, number: str) -> None:
         "comments", []
     )
     if not any(note in (c.get("body") or "") for c in seen):
-        gh("issue", "comment", related, "-R", repo, "--body", note)
+        with body_file(note) as path:
+            gh("issue", "comment", related, "-R", repo, "--body-file", path)
     ensure_labels(repo)
     gh("issue", "edit", related, "-R", repo, "--add-label", "blocked-by-pipeline")
 
@@ -221,7 +238,8 @@ def join_bug(repo: str, number: str, related: str) -> None:
         "comments", []
     )
     if not any(note in (c.get("body") or "") for c in seen):
-        gh("issue", "comment", number, "-R", repo, "--body", note)
+        with body_file(note) as path:
+            gh("issue", "comment", number, "-R", repo, "--body-file", path)
 
 
 def create_bug(repo: str, title: str, text: str, sig: str) -> str:
@@ -238,11 +256,12 @@ def create_bug(repo: str, title: str, text: str, sig: str) -> str:
                 print(f"pipeline_bug: the failed create landed as #{arg}", file=sys.stderr)
                 return arg
         try:
-            url = gh(
-                *("issue", "create", "-R", repo, "--title", title, "--body", text),
-                *("--label", "pipeline", "--label", "bug", "--label", "ready"),
-                tries=1,
-            )
+            with body_file(text) as path:
+                url = gh(
+                    *("issue", "create", "-R", repo, "--title", title, "--body-file", path),
+                    *("--label", "pipeline", "--label", "bug", "--label", "ready"),
+                    tries=1,
+                )
         except GhError:
             continue
         number = url.rstrip("/").rsplit("/", 1)[-1]
@@ -291,7 +310,8 @@ def main() -> None:
         print(f"pipeline_bug: {verb} on #{number}", file=sys.stderr)
         if verb == "comment" and not dry:
             text = f"Still failing · {args.run_url}\n\n{_fence(error)}"
-            gh("issue", "comment", number, "-R", repo, "--body", text)
+            with body_file(text) as path:
+                gh("issue", "comment", number, "-R", repo, "--body-file", path)
         elif verb == "reopen" and not dry:
             reopen(repo, number, args.run_url, error)
 
