@@ -21,7 +21,8 @@ DEBITS_FIRST_LOCK = (
     r"FOR UPDATE"
 )
 
-_LOCK_CLAUSE = re.compile(r" FOR (?:NO KEY )?UPDATE(?: OF .*)?$")
+# Postgres puts SKIP LOCKED or NOWAIT after the OF list, so both can follow either form.
+_LOCK_CLAUSE = re.compile(r" FOR (?:NO KEY )?UPDATE(?: OF .*?)?(?: SKIP LOCKED| NOWAIT)?$")
 
 _BLOCKED = "select exists(select 1 from pg_locks where pid = %s and not granted)"
 
