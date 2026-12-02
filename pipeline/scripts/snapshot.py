@@ -2,10 +2,11 @@
 
 The workflow token shares about 1,000 requests an hour across every run in the repo, so
 orchestrate.sh reads everything it needs here instead of making a call per PR or issue.
-That is twelve calls: the rate limit, one GraphQL query for PRs, one for issues (a page
+That is thirteen calls: the rate limit, one GraphQL query for PRs, one for issues (a page
 per 100 open issues), a search for merged PRs labelled followups-pending, run listings for
-ci.yml and deploy-staging.yml, and six for agent.yml (one per status a run has before it
-completes, and one of recently completed runs). Each agent run still in flight costs one
+ci.yml and deploy-staging.yml, and seven for agent.yml (one per status a run has before it
+completes, one of recently completed runs, and one of the newest runs unfiltered, because
+the filtered ones can lag). Each agent run still in flight costs one
 more call, to see whether its publish job is done.
 
 CI comes from the ci.yml run listing, joined on the head SHA, rather than from GraphQL
@@ -276,17 +277,38 @@ def snapshot(repo: str, stop_below: int) -> dict[str, Any]:
         seen |= {r["databaseId"] for r in page}
     if not snap["runs_complete"]:
         print(f"snapshot: a page of {RUNS_PAGE} agent runs came back full", file=sys.stderr)
-    for run in live:
-        jobs: list[dict[str, Any]] = []
-        if snap["runs_complete"]:
-            jobs = gh("run", "view", str(run["databaseId"]), "-R", repo, "--json", "jobs")["jobs"]
-        snap["runs"].append(shape_run(run, jobs))
     # When each recent run completed. The orchestrator uses it to tell a run's own hand-back
     # changes from the labels of a run that's starting.
     done_runs = gh(
         *("run", "list", "-R", repo, "--workflow", "agent.yml", "--status", "completed"),
         *("--limit", str(RUNS_PAGE), "--json", RUN_FIELDS),
     )
+    # GitHub answers the filtered listings above from a search index, which can lag the
+    # runs by half an hour. Then they miss every run started since, and still show runs
+    # that have finished as going. The newest runs, unfiltered, are always current, so
+    # they correct both. Runs older than that page come from the index alone, which is
+    # sound only if the index has caught up to the page: some run in the page is in it.
+    newest = gh(
+        *("run", "list", "-R", repo, "--workflow", "agent.yml"),
+        *("--limit", str(RUNS_PAGE), "--json", RUN_FIELDS),
+    )
+    indexed = seen | {r["databaseId"] for r in done_runs}
+    if len(newest) >= RUNS_PAGE and not indexed & {r["databaseId"] for r in newest}:
+        snap["runs_complete"] = False
+        print("snapshot: the run index is behind the newest agent runs", file=sys.stderr)
+    current = {r["databaseId"]: r for r in newest}
+    live = [current.get(r["databaseId"], r) for r in live]
+    live = [r for r in live if r["status"] != "completed"]
+    live += [r for r in newest if r["status"] != "completed" and r["databaseId"] not in seen]
+    done_ids = {r["databaseId"] for r in done_runs}
+    done_runs += [
+        r for r in newest if r["status"] == "completed" and r["databaseId"] not in done_ids
+    ]
+    for run in live:
+        jobs: list[dict[str, Any]] = []
+        if snap["runs_complete"]:
+            jobs = gh("run", "view", str(run["databaseId"]), "-R", repo, "--json", "jobs")["jobs"]
+        snap["runs"].append(shape_run(run, jobs))
     for run in done_runs:
         if m := TITLE.match(run.get("displayTitle", "")):
             done = {"mode": m.group(1), "number": int(m.group(2))}
