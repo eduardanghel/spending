@@ -34,7 +34,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -71,6 +70,7 @@ def _sibling(name: str) -> Any:
 clean: Callable[[str], str] = _sibling("sanitize").clean
 # Tries again when a call fails for a moment; creating an issue passes retry=False.
 gh: Callable[..., str] = _sibling("gh_retry").caller("apply-triage")
+body_file = _sibling("body_file").body_file
 
 
 def _lines(body: str) -> list[str]:
@@ -160,12 +160,6 @@ def validate(
     return errors
 
 
-def _body_file(text: str) -> str:
-    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
-        f.write(text)
-        return f.name
-
-
 def _tracker_body(tracker: str) -> str:
     return str(json.loads(gh("issue", "view", tracker, "-R", R, "--json", "body"))["body"] or "")
 
@@ -229,7 +223,8 @@ def _tick_tracker(
             raise SystemExit(f"the tracker #{tracker} lost its ticks again")
         if attempt:
             time.sleep(RETRY_SLEEP)
-        gh("issue", "edit", tracker, "-R", R, "--body-file", _body_file(ticked))
+        with body_file(ticked) as path:
+            gh("issue", "edit", tracker, "-R", R, "--body-file", path)
 
 
 def main(result_path: str, tracker: str, run_url: str) -> int:
@@ -245,7 +240,8 @@ def main(result_path: str, tracker: str, run_url: str) -> int:
     if errors:
         note = f"Triage result rejected, so nothing was changed · [run]({run_url})\n\n"
         note += "\n".join(f"- {clean(e)}" for e in errors)
-        gh("issue", "comment", tracker, "-R", R, "--body-file", _body_file(note))
+        with body_file(note) as path:
+            gh("issue", "comment", tracker, "-R", R, "--body-file", path)
         print("\n".join(errors), file=sys.stderr)
         return 1
 
@@ -271,11 +267,14 @@ def main(result_path: str, tracker: str, run_url: str) -> int:
         body = clean(issue["body"].rstrip())
         body += f"\n\n_Triaged from the Follow-ups tracker #{tracker} ([run]({run_url}))._\n"
         body += "\n".join(_marker(tracker, n) for n in covers)
-        args = ["issue", "create", "-R", R, "--title", clean(key), "--body-file", _body_file(body)]
-        for label in LABELS:
-            args += ["--label", label]
+        labels = [arg for label in LABELS for arg in ("--label", label)]
         # Not repeated: a create that failed may have landed. A rerun finds it by its markers.
-        url = gh(*args, retry=False)
+        with body_file(body) as path:
+            url = gh(
+                *("issue", "create", "-R", R, "--title", clean(key), "--body-file", path),
+                *labels,
+                retry=False,
+            )
         created[key] = int(url.rsplit("/", 1)[1])
 
     # Read again just before writing: a merge may have appended items during the run. Items
@@ -300,7 +299,8 @@ def main(result_path: str, tracker: str, run_url: str) -> int:
             f"| {t['item']} | {_cell(items.get(t['item'], ''))} | {t['decision']} | {_cell(why)} |"
         )
     note = f"Triaged · [run]({run_url})\n\n" + "\n".join(rows)
-    gh("issue", "comment", tracker, "-R", R, "--body-file", _body_file(note))
+    with body_file(note) as path:
+        gh("issue", "comment", tracker, "-R", R, "--body-file", path)
     for title, n in created.items():
         print(f"#{n} {clean(title)}")
     return 0

@@ -24,17 +24,31 @@ Env: GITHUB_REPOSITORY, GH_TOKEN, DRY_RUN, HOLD_ACTIVE_FILE, HOLD_CORRECTIONS_FI
 HOLD_IN_FLIGHT.
 """
 
+import importlib.util
 import json
 import os
 import re
 import subprocess
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 Action = tuple[str, str, str]
 PrState = Literal["none", "open", "merged", "closed"]
 BRANCH = re.compile(r"^claude/issue-(\d+)$")
 CORRECTIONS = re.compile(r"^docs/plans/corrections/.*\.issues\.json$")
+
+
+def _sibling(name: str) -> Any:
+    # python3 -I leaves this script's directory off sys.path, so load it by path.
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+body_file = _sibling("body_file").body_file
 
 
 @dataclass(frozen=True)
@@ -350,7 +364,8 @@ def run(action: Action, repo: str) -> None:
         flag = "--add-label" if verb == "add_label" else "--remove-label"
         gh(kind, "edit", number, "-R", repo, flag, arg)
     elif verb == "comment":
-        gh(kind, "comment", number, "-R", repo, "--body", arg)
+        with body_file(arg) as path:
+            gh(kind, "comment", number, "-R", repo, "--body-file", path)
     elif verb == "set_review_failure":
         sha = gh("pr", "view", number, "-R", repo, "--json", "headRefOid", "--jq", ".headRefOid")
         gh(
