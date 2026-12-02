@@ -19,7 +19,13 @@ NEW_HEAD = "b" * 40
 # Each call is written as its arguments separated by \x1f, and calls by \x1e.
 FAKE_GH = r"""#!/usr/bin/env bash
 EMPTY_LABELS='{"labels":[]}'
-{ printf '%s\x1f' "$@"; printf '\x1e'; } >> "$FAKE_LOG"
+# A --body-file is logged as the text it holds: the script removes the file when it exits.
+logged=(); prev=""
+for a in "$@"; do
+  if [ "$prev" = --body-file ]; then logged+=("$(cat "$a")"); else logged+=("$a"); fi
+  prev="$a"
+done
+{ printf '%s\x1f' "${logged[@]}"; printf '\x1e'; } >> "$FAKE_LOG"
 # FAKE_BODY_FILE holds an issue body that "issue view" serves and "issue edit --body-file" writes.
 if [ -n "${FAKE_BODY_FILE:-}" ]; then
   case "$*" in
@@ -99,7 +105,8 @@ def _result_file(tmp_path: Path, result: dict[str, str]) -> str:
 
 
 def _body(call: list[str]) -> str:
-    return call[call.index("--body") + 1]
+    assert "--body" not in call, call[:2]
+    return call[call.index("--body-file") + 1]
 
 
 def test_build_done_from_result_file_opens_the_pr(tmp_path: Path) -> None:
@@ -689,3 +696,50 @@ def test_arbiter_follow_ups_get_no_milestone(tmp_path: Path) -> None:
     assert "@" not in body
     assert "<!--" not in body
     assert "plan-key: M3-1" in body  # inert, not removed
+
+
+# Over Linux's 128 KiB cap on one argument: as `--body TEXT`, gh's exec would fail.
+BIG = "An agent's very long summary, with every finding spelled out. " * 2400
+
+
+def _big_run(tmp_path: Path, mode: str, status: str, **env: str) -> list[list[str]]:
+    assert len(BIG.encode()) > 128 * 1024
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    result_file = _result_file(tmp_path, {"status": status, "title": "T", "summary": BIG})
+    result, calls = _run(tmp_path, MODE=mode, RESULT_FILE=result_file, TMPDIR=str(tmp), **env)
+    assert result.returncode == 0, result.stderr
+    assert not list(tmp.iterdir())  # the body files are gone once it exits
+    return calls
+
+
+def test_a_pr_body_over_128_kib_opens_the_pr(tmp_path: Path) -> None:
+    calls = _big_run(tmp_path, "build", "done", NUMBER="42", BRANCH="claude/issue-42")
+    create = next(c for c in calls if c[:2] == ["pr", "create"])
+    assert _body(create).startswith(BIG.rstrip())
+
+
+def test_a_review_over_128_kib_is_commented(tmp_path: Path) -> None:
+    calls = _big_run(tmp_path, "review", "changes", NUMBER="7", BRANCH="claude/issue-42")
+    comment = next(c for c in calls if c[:2] == ["pr", "comment"])
+    assert _body(comment).startswith("<!-- agent-review -->")
+    assert BIG.rstrip() in _body(comment)
+
+
+def test_an_arbiter_ruling_over_128_kib_is_commented(tmp_path: Path) -> None:
+    calls = _big_run(tmp_path, "arbitrate", "merge", NUMBER="7", BRANCH="claude/issue-42")
+    comment = next(c for c in calls if c[:2] == ["pr", "comment"])
+    assert _body(comment).startswith("<!-- agent-arbiter -->")
+    assert BIG.rstrip() in _body(comment)
+
+
+def test_a_verify_report_over_128_kib_is_commented(tmp_path: Path) -> None:
+    calls = _big_run(tmp_path, "verify", "pass", NUMBER="42")
+    comment = next(c for c in calls if c[:2] == ["issue", "comment"])
+    assert BIG.rstrip() in _body(comment)
+
+
+def test_no_gh_call_takes_a_body_on_its_command_line() -> None:
+    # Every body goes through gh_body, so none can hit the 128 KiB cap on one argument.
+    text = SCRIPT.read_text()
+    assert not re.findall(r"--body[ =]", text)

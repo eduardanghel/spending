@@ -9,6 +9,12 @@
 set -euo pipefail
 R="$GITHUB_REPOSITORY"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# Every body goes to gh as a file. Linux refuses any one argument over 128 KiB, and an
+# agent's summary, review or ruling can be longer. body_file writes the text to a temp file
+# and prints its path, and the files are all removed when this script exits.
+BODIES=$(mktemp -d)
+trap 'rm -rf "$BODIES"' EXIT
+body_file() { local f; f=$(mktemp -p "$BODIES"); printf '%s' "$1" > "$f"; echo "$f"; }
 # agent.yml hands control back to the orchestrator after this, however it ends.
 json="${RESULT:-}"
 if [ -z "$json" ] && [ -n "${RESULT_FILE:-}" ] && [ -f "$RESULT_FILE" ]; then json=$(cat "$RESULT_FILE"); fi
@@ -63,11 +69,11 @@ ask_owner() {  # $1 = issue/PR number, $2 = heading, $3 = text
   [ -n "${text//[[:space:]]/}" ] || text="The agent gave no details. Its run log is linked above."
   set -- "$1" "$2" "$text"
   gh issue edit "$1" -R "$R" --add-label needs-human >/dev/null
-  gh issue comment "$1" -R "$R" --body "@$OWNER **$2** · $run
+  gh issue comment "$1" -R "$R" --body-file "$(body_file "@$OWNER **$2** · $run
 
 $3
 
-_Reply here. Your reply re-queues this automatically._" >/dev/null
+_Reply here. Your reply re-queues this automatically._")" >/dev/null
 }
 
 # --- Claude usage limit: pause the pipeline instead of burning retries --------------
@@ -144,10 +150,10 @@ It resumes on its own after **$when** (the next orchestrator pass after that; at
 
 <!-- until: $reset -->"
   if [ -n "$existing" ]; then
-    gh issue edit "$existing" -R "$R" --body "$body" >/dev/null   # already emailed once; stay quiet
+    gh issue edit "$existing" -R "$R" --body-file "$(body_file "$body")" >/dev/null   # already emailed once; stay quiet
   else
-    n=$(gh issue create -R "$R" --label cooldown --title "Paused: Claude usage limit reached" --body "$body" | sed 's#.*/##')
-    gh issue comment "$n" -R "$R" --body "@$OWNER Paused until $when because of the Claude usage limit. It will resume by itself." >/dev/null
+    n=$(gh issue create -R "$R" --label cooldown --title "Paused: Claude usage limit reached" --body-file "$(body_file "$body")" | sed 's#.*/##')
+    gh issue comment "$n" -R "$R" --body-file "$(body_file "@$OWNER Paused until $when because of the Claude usage limit. It will resume by itself.")" >/dev/null
   fi
   exit 0
 fi
@@ -156,13 +162,13 @@ if [ -z "$status" ] && [ "$MODE" = human ]; then
   # His reply is still unread: put the label back so the next pass retries (try-N caps it).
   gh label create human-reply -R "$R" --color FBCA04 --force >/dev/null || true
   gh issue edit "$NUMBER" -R "$R" --add-label human-reply >/dev/null || true
-  gh issue comment "$NUMBER" -R "$R" --body "Agent (human) ended without a result ($OUTCOME) · $run. Your reply is still unread, and it will be read again on the next pass." >/dev/null || true
+  gh issue comment "$NUMBER" -R "$R" --body-file "$(body_file "Agent (human) ended without a result ($OUTCOME) · $run. Your reply is still unread, and it will be read again on the next pass.")" >/dev/null || true
   exit 1
 fi
 
 if [ -z "$status" ]; then
   target="$NUMBER"
-  gh issue comment "$target" -R "$R" --body "Agent ($MODE) ended without a result ($OUTCOME) · $run. The orchestrator will retry." >/dev/null || true
+  gh issue comment "$target" -R "$R" --body-file "$(body_file "Agent ($MODE) ended without a result ($OUTCOME) · $run. The orchestrator will retry.")" >/dev/null || true
   [ "$MODE" = plan ] || [ "$MODE" = build ] && gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
   exit 1
 fi
@@ -188,9 +194,9 @@ Issue: #$NUMBER · $run
     fi
     existing=$(gh pr list -R "$R" --head "$BRANCH" --state open --json number --jq '.[0].number')
     if [ -n "$existing" ]; then
-      gh pr edit "$existing" -R "$R" --title "$title" --body "$body" "${labels[@]/--label/--add-label}" >/dev/null
+      gh pr edit "$existing" -R "$R" --title "$title" --body-file "$(body_file "$body")" "${labels[@]/--label/--add-label}" >/dev/null
     else
-      gh pr create -R "$R" --base staging --head "$BRANCH" --title "$title" --body "$body" "${labels[@]}" >/dev/null
+      gh pr create -R "$R" --base staging --head "$BRANCH" --title "$title" --body-file "$(body_file "$body")" "${labels[@]}" >/dev/null
     fi
     if [ "$carry" = true ]; then gh issue edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true; fi
     clear_attempts
@@ -202,42 +208,42 @@ Issue: #$NUMBER · $run
     # attempts are given back; the vfail-N count caps the verify-fail cycle instead.
     if ! gh issue view "$NUMBER" -R "$R" --json labels | jq -e '[.labels[].name] | index("bug")' >/dev/null; then
       gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
-      gh issue comment "$NUMBER" -R "$R" --body "The build said no change was needed, but that's only for bugs. Retrying · $run" >/dev/null
+      gh issue comment "$NUMBER" -R "$R" --body-file "$(body_file "The build said no change was needed, but that's only for bugs. Retrying · $run")" >/dev/null
       exit 1
     fi
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress --remove-label ready --add-label verifying >/dev/null
     clear_attempts
-    gh issue comment "$NUMBER" -R "$R" --body "### No code change needed · $run
+    gh issue comment "$NUMBER" -R "$R" --body-file "$(body_file "### No code change needed · $run
 
 $summary
 
-Back to verification on staging." >/dev/null ;;
+Back to verification on staging.")" >/dev/null ;;
 
   plan:incomplete|build:incomplete)
     # Progress is pushed; the orchestrator re-dispatches it (attempt cap still applies).
     gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
     [ "$MODE" = build ] && [ "${CORRECTION_ERROR:-}" != true ] && { gh issue edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true; }
-    gh issue comment "$NUMBER" -R "$R" --body "Partial progress pushed to \`$BRANCH\`; the next run resumes it · $run
+    gh issue comment "$NUMBER" -R "$R" --body-file "$(body_file "Partial progress pushed to \`$BRANCH\`; the next run resumes it · $run
 
-$summary" >/dev/null ;;
+$summary")" >/dev/null ;;
 
   fix:incomplete)
-    gh pr comment "$NUMBER" -R "$R" --body "Fix round incomplete; progress pushed, it will continue · $run
+    gh pr comment "$NUMBER" -R "$R" --body-file "$(body_file "Fix round incomplete; progress pushed, it will continue · $run
 
-$summary" >/dev/null
+$summary")" >/dev/null
     gh workflow run ci.yml -R "$R" --ref "$BRANCH" ;;
 
   rebase:done)
     head=$(gh api "repos/$R/branches/$BRANCH" --jq .commit.sha)
     if [ "$head" = "$SHA" ]; then
-      gh pr comment "$NUMBER" -R "$R" --body "Rebase run ended without pushing a rebased branch · $run
+      gh pr comment "$NUMBER" -R "$R" --body-file "$(body_file "Rebase run ended without pushing a rebased branch · $run
 
-$summary" >/dev/null
+$summary")" >/dev/null
     else
       # "Fix round" so the scoped re-review reads it as what changed since the last review.
-      gh pr comment "$NUMBER" -R "$R" --body "**Fix round** (rebased onto staging) · $run
+      gh pr comment "$NUMBER" -R "$R" --body-file "$(body_file "**Fix round** (rebased onto staging) · $run
 
-$summary" >/dev/null
+$summary")" >/dev/null
       # Statuses are per commit. An arbiter's ruling still stands after a rebase, so
       # carry it to the new head, or the PR would be escalated as if it were never made.
       arb=$(gh api "repos/$R/commits/$SHA/statuses" --jq '[.[] | select(.context == "agent-arbiter")][0] // empty')
@@ -255,9 +261,9 @@ $summary" >/dev/null
     fi ;;
 
   rebase:incomplete)
-    gh pr comment "$NUMBER" -R "$R" --body "Rebase incomplete; the orchestrator will try again · $run
+    gh pr comment "$NUMBER" -R "$R" --body-file "$(body_file "Rebase incomplete; the orchestrator will try again · $run
 
-$summary" >/dev/null ;;
+$summary")" >/dev/null ;;
 
   plan:needs_approval|build:needs_approval|fix:needs_approval|rebase:needs_approval|triage:needs_approval)
     [ "$MODE" = fix ] || [ "$MODE" = rebase ] || gh issue edit "$NUMBER" -R "$R" --remove-label in-progress >/dev/null || true
@@ -274,12 +280,12 @@ $summary" >/dev/null ;;
     state=success; [ "$status" = approve ] || state=failure
     gh api "repos/$R/statuses/$SHA" -f state="$state" -f context=agent-review \
       -f description="Independent agent review: $status" -f target_url="$RUN_URL" >/dev/null
-    gh pr comment "$NUMBER" -R "$R" --body "<!-- agent-review -->
+    gh pr comment "$NUMBER" -R "$R" --body-file "$(body_file "<!-- agent-review -->
 ### Independent review: $([ "$status" = approve ] && echo approved || echo changes requested)
 _Reviewed $SHA · ${run}_
 
 $summary${gathered:+
-<!-- eddie-gathered: $gathered -->}" >/dev/null
+<!-- eddie-gathered: $gathered -->}")" >/dev/null
     # Approved means Eddie's points are done too; the next comment from him sets it again.
     if [ "$status" = approve ]; then gh pr edit "$NUMBER" -R "$R" --remove-label eddie >/dev/null || true; fi ;;
 
@@ -288,11 +294,11 @@ $summary${gathered:+
     state=success; [ "$status" = merge ] || state=failure
     gh api "repos/$R/statuses/$SHA" -f state="$state" -f context=agent-arbiter \
       -f description="Arbiter: $status" -f target_url="$RUN_URL" >/dev/null
-    gh pr comment "$NUMBER" -R "$R" --body "<!-- agent-arbiter -->
+    gh pr comment "$NUMBER" -R "$R" --body-file "$(body_file "<!-- agent-arbiter -->
 ### Arbiter: $([ "$status" = merge ] && echo "merge, with the open findings parked" || echo "one final fix round")
 _Ruled on $SHA · ${run}_
 
-$summary" >/dev/null
+$summary")" >/dev/null
     # Parked findings worth doing later become follow-up issues, with no milestone, so they
     # never hold up a milestone's release. The arbiter wrote them, so they're cleaned first:
     # no mentions, and no HTML comments that could carry a marker the pipeline reads.
@@ -301,9 +307,9 @@ $summary" >/dev/null
       ftitle=$(jq -r .title <<<"$f" | python3 -I "$HERE/sanitize.py")
       fbody=$(jq -r .body <<<"$f" | python3 -I "$HERE/sanitize.py")
       gh issue create -R "$R" --title "$ftitle" --label follow-up --label ready --label kind:chunk \
-        --body "$fbody
+        --body-file "$(body_file "$fbody
 
-_Parked from #$NUMBER by the arbiter ($run)._" >/dev/null
+_Parked from #$NUMBER by the arbiter ($run)._")" >/dev/null
     done
     if [ "$status" = merge ]; then
       # The arbiter's ruling stands in for the review on this commit.
@@ -332,9 +338,9 @@ _Parked from #$NUMBER by the arbiter ($run)._" >/dev/null
     elif [ "${CORRECTION_NONE:-}" = true ]; then
       corrected=true
     fi
-    gh pr comment "$NUMBER" -R "$R" --body "**Fix round** · $run
+    gh pr comment "$NUMBER" -R "$R" --body-file "$(body_file "**Fix round** · $run
 
-$summary$marker" >/dev/null
+$summary$marker")" >/dev/null
     # The label stays on through the run because the brief is built from it.
     if [ "$corrected" = true ]; then gh pr edit "$NUMBER" -R "$R" --remove-label correction >/dev/null 2>&1 || true; fi
     head=$(gh api "repos/$R/branches/$BRANCH" --jq .commit.sha)
@@ -352,9 +358,9 @@ $summary$marker" >/dev/null
     for l in $(gh issue view "$NUMBER" -R "$R" --json labels | jq -r '.labels[].name | select(startswith("vfail-"))'); do
       gh issue edit "$NUMBER" -R "$R" --remove-label "$l" >/dev/null || true
     done
-    gh issue comment "$NUMBER" -R "$R" --body "### Verified on staging ($SHA) · $run
+    gh issue comment "$NUMBER" -R "$R" --body-file "$(body_file "### Verified on staging ($SHA) · $run
 
-$summary" >/dev/null
+$summary")" >/dev/null
     gh issue edit "$NUMBER" -R "$R" --remove-label verifying >/dev/null
     gh issue close "$NUMBER" -R "$R" --reason completed >/dev/null ;;
 
@@ -366,11 +372,11 @@ $summary" >/dev/null
     vfails=$(gh issue view "$NUMBER" -R "$R" --json labels | jq '[.labels[].name | select(startswith("vfail-"))] | length')
     vfails=$((vfails + 1))
     gh label create "vfail-$vfails" -R "$R" --color EDEDED --force >/dev/null || true
-    gh issue comment "$NUMBER" -R "$R" --body "### Verification failed on staging ($SHA) · $run
+    gh issue comment "$NUMBER" -R "$R" --body-file "$(body_file "### Verification failed on staging ($SHA) · $run
 
 $summary
 
-Re-queued as a bug. The next build run reads this report." >/dev/null
+Re-queued as a bug. The next build run reads this report.")" >/dev/null
     gh issue edit "$NUMBER" -R "$R" --remove-label verifying --add-label bug --add-label ready --add-label "vfail-$vfails" >/dev/null
     if [ "$vfails" -ge "$MAX_VFAILS" ]; then
       ask_owner "$NUMBER" "Verification failed $vfails times" "The fix for this issue has failed verification on staging $vfails times, so it's parked before another build. The latest report is above. Reply with how to proceed, and the build goes ahead with your reply."
@@ -400,12 +406,12 @@ The verifier keeps saying it can't check this yet. Reply with how to proceed, fo
     fi
     gh label create "wait-$((waits + 1))" -R "$R" --color EDEDED --force >/dev/null
     gh issue edit "$NUMBER" -R "$R" --add-label "wait-$((waits + 1))" >/dev/null
-    gh issue comment "$NUMBER" -R "$R" --body "### Not verifiable yet on staging ($SHA) · $run
+    gh issue comment "$NUMBER" -R "$R" --body-file "$(body_file "### Not verifiable yet on staging ($SHA) · $run
 
 $summary
 
 It will be verified again after $(date -u -d "@$after" '+%H:%M UTC on %a %d %b').
-<!-- verify-after: $after -->" >/dev/null ;;
+<!-- verify-after: $after -->")" >/dev/null ;;
 
   triage:done)
     # apply-triage.py checks the result against the items the brief gave (TRIAGE_ITEMS,
@@ -419,9 +425,9 @@ It will be verified again after $(date -u -d "@$after" '+%H:%M UTC on %a %d %b')
 
   human:done)
     clear_tries issue
-    gh issue comment "$NUMBER" -R "$R" --body "### Done, going by your replies · $run
+    gh issue comment "$NUMBER" -R "$R" --body-file "$(body_file "### Done, going by your replies · $run
 
-$summary" >/dev/null
+$summary")" >/dev/null
     gh issue edit "$NUMBER" -R "$R" --remove-label needs-human >/dev/null || true
     gh issue close "$NUMBER" -R "$R" --reason completed >/dev/null || true ;;
 
@@ -431,11 +437,11 @@ $summary" >/dev/null
     text="$summary"
     [ -n "${text//[[:space:]]/}" ] || text="$question"
     [ -n "${text//[[:space:]]/}" ] || text="The agent gave no details. Its run log is linked above."
-    gh issue comment "$NUMBER" -R "$R" --body "@$OWNER **Not done yet** · $run
+    gh issue comment "$NUMBER" -R "$R" --body-file "$(body_file "@$OWNER **Not done yet** · $run
 
 $text
 
-_Reply here when it's sorted. Your reply is read again._" >/dev/null ;;
+_Reply here when it's sorted. Your reply is read again._")" >/dev/null ;;
 
   *)
     echo "::error::unexpected result '$status' for mode $MODE"; exit 1 ;;
