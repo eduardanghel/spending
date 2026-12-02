@@ -1,4 +1,6 @@
+import contextlib
 import logging
+import re
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -6,6 +8,8 @@ from itertools import count
 from typing import Any
 
 import pytest
+from django.db import connection, transaction
+from django.test.utils import CaptureQueriesContext
 
 from connections.domain.banksync import NormalisedTransaction
 from connections.models import Account, Connection, RawRecord
@@ -27,6 +31,7 @@ from tests.factories import (
     TransferPairFactory,
     TripFactory,
 )
+from tests.rowlocks import DEBITS_FIRST_LOCK, after_row_lock, row_locks, rows_locked_by
 
 pytestmark = pytest.mark.django_db
 
@@ -721,3 +726,78 @@ def test_flow_hint_is_stored_and_follows_the_provider() -> None:
     _run()
     assert _txn(acc, "t1").flow_hint == ""
     assert _txn(acc, "t2").flow_hint == "fee"
+
+
+# --- lock order (#348) ----------------------------------------------------------------------
+
+
+class _Undo(Exception):
+    pass
+
+
+def test_a_record_locks_every_stored_row_it_writes_in_one_statement_debits_first() -> None:
+    """Updates and deletes lock rows in whatever order they reach them, and can deadlock
+    against an edit locking the same rows debits first (`ledger.locking`). So the rows a
+    record changes, and the pending rows it may replace or sweep, are locked together first.
+    A credit has the lowest id here."""
+    conn = _connection()
+    acc = _account(conn)
+    _record(
+        conn,
+        [
+            _row("t0", "50.00"),
+            _row("t1", "-12.34"),
+            _row("old", "-1.00", day="2026-10-01"),
+            _row("p1", pending=True),
+            _row("p2", pending=True),
+        ],
+    )
+    _run()
+    ids = {t.external_id: t.id for t in Transaction.objects.filter(account=acc)}
+    assert ids["t0"] < ids["t1"]
+    _record(
+        conn,
+        [_row("t0", "55.00"), _row("t1", "-13.00"), _row("t3", pending_of="p2")],
+    )
+
+    counts: dict[str, int] = {}
+    # Rolled back, so the lock query can be run again on the rows it saw.
+    with (
+        CaptureQueriesContext(connection) as ctx,
+        contextlib.suppress(_Undo),
+        transaction.atomic(),
+    ):
+        counts = _run()
+        raise _Undo
+    assert (counts["changed"], counts["pending_replaced"], counts["pending_swept"]) == (2, 1, 1)
+
+    rows = row_locks(ctx.captured_queries)
+    assert len(rows) == 1, rows
+    assert re.search(DEBITS_FIRST_LOCK, rows[0]), rows[0]
+    assert rows_locked_by(rows[0]) == {ids["t0"], ids["t1"], ids["p1"], ids["p2"]}
+
+
+def test_a_pending_row_stored_after_the_lock_waits_for_the_next_read() -> None:
+    """Sweeping it would lock it late, after rows locked in order, so it stays for now."""
+    conn = _connection()
+    acc = _account(conn)
+    _record(conn, [_row("t1", "-12.34")])
+    _run()
+    _record(conn, [_row("t1", "-13.00")])
+
+    def store_pending() -> None:
+        TransactionFactory.create(
+            account=acc,
+            external_id="late",
+            booked_on=date(2026, 11, 5),
+            status=Transaction.Status.PENDING,
+        )
+
+    with after_row_lock(store_pending):
+        counts = _run()
+    assert counts["pending_swept"] == 0
+    assert Transaction.objects.filter(account=acc, external_id="late").exists()
+
+    _record(conn, [_row("t1", "-13.00")])
+    assert _run()["pending_swept"] == 1
+    assert not Transaction.objects.filter(account=acc, external_id="late").exists()
