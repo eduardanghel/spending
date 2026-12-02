@@ -217,8 +217,9 @@ case "$MODE" in
     fi
     ;;
   triage)
-    # The Follow-ups tracker. Its unticked items are numbered by position among all its
-    # checklist lines, with the same pattern apply-triage.py uses, so change both together.
+    # The Follow-ups tracker. Its items are numbered as tracker.py numbers them: by the
+    # `<!-- item: N -->` stamp at the end of a line, or else one past the line before (so
+    # by position, where nothing is stamped). Change both together, and orchestrate.sh too.
     # The numbers go out as triage_items: the agent decides exactly these, and items
     # appended during the run wait for the next triage. At most 30 unticked items go to one
     # run, so a long backlog is worked through over several: the oldest that the last
@@ -234,9 +235,13 @@ case "$MODE" in
     jq -r '.body // ""' .agent/task.json | awk -v later=" $later " -v reoffer="$reoffer" '
       { sub(/\r$/, "") }
       /^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]+/ {
-        n++
+        sub(/[ \t]+$/, "")
+        if (match($0, /[ \t]*<!-- item: [0-9]+ -->$/)) {
+          s = substr($0, RSTART, RLENGTH); $0 = substr($0, 1, RSTART - 1)
+          gsub(/[^0-9]/, "", s); n = s + 0
+        } else n++
         if ($0 !~ /^[ \t]*[-*+][ \t]+\[ \]/) next
-        sub(/^[ \t]*[-*+][ \t]+\[ \][ \t]+/, "")
+        sub(/^[ \t]*[-*+][ \t]+\[ \][ \t]*/, "")
         if (index(later, " " n " ")) { if (reoffer == "true") deferred[++d] = n ". " $0 }
         else if (++k <= 30) print n ". " $0
       }

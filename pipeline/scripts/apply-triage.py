@@ -15,8 +15,9 @@ After each triage the tracker gets a pipeline marker, `<!-- triage-later: 4,9 at
 with the items still left for later and the time. The orchestrator waits for new items, or
 a day, before triaging again, and the brief offers items that aren't `later` first.
 
-Items are numbered by their position among all the tracker's checklist lines, ticked or
-not. The tracker is append-only, so the numbers hold while items are appended mid-run.
+Items are numbered as tracker.py says: by the stamp at the end of their line, or else one
+past the line before. A number never changes, so it holds while items are appended or
+ticked lines are archived mid-run.
 
 Each created issue carries a pipeline-written marker per item it covers
 (`<!-- triage-item: <tracker>#<n> -->`), added after cleaning, so the agent can't forge one.
@@ -43,9 +44,6 @@ R = os.environ["GITHUB_REPOSITORY"]
 MAX_ISSUES = 5
 DECISIONS = ("promoted", "covered", "dropped", "later")
 LABELS = {"follow-up": "C5DEF5", "kind:chunk": "C2E0C6", "ready": "0E8A16"}
-# A checklist line. agent-context.sh numbers items with the same pattern in awk, so change
-# both together.
-CHECKLIST = re.compile(r"^([ \t]*[-*+][ \t]+\[)([ xX])(\][ \t]+)(.*?)[ \t]*$")
 DEPENDS = re.compile(r"^\s*depends on", re.IGNORECASE)
 # The pipeline's record of the last triage: the items it left for later, and when. The
 # orchestrator and agent-context.sh read the newest one, so a triage that leaves everything
@@ -71,36 +69,10 @@ clean: Callable[[str], str] = _sibling("sanitize").clean
 # Tries again when a call fails for a moment; creating an issue passes retry=False.
 gh: Callable[..., str] = _sibling("gh_retry").caller("apply-triage")
 body_file = _sibling("body_file").body_file
-
-
-def _lines(body: str) -> list[str]:
-    # Split on \n alone, as agent-context.sh's awk does, so both number items the same way.
-    return body.split("\n")
-
-
-def unticked(body: str) -> dict[int, str]:
-    """The unticked checklist items, by their 1-based position among all checklist lines."""
-    found: dict[int, str] = {}
-    n = 0
-    for line in _lines(body):
-        if m := CHECKLIST.match(line.removesuffix("\r")):
-            n += 1
-            if m.group(2) == " ":
-                found[n] = m.group(4)
-    return found
-
-
-def tick(body: str, numbers: set[int]) -> str:
-    """The body with those checklist positions ticked, and every other byte left alone."""
-    out: list[str] = []
-    n = 0
-    for line in _lines(body):
-        if m := CHECKLIST.match(line.removesuffix("\r")):
-            n += 1
-            if n in numbers and m.group(2) == " ":
-                line = m.group(1) + "x" + line[m.end(1) + 1 :]
-        out.append(line)
-    return "\n".join(out)
+_tracker = _sibling("tracker")
+# Items by number, and ticking them, as agent-context.sh and orchestrate.sh number them.
+unticked: Callable[[str], dict[int, str]] = _tracker.unticked
+tick: Callable[[str, set[int]], str] = _tracker.tick
 
 
 def validate(

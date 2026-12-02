@@ -257,6 +257,26 @@ def test_main_ticks_the_body_read_just_before_writing(tmp_path: Path) -> None:
     assert "- [ ] Trim the logs (from #18)" in body  # appended mid-run, kept
 
 
+def test_main_ticks_the_right_items_after_the_tracker_was_rotated(tmp_path: Path) -> None:
+    # The brief numbered the tracker before a merge archived its ticked lines. Item 2 is
+    # gone from the live body, so 3 and 4 are no longer the 3rd and 4th lines: their
+    # stamps keep the numbers.
+    spec = importlib.util.spec_from_file_location("tracker", SCRIPT.with_name("tracker.py"))
+    assert spec and spec.loader
+    tracker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tracker)
+    rotated, _ = tracker.rotate(TRACKER)
+    assert "Rename helpers" not in rotated
+    proc, calls = _main(tmp_path, GOOD, [TRACKER, rotated], items="1 3 4")
+    assert proc.returncode == 0, proc.stderr
+    edit = next(c for c in calls if c[:2] == ["issue", "edit"])
+    body = edit[edit.index("--body-file") + 1].removeprefix("FILE:")
+    assert tracker.unticked(body) == {4: "Log fewer fields (from #16)"}
+    assert "- [x] Retry the bank sync (from #15) <!-- item: 3 -->" in body
+    comment = next(c for c in calls if c[:2] == ["issue", "comment"])
+    assert "| 3 | Retry the bank sync (from #15) | dropped |" in comment[-1]
+
+
 def test_main_validates_against_the_items_the_brief_gave(tmp_path: Path) -> None:
     # The brief gave items 1, 3 and 4; item 5 arrived mid-run and isn't the agent's to decide.
     grown = TRACKER + "- [ ] Trim the logs (from #18)\n"

@@ -1406,11 +1406,16 @@ start_triage() {  # $1 = the tracker issue
   # The newest triage-later marker (apply-triage.py writes it after each triage) lists the
   # items left for later. Triage again only for an unticked item that isn't one of them, or
   # a day after that triage, when they're offered again. Otherwise a triage that left
-  # everything for later would be started again by its own hand-back, forever.
+  # everything for later would be started again by its own hand-back, forever. Items are
+  # numbered as tracker.py does: by a line's `<!-- item: N -->` stamp, or else one past the
+  # line before.
   if [ "$(jq --argjson now "$(date +%s)" '
       (.body // "" | split("\n") | map(sub("\r$"; ""))
         | [.[] | select(test("^[ \t]*[-*+][ \t]+\\[[ xX]\\][ \t]+"))]
-        | to_entries | map(select(.value | test("^[ \t]*[-*+][ \t]+\\[ \\]")) | .key + 1)) as $open
+        | reduce .[] as $l ({n: 0, open: []};
+            .n = (($l | capture("<!-- item: (?<k>[0-9]+) -->[ \t]*$") | .k | tonumber) // (.n + 1))
+            | if ($l | test("^[ \t]*[-*+][ \t]+\\[ \\]")) then .open += [.n] else . end)
+        | .open) as $open
       | ([.body // "" | scan("<!-- triage-later: ([0-9,]*) at: ([0-9]+) -->")] | last) as $m
       | if $m == null then true
         else ($m[0] | split(",") | map(select(. != "") | tonumber)) as $later

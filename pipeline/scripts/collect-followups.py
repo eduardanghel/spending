@@ -5,8 +5,17 @@ Follow-ups come from the "Follow-ups" section of the PR description and the
 open issue titled "Follow-ups" with the label `tracker`, whatever the milestone, as a
 checklist. A triage run turns them into issues. This never opens an issue per item.
 
-The tracker is append-only: triage addresses items by their position among the
-checklist lines, so lines are never removed or reordered here.
+Triage addresses items by number, so each appended item is stamped with its number (see
+tracker.py), and existing lines are never reordered. The tracker is rewritten whole on
+every merge, so once its body passes tracker.THRESHOLD, the ticked lines move to closed
+archive issues (label `tracker-archive`) and the live body keeps only what's left. Every
+remaining line is stamped first, so no item's number changes. This is checked on every
+merge, with new follow-ups or without.
+
+A run that dies part-way through a rotation loses nothing. A ticked line leaves the
+tracker only in the write that follows its archive, and a retry finds the archives by
+their `<!-- tracker-archive-of: N -->` marker and makes new ones only for lines that no
+archive holds yet.
 
 Usage: python3 collect-followups.py PR_NUMBER   (env: GITHUB_REPOSITORY, GH_TOKEN)
 With DRY_RUN=true it reads and writes nothing, as in the orchestrator's dry runs.
@@ -28,9 +37,9 @@ RETRY_SLEEP = float(os.environ.get("RETRY_SLEEP", "2"))
 HEADING = re.compile(r"^\s*(#{1,6}\s*|\*\*|\d+\.\s*\*\*)?\s*follow-?ups\b", re.IGNORECASE)
 ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ x]\]\s+)?(.+\S)\s*$")
 NONE = re.compile(r"^(none|n/a|nothing)\b", re.IGNORECASE)
-CHECKLIST = re.compile(r"^\s*[-*+]\s+\[[ xX]\]\s+(.*?)\s*$")
 SOURCE = re.compile(r"\s*\(from #\d+\)\s*$")
 TITLE = "Follow-ups"
+ARCHIVE_LABEL = "tracker-archive"
 INTRO = (
     "Non-blocking follow-ups from merged PRs. While fewer follow-up issues are waiting or "
     "being built than there are ordinary run slots, a triage run turns more of them into issues."
@@ -48,10 +57,12 @@ def _sibling(name: str) -> Any:
 
 clean = _sibling("sanitize").clean
 body_file = _sibling("body_file").body_file
+tracker_items = _sibling("tracker")
 # This runs once, straight after a merge, so a passing API error (a 502, a timeout) would
 # lose the PR's follow-ups for good. Every call here is safe to repeat except creating the
 # tracker, which passes retry=False so a retry can't open a second one.
-gh = _sibling("gh_retry").caller("collect-followups")
+_gh_retry = _sibling("gh_retry")
+gh = _gh_retry.caller("collect-followups")
 
 
 def section_items(text: str) -> list[str]:
@@ -75,19 +86,23 @@ def _key(text: str) -> str:
 
 
 def append_items(body: str, items: list[str], pr: int) -> str:
-    """The tracker body with each new item appended as an unticked line.
+    """The tracker body with each new item appended as an unticked, stamped line.
 
-    An item is new unless the tracker already has it, ticked or not. Existing lines are
-    left exactly as they are, so item numbers stay stable. Agents wrote the items, so each
-    is cleaned: no mentions, and no HTML comments that could carry a marker.
+    An item is new unless the tracker's live body already has it, ticked or not. One that
+    was ticked and archived can come back, and triage can call it covered. Existing lines
+    are left exactly as they are. Agents wrote the items, so each is cleaned: no
+    mentions, and no HTML comments that could carry a marker (or forge a stamp).
     """
-    seen = {_key(m.group(1)) for ln in body.splitlines() if (m := CHECKLIST.match(ln))}
+    seen = {_key(it.text) for it in tracker_items.items(body)}
+    number = tracker_items.next_number(body)
     lines: list[str] = []
     for item in map(clean, items):
         key = _key(item)
         if key and key not in seen:
             seen.add(key)
-            lines.append(f"- [ ] {SOURCE.sub('', item).strip()} (from #{pr})")
+            text = f"{SOURCE.sub('', item).strip()} (from #{pr})"
+            lines.append(f"- [ ] {text} {tracker_items.stamp(number)}")
+            number += 1
     if not lines:
         return body
     return body.rstrip() + "\n" + "\n".join(lines) + "\n"
@@ -113,17 +128,7 @@ def _tracker() -> dict[str, Any] | None:
     return min(found, key=lambda t: int(t["number"])) if found else None
 
 
-def main(pr: str) -> None:
-    if os.environ.get("DRY_RUN") == "true":
-        return
-    info = json.loads(gh("pr", "view", pr, "-R", R, "--json", "body,comments"))
-    reviews = [c["body"] for c in info["comments"] if c["body"].startswith("<!-- agent-review -->")]
-    items = section_items(info["body"] or "")
-    if reviews:
-        items += section_items(reviews[-1])
-    if not items:
-        return
-
+def _label() -> None:
     gh(
         "label",
         "create",
@@ -136,30 +141,86 @@ def main(pr: str) -> None:
         "The rolling follow-up list; a triage run turns it into issues",
         "--force",
     )
+
+
+def archive(tracker: int, lines: list[str]) -> None:
+    """Make sure every one of those ticked lines is in a closed archive issue.
+
+    Lines an archive of this tracker already holds (from a run that died part-way) aren't
+    archived again, and an archive such a run left open is closed.
+    """
+    listing = gh(
+        *("issue", "list", "-R", R, "--label", ARCHIVE_LABEL, "--state", "all"),
+        *("--limit", "1000", "--json", "number,state,body"),
+    )
+    held: set[int] = set()
+    for issue in json.loads(listing or "[]"):
+        text = issue.get("body") or ""
+        if tracker_items.archive_of(text) != tracker:
+            continue
+        held |= {it.number for it in tracker_items.items(text)}
+        if issue.get("state") == "OPEN":
+            gh("issue", "close", str(issue["number"]), "-R", R, "--reason", "completed")
+    todo = [ln for ln in lines if tracker_items.items(ln)[0].number not in held]
+    if not todo:
+        return
+    gh(
+        *("label", "create", ARCHIVE_LABEL, "-R", R, "--color", "EDEDED"),
+        *("--description", "Ticked follow-ups moved out of the tracker", "--force"),
+    )
+    for text in tracker_items.archive_bodies(tracker, todo):
+        numbers = [it.number for it in tracker_items.items(text)]
+        title = f"Follow-ups archive: items {numbers[0]}-{numbers[-1]}"
+        # Not repeated: a create that failed may have landed. A rerun finds it by its marker.
+        with body_file(text) as path:
+            url = gh(
+                *("issue", "create", "-R", R, "--title", title),
+                *("--label", ARCHIVE_LABEL, "--body-file", path),
+                retry=False,
+            )
+        number = url.rstrip("/").rsplit("/", 1)[-1]
+        gh("issue", "close", number, "-R", R, "--reason", "completed")
+        print(f"archived {len(numbers)} ticked follow-ups from #{tracker} in #{number}")
+
+
+def main(pr: str) -> None:
+    if os.environ.get("DRY_RUN") == "true":
+        return
+    info = json.loads(gh("pr", "view", pr, "-R", R, "--json", "body,comments"))
+    reviews = [c["body"] for c in info["comments"] if c["body"].startswith("<!-- agent-review -->")]
+    items = section_items(info["body"] or "")
+    if reviews:
+        items += section_items(reviews[-1])
+    if items:
+        _label()
     # Read just before writing, then read again to check the write held: a triage run in
-    # another job may tick items at the same moment, and the later write wins. Appending is
-    # idempotent, so a lost append is simply made again.
+    # another job may tick items at the same moment, and the later write wins. Appending and
+    # rotating are idempotent, so a lost write is simply made again. If archiving fails,
+    # the new items still go in, on the whole body, and the run fails afterwards.
+    unarchived: SystemExit | None = None
     for attempt in range(RETRIES + 2):
         tracker = _tracker()
         if tracker is None:
+            if not items:
+                return
             body = append_items(INTRO + "\n", items, int(pr))
             with body_file(body) as path:
                 gh(
-                    "issue",
-                    "create",
-                    "-R",
-                    R,
-                    "--title",
-                    TITLE,
-                    "--label",
-                    "tracker",
-                    "--body-file",
-                    path,
+                    *("issue", "create", "-R", R, "--title", TITLE),
+                    *("--label", "tracker", "--body-file", path),
                     retry=False,
                 )
             break
         old = tracker["body"] or ""
         body = append_items(old, items, int(pr))
+        if unarchived is None and tracker_items.needs_rotation(body):
+            live, ticked = tracker_items.rotate(body)
+            if ticked:
+                try:
+                    archive(int(tracker["number"]), ticked)
+                    body = live
+                except _gh_retry.GhFailed as e:
+                    unarchived = e
         if body == old:
             break
         if attempt > RETRIES:
@@ -168,7 +229,10 @@ def main(pr: str) -> None:
             time.sleep(RETRY_SLEEP)
         with body_file(body) as path:
             gh("issue", "edit", str(tracker["number"]), "-R", R, "--body-file", path)
-    print(f"collected follow-ups from #{pr}")
+    if items:
+        print(f"collected follow-ups from #{pr}")
+    if unarchived is not None:
+        sys.exit(f"couldn't archive the tracker's ticked follow-ups: {unarchived}")
 
 
 if __name__ == "__main__":
