@@ -7,6 +7,9 @@ on a lock, read from `pg_locks`, so a slow thread can't make a broken order pass
 
 import re
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
 
 import pytest
 from django.db import connection
@@ -65,3 +68,24 @@ def rows_locked_by(sql: str) -> set[int]:
     with connection.cursor() as cursor:
         cursor.execute(_LOCK_CLAUSE.sub("", sql).replace("%", "%%"))
         return {row[0] for row in cursor.fetchall()}
+
+
+@contextmanager
+def after_row_lock(commit: Callable[[], None]) -> Iterator[None]:
+    """Run `commit` just after the first statement that locks transaction rows.
+
+    It runs on the same connection, inside the writer's transaction, so it stands in for
+    another writer's commit landing then: every later read sees what it changed, but the
+    lock never took it. It can't show what a second writer would wait for."""
+    done: list[bool] = []
+
+    def wrapper(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
+        result = execute(sql, params, many, context)
+        if not done and row_locks([{"sql": sql}]):
+            done.append(True)
+            commit()
+        return result
+
+    with connection.execute_wrapper(wrapper):
+        yield
+    assert done, "nothing locked transaction rows"

@@ -1,6 +1,7 @@
 """The refunds stage (spec S4.5): linking, re-runs, stale links, manual wins, netting."""
 
 import contextlib
+import logging
 import re
 from datetime import date, timedelta
 from decimal import Decimal
@@ -28,7 +29,13 @@ from tests.factories import (
     TransactionFactory,
     TransferPairFactory,
 )
-from tests.rowlocks import DEBITS_FIRST_LOCK, backend_pid, rows_locked_by, wait_until_blocked
+from tests.rowlocks import (
+    DEBITS_FIRST_LOCK,
+    after_row_lock,
+    backend_pid,
+    rows_locked_by,
+    wait_until_blocked,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -827,3 +834,70 @@ def test_a_newer_purchase_not_locked_up_front_leaves_the_existing_link_alone(
     assert (counts["kept"], counts["removed"]) == (1, 0)
     assert RefundLink.objects.get(refund_txn=refund).original_txn_id == purchase.id
     assert _fresh(refund).category_id == purchase.category_id
+
+
+# --- rows the lock missed (#348) ------------------------------------------------------------
+
+
+def test_a_stale_auto_link_on_a_row_the_lock_missed_loses_its_copy_next_run() -> None:
+    """An auto link committed after the lock, on a row the lock didn't take, is still
+    decided again: it is stale, so it goes. The row's copied category can't be cleared
+    without a lock taken late, so it waits, and the next run clears it as an orphan."""
+    card = _account()
+    purchase = _purchase(card)
+    # Locked by Eddie as income: no candidate, so the lock doesn't take it.
+    credit = _card_credit(card, flow_kind="income", flow_kind_locked=True)
+
+    def link() -> None:
+        RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="auto")
+        Transaction.objects.filter(id=credit.id).update(
+            category=purchase.category, category_source="refund"
+        )
+
+    with after_row_lock(link):
+        counts = _run().counts
+    assert (counts["removed"], counts["cleared"]) == (1, 0)
+    assert not RefundLink.objects.filter(refund_txn=credit).exists()
+    got = _fresh(credit)
+    assert (got.category_id, got.category_source) == (purchase.category_id, "refund")
+
+    counts = _run().counts
+    assert (counts["removed"], counts["cleared"]) == (0, 1)
+    got = _fresh(credit)
+    assert (got.category_id, got.category_source) == (None, "")
+
+
+def test_a_manual_link_to_a_purchase_the_lock_missed_waits_and_says_why(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A purchase linked by hand after the lock isn't held, so its category isn't copied:
+    locking it then would take a debit after credits. A debug line names the two ids, and
+    nothing about the rows. The next run holds the purchase and copies it."""
+    card = _account()
+    credit = _card_credit(card, flow_kind="income", flow_kind_locked=True)
+    # On another account, so no candidate's purchases take it either.
+    purchase = _purchase(_account(), merchant="Synth Chemist")
+
+    def link() -> None:
+        RefundLink.objects.create(refund_txn=credit, original_txn=purchase, method="manual")
+
+    with (
+        caplog.at_level(logging.DEBUG, logger="ledger.services.refunds"),
+        after_row_lock(link),
+    ):
+        _run()
+    lines = [r.getMessage() for r in caplog.records if "isn't locked" in r.getMessage()]
+    assert lines == [f"refunds: purchase {purchase.id} of refund {credit.id} isn't locked"]
+    assert [r.levelno for r in caplog.records if "isn't locked" in r.getMessage()] == [
+        logging.DEBUG
+    ]
+    got = _fresh(credit)
+    assert (got.category_id, got.category_source) == (None, "")
+
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="ledger.services.refunds"):
+        _run()
+    assert "isn't locked" not in caplog.text
+    got = _fresh(credit)
+    assert (got.category_id, got.category_source) == (purchase.category_id, "refund")
+    assert RefundLink.objects.get(refund_txn=credit).method == "manual"

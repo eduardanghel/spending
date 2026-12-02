@@ -944,6 +944,32 @@ def test_apply_to_similar_locks_only_rows_with_the_same_merchant(acc: Account) -
         assert _fresh(kept).category_id == other.id
 
 
+def test_apply_to_similar_locks_the_similar_rows_refunds_in_the_same_statement(
+    acc: Account,
+) -> None:
+    """The refunds of a similar row take its new category, so they are written too. Locked
+    in a second statement, a refund (a credit) could be taken after a debit another writer
+    then needs, which is the deadlock `ledger.locking` rules out."""
+    other, groceries = _cat("Other"), _cat("Groceries")
+    row = _waiting(acc)
+    similar = _txn(acc, category=other, category_source="model")
+    auto = _refund_of(similar, "auto", merchant="Synthetic Returns")
+    hand = _refund_of(similar, "manual", merchant="Synthetic Returns")
+    unrelated = _refund_of(_txn(acc, merchant="Other Shop"), "auto", merchant="Synthetic Returns")
+
+    with CaptureQueriesContext(connection) as ctx:
+        assert set_category(row.id, groceries.id, apply_to_similar=True) == 2
+
+    locked = rows_locked_by(_similar_lock(ctx.captured_queries))
+    assert locked == {row.id, similar.id, auto.id, hand.id}
+    assert unrelated.id not in locked
+    for refund in (auto, hand):
+        assert (_fresh(refund).category_id, _fresh(refund).category_source) == (
+            groceries.id,
+            "refund",
+        )
+
+
 def test_apply_to_similar_still_finds_merchants_that_only_casefold_alike(acc: Account) -> None:
     """Postgres can't casefold, so rows that differ beyond ASCII case still need Python."""
     other, groceries = _cat("Other"), _cat("Groceries")
