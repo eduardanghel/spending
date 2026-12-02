@@ -5,6 +5,7 @@ another refund. A leg Eddie linked by hand is his call: the stage leaves it unpa
 doesn't flag it.
 """
 
+import re
 from datetime import date, timedelta
 from typing import Any
 
@@ -19,6 +20,7 @@ from ledger.services import legs as legs_module
 from ledger.services.refunds import link_window
 from ledger.services.transfers import match_window
 from tests.factories import AccountFactory, RefundLinkFactory, TransactionFactory
+from tests.rowlocks import DEBITS_FIRST_LOCK, row_locks, rows_locked_by, rows_updated_by
 
 pytestmark = pytest.mark.django_db
 
@@ -240,3 +242,23 @@ def test_a_row_paired_after_the_read_is_not_flagged(monkeypatch: pytest.MonkeyPa
     for row in (debit, credit):
         assert _fresh(row).review_reason == ""
     assert result.counts["ambiguous"] == 1
+
+
+def test_the_rows_it_flags_are_written_only_once_held() -> None:
+    """The flag is written by a plain update, which never waits: it names only rows the
+    stage's one ordered lock took (`ledger.locking`)."""
+    cluster = _ambiguous_cluster()
+
+    with CaptureQueriesContext(connection) as ctx:
+        assert _run().counts["ambiguous"] == 3
+
+    sqls = [q["sql"] for q in ctx.captured_queries]
+    [lock] = row_locks(ctx.captured_queries)
+    assert re.search(DEBITS_FIRST_LOCK, lock), lock
+    held = rows_locked_by(lock)
+    assert held == {r.id for r in cluster}
+    updates = [(i, ids) for i, sql in enumerate(sqls) if (ids := rows_updated_by(sql))]
+    assert updates, "the stage flagged nothing"
+    for at, ids in updates:
+        assert at > sqls.index(lock)
+        assert ids <= held

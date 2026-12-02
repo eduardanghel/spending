@@ -331,3 +331,41 @@ def test_admin_category_on_a_linked_refund_survives_a_sync_on_staging(sync_lock:
         assert (got.category_id, got.category_source) == (mine.id, "manual"), (
             "the sync put the purchase's category back over the admin's"
         )
+
+
+def test_a_refund_link_added_in_the_admin_is_manual_on_staging(sync_lock: None) -> None:
+    """Only the refunds stage makes `auto` links, so the admin offers no choice (#348)."""
+    from django.utils import timezone
+
+    from ledger.models import RefundLink
+    from tests.acceptance.admin_pages import admin_client, open_form
+
+    today = timezone.localdate()
+    with synthetic_account("Refund Admin Link", kind="card") as card:
+        purchase = add_transaction(
+            card,
+            amount=-4000,
+            day=today - dt.timedelta(days=10),
+            merchant=f"Acceptance Shop {new_tag()}",
+        )
+        credit = add_transaction(
+            card, amount=1500, day=today, merchant=f"Acceptance Returns {new_tag()}"
+        )
+
+        url = "/admin/ledger/refundlink/add/"
+        with admin_client() as staff:
+            form = open_form(staff, url)
+            assert "method" not in form, "the admin's link form offers a method"
+            posted = {
+                **form,
+                "refund_txn": str(credit.id),
+                "original_txn": str(purchase.id),
+                "method": "auto",  # ignored: the field isn't on the form
+            }
+            response = staff.post(url, posted)
+        assert response.status_code == 302, f"the admin save answered {response.status_code}"
+
+        link = RefundLink.objects.get(refund_txn=credit)
+        assert (link.original_txn_id, link.method) == (purchase.id, "manual"), (
+            "a link added in the admin was not saved as manual"
+        )

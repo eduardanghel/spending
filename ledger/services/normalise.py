@@ -33,6 +33,7 @@ from connections.models import Account, ConnectorType, RawRecord
 from ledger.domain.country import country_code
 from ledger.domain.dedupe import dedupe_hash, keyed_by_reference, reference_keys
 from ledger.domain.merchant import merchant_name
+from ledger.locking import DEBITS_FIRST
 from ledger.models import Transaction, TransferPair
 from ledger.pipeline import NormaliseError, StageContext, StageResult
 from ledger.services.failures import record_connection_failure
@@ -192,6 +193,7 @@ def _normalise_record(record: RawRecord, counts: Counter[str]) -> list[str]:
         units = [_Unit(_window(record))]
 
     reasons: list[str] = []
+    found: list[tuple[_Unit, Account]] = []
     for unit in units:
         window = unit.window
         for rejected in window.rejected:
@@ -211,7 +213,11 @@ def _normalise_record(record: RawRecord, counts: Counter[str]) -> list[str]:
             )
             counts["no_account"] += 1
             continue
-        _apply(record, window, account, counts)
+        found.append((unit, account))
+
+    held = _hold([(account, unit.window.rows) for unit, account in found])
+    for unit, account in found:
+        _apply(unit.window, account, counts, held)
         if unit.closing is not None:
             closing = unit.closing
             write_snapshot(account, closing.as_of, closing.amount, closing.currency)
@@ -308,7 +314,29 @@ def _statement_unit(account: StatementAccount, target: date, counts: Counter[str
     return _Unit(window, account.closing)
 
 
-def _apply(record: RawRecord, window: ParsedWindow, account: Account, counts: Counter[str]) -> None:
+def _hold(units: list[tuple[Account, list[NormalisedTransaction]]]) -> set[int]:
+    """Lock every stored row the record may write or delete, in one statement, debits first
+    (`ledger.locking`), and return their ids.
+
+    That is each account's rows with the keys its rows will take, and its pending rows,
+    which a booked row may replace or a read may sweep. An update or delete locks rows in
+    whatever order it reaches them, which can deadlock against an edit locking the same
+    rows in order, so those writes keep to these rows. The upsert can't: a row stored under
+    one of its keys after this lock is taken late, and a deadlock would roll back the record.
+    """
+    if not units:
+        return set()
+    wanted = Q()
+    for account, rows in units:
+        keys = account_keys(account, rows)
+        wanted |= Q(account=account) & (
+            Q(dedupe_hash__in=keys) | Q(status=Transaction.Status.PENDING)
+        )
+    locked = Transaction.objects.filter(wanted).select_for_update(of=("self",))
+    return set(locked.order_by(*DEBITS_FIRST).values_list("id", flat=True))
+
+
+def _apply(window: ParsedWindow, account: Account, counts: Counter[str], held: set[int]) -> None:
     # A row repeated in one read (a page boundary shifting mid-fetch) keeps its last copy;
     # Postgres can't upsert the same key twice in one statement.
     # Rows without an id (some statement files) can't repeat: `occurrence` keeps their
@@ -334,7 +362,7 @@ def _apply(record: RawRecord, window: ParsedWindow, account: Account, counts: Co
     rows = [*by_id.values(), *without_id]
     txns = [_transaction(account, row) for row in rows]
 
-    _clear_changed(account, txns, counts)
+    _clear_changed(account, txns, counts, held)
     Transaction.objects.bulk_create(
         txns,
         update_conflicts=True,
@@ -343,7 +371,9 @@ def _apply(record: RawRecord, window: ParsedWindow, account: Account, counts: Co
     )
     counts["upserted"] += len(txns)
 
-    pending = Transaction.objects.filter(account=account, status=Transaction.Status.PENDING)
+    pending = Transaction.objects.filter(
+        id__in=held, account=account, status=Transaction.Status.PENDING
+    )
     # Ids still in this read were just upserted as booked rows, so they're never deleted.
     if stale := linked - by_id.keys():
         replaced = pending.filter(external_id__in=stale)
@@ -408,7 +438,9 @@ def _transaction(account: Account, row: NormalisedTransaction) -> Transaction:
     )
 
 
-def _clear_changed(account: Account, txns: list[Transaction], counts: Counter[str]) -> None:
+def _clear_changed(
+    account: Account, txns: list[Transaction], counts: Counter[str], held: set[int]
+) -> None:
     """Undo FX and auto pairing on rows whose amount, currency, original or date is about to change.
 
     It runs before the upsert: an amount changing under a set `amount_reporting` would
@@ -416,7 +448,8 @@ def _clear_changed(account: Account, txns: list[Transaction], counts: Counter[st
     converted amount is a wrong total.
     """
     incoming = {t.dedupe_hash: t for t in txns}
-    existing = Transaction.objects.filter(account=account, dedupe_hash__in=incoming).values_list(
+    stored = Transaction.objects.filter(id__in=held, account=account, dedupe_hash__in=incoming)
+    existing = stored.values_list(
         "id",
         "dedupe_hash",
         "amount",

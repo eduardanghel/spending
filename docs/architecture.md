@@ -252,6 +252,16 @@ transfers, flow_kind, categorise, refunds, subscriptions, trips, alerts.
   A second statement may lock again rows already held, which never waits. Locking a
   single row by id needs no order, and an edit to a purchase may lock it alone and then its
   refunds (`edit_transaction`), because a debit followed by credits keeps the order.
+  A plain `UPDATE` or `DELETE` locks rows in whatever order Postgres reaches them, so one
+  only ever names rows the writer already holds. The FX stage locks every row it may
+  convert, normalise locks every stored row a record may change or delete across all of a
+  file's accounts, and the trips stage locks the rows it tags or untags with those on the
+  trips it deletes, each in one statement before its first write. The transfers and
+  flow-kind stages' updates already name only rows they hold. Two writes can still reach a
+  row after the lock, and only one another writer committed in between: normalise's upsert
+  updates a row stored under one of the record's keys after its lock, and deleting an auto
+  trip clears the trip of a row pointed at it after the stage's lock. A deadlock there
+  rolls one side back whole, and the next run does it again.
   Refund links are locked after the transaction rows they join, never before: the refunds
   stage locks its rows, then the auto links it decides again, and the admin's link form
   locks the link's rows, then the link (`hold_for_link`). Anything that makes a transfer

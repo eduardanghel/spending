@@ -538,6 +538,21 @@ class RefundLinkAdmin(admin.ModelAdmin[RefundLink]):
     form = RefundLinkAdminForm
     list_display = ("id", "refund_txn", "original_txn", "method", "created_at")
     raw_id_fields = ("refund_txn", "original_txn")
+    # Only the refunds stage makes `auto` links, and its fixes rely on that.
+    readonly_fields = ("method",)
+
+    def save_model(
+        self,
+        request: HttpRequest,
+        obj: RefundLink,
+        form: ModelForm[RefundLink],
+        change: bool,
+    ) -> None:
+        # A link Eddie makes, or moves to other rows, is his. Left `auto`, the next run
+        # would decide it again. Saving an auto link untouched leaves it to the stage.
+        if not change or {"refund_txn", "original_txn"} & set(form.changed_data):
+            obj.method = TransferPair.Method.MANUAL
+        super().save_model(request, obj, form, change)
 
 
 @admin.register(Rule)

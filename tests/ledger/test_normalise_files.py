@@ -1,3 +1,5 @@
+import contextlib
+import re
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -5,6 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from django.db import connection, transaction
+from django.test.utils import CaptureQueriesContext
 
 from connections.domain.raw import file_payload
 from connections.domain.statements import (
@@ -22,6 +26,7 @@ from ledger.services import failures
 from ledger.services import normalise as normalise_module
 from ledger.services.normalise import normalise
 from tests.factories import AccountFactory, ConnectionFactory, RawRecordFactory
+from tests.rowlocks import DEBITS_FIRST_LOCK, row_locks, rows_locked_by
 
 pytestmark = pytest.mark.django_db
 
@@ -385,3 +390,84 @@ def test_changed_original_amount_clears_the_conversion(monkeypatch: pytest.Monke
         None,
         "",
     )
+
+
+# --- lock order (#348) ----------------------------------------------------------------------
+
+
+class _Undo(Exception):
+    pass
+
+
+def test_a_file_with_two_accounts_locks_both_accounts_rows_in_one_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file's accounts are applied in one transaction. A lock for each would take one
+    account's debits after the other's credits, so all are locked together, debits first."""
+    conn = _connection()
+    first = _account(conn)
+    other_id = statement_account_id("mt940", "CH5604835012345678009")
+    second = AccountFactory.create(connection=conn, external_id=other_id, currency="CHF")
+    _record(conn)
+
+    def statement(amount: int) -> None:
+        def account(external_id: str, sign: int) -> StatementAccount:
+            row = StatementRow(
+                booked_on=date(2026, 10, 5),
+                value_on=None,
+                amount=sign * amount,
+                currency="CHF",
+                description="SYNTH SHOP",
+                merchant_raw="SYNTH SHOP",
+                external_id=f"REF-{external_id[-4:]}",
+            )
+            return StatementAccount(
+                external_id=external_id,
+                name="Account",
+                currency="CHF",
+                type="current",
+                since=date(2026, 10, 5),
+                until=date(2026, 10, 5),
+                rows=[row],
+                rejected=[],
+                closing=None,
+                skipped={},
+            )
+
+        # The first account's row is a credit, the second's a debit.
+        parsed = Statement(format="mt940", accounts=[account(ACCOUNT_ID, 1), account(other_id, -1)])
+
+        class _Importer:
+            format = "mt940"
+
+            def detect(self, filename: str, head: bytes) -> bool:
+                return True
+
+            def parse(self, data: bytes) -> Statement:
+                return parsed
+
+        monkeypatch.setattr(normalise_module, "importer_named", lambda name: _Importer())
+
+    statement(500)
+    _run()
+    credit = Transaction.objects.get(account=first)
+    debit = Transaction.objects.get(account=second)
+    assert credit.id < debit.id
+    statement(600)
+    _record(conn, fetched_at=NOW.replace(hour=13))
+
+    counts: dict[str, int] = {}
+    # Rolled back, so the lock query can be run again on the rows it saw.
+    with (
+        CaptureQueriesContext(connection) as ctx,
+        contextlib.suppress(_Undo),
+        transaction.atomic(),
+    ):
+        counts = _run()
+        raise _Undo
+    assert counts["changed"] == 2
+
+    rows = row_locks(ctx.captured_queries)
+    assert len(rows) == 1, rows
+    assert re.search(DEBITS_FIRST_LOCK, rows[0]), rows[0]
+    assert rows_locked_by(rows[0]) == {credit.id, debit.id}

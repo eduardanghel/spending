@@ -1,12 +1,15 @@
 """The trips stage (spec S4.7): residence, detection, naming, and keeping Eddie's edits."""
 
+import contextlib
+import re
 from datetime import date, timedelta
 from typing import Any
 
 import pytest
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from connections.models import Account
@@ -21,6 +24,7 @@ from tests.factories import (
     TripFactory,
     UserFactory,
 )
+from tests.rowlocks import DEBITS_FIRST_LOCK, row_locks, rows_locked_by
 
 pytestmark = pytest.mark.django_db
 
@@ -543,3 +547,68 @@ def test_rename_landing_mid_run_keeps_the_new_name(monkeypatch: pytest.MonkeyPat
     assert renamed.is_set()
     trip.refresh_from_db()
     assert (trip.name, trip.name_edited, trip.auto_name) == ("Tokyo", True, "Japan, Sep 2026")
+
+
+# --- lock order (#348) ----------------------------------------------------------------------
+
+
+class _Undo(Exception):
+    pass
+
+
+def test_the_stage_locks_every_row_it_writes_in_one_statement_debits_first() -> None:
+    """One update per trip locks rows in whatever order each reaches them, and can deadlock
+    against an edit locking the same rows debits first (`ledger.locking`). So the rows it
+    tags and untags, and the rows on the trips it deletes, are locked together first."""
+    _home()
+    a = _account()
+    stale = TripFactory.create(source="auto", start=date(2026, 10, 1), end=date(2026, 10, 3))
+    left = _txn(a, date(2026, 10, 2), "GB", trip=stale)
+    jp = _japan(a)
+
+    counts: dict[str, int] = {}
+    # Rolled back, so the lock query can be run again on the rows it saw.
+    with (
+        CaptureQueriesContext(connection) as ctx,
+        contextlib.suppress(_Undo),
+        transaction.atomic(),
+    ):
+        counts = _run()
+        raise _Undo
+    assert counts == {
+        **ZERO,
+        "trips_created": 1,
+        "trips_removed": 1,
+        "rows_tagged": 3,
+        "rows_untagged": 1,
+    }
+
+    rows = row_locks(ctx.captured_queries)
+    assert len(rows) == 1, rows
+    assert re.search(DEBITS_FIRST_LOCK, rows[0]), rows[0]
+    assert rows_locked_by(rows[0]) == {left.id, *(r.id for r in jp)}
+
+
+def test_a_row_eddie_locks_after_the_read_keeps_his_trip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stage reads its rows without locks. A row Eddie locks to a trip before the
+    stage's lock is decided again under it, and left as he set it."""
+    import ledger.services.trips as stage
+
+    _home()
+    a = _account()
+    jp = _japan(a)
+    mine = TripFactory.create(source="manual", start=SEP, end=SEP)
+    real = stage._candidates
+
+    def candidates_after_an_edit(ctx: StageContext) -> list[Trip]:
+        Transaction.objects.filter(id=jp[0].id).update(trip=mine, trip_locked=True)
+        return real(ctx)
+
+    monkeypatch.setattr(stage, "_candidates", candidates_after_an_edit)
+    counts = _run()
+
+    assert counts["rows_tagged"] == 2
+    got = Transaction.objects.get(id=jp[0].id)
+    assert (got.trip_id, got.trip_locked) == (mine.id, True)

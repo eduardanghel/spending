@@ -1,5 +1,6 @@
 """The flow-kind stage (spec S4.6, S4.7): kinds, review reasons, investing names, scoping."""
 
+import re
 from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
@@ -23,6 +24,7 @@ from tests.factories import (
     TransactionFactory,
     TransferPairFactory,
 )
+from tests.rowlocks import DEBITS_FIRST_LOCK, row_locks, rows_locked_by, rows_updated_by
 
 pytestmark = pytest.mark.django_db
 
@@ -416,3 +418,28 @@ def test_pairing_committed_mid_run_keeps_its_transfer_kind(
     assert not failures
     assert paired.is_set()
     assert (_fresh(out).flow_kind, _fresh(into).flow_kind) == ("transfer", "transfer")
+
+
+# --- lock order (#348) ----------------------------------------------------------------------
+
+
+def test_the_stage_writes_only_rows_its_ordered_lock_took() -> None:
+    """Its updates run after the lock and name only rows the lock took, so they never wait
+    for a row: none can take one out of the order `ledger.locking` sets."""
+    a = _account()
+    debit = _txn(a, -500, flow_kind="income")
+    credit = _txn(a, 700, flow_kind="spend")
+    _txn(a, -300, flow_kind="spend")  # already right: neither locked nor written
+
+    with CaptureQueriesContext(db_connection) as ctx:
+        assert _run().counts["changed"] == 2
+
+    [lock] = row_locks(ctx.captured_queries)
+    assert re.search(DEBITS_FIRST_LOCK, lock), lock
+    held = rows_locked_by(lock)
+    assert held == {debit.id, credit.id}
+    sqls = [q["sql"] for q in ctx.captured_queries]
+    updates = [ids for sql in sqls if (ids := rows_updated_by(sql)) is not None]
+    assert updates, "the stage wrote nothing"
+    assert set().union(*updates) == held
+    assert sqls.index(lock) < min(i for i, sql in enumerate(sqls) if rows_updated_by(sql))

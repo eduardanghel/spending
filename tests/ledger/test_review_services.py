@@ -39,7 +39,7 @@ from tests.factories import (
     TransferPairFactory,
     UserFactory,
 )
-from tests.rowlocks import DEBITS_FIRST_LOCK
+from tests.rowlocks import DEBITS_FIRST_LOCK, rows_locked_by
 
 pytestmark = pytest.mark.django_db
 
@@ -924,13 +924,6 @@ def _similar_lock(queries: list[dict[str, str]]) -> str:
     return sql
 
 
-def _rows_locked_by(sql: str) -> set[int]:
-    """The ids the lock query took, found by running it again without the lock."""
-    with connection.cursor() as cursor:
-        cursor.execute(sql.replace(" FOR UPDATE", "").replace("%", "%%"))
-        return {row[0] for row in cursor.fetchall()}
-
-
 def test_apply_to_similar_locks_only_rows_with_the_same_merchant(acc: Account) -> None:
     other = _cat("Other")
     row = _waiting(acc)
@@ -946,9 +939,35 @@ def test_apply_to_similar_locks_only_rows_with_the_same_merchant(acc: Account) -
     with CaptureQueriesContext(connection) as ctx:
         assert set_category(row.id, _cat("Groceries").id, apply_to_similar=True) == 1 + len(same)
 
-    assert _rows_locked_by(_similar_lock(ctx.captured_queries)) == {row.id} | {r.id for r in same}
+    assert rows_locked_by(_similar_lock(ctx.captured_queries)) == {row.id} | {r.id for r in same}
     for kept in near:
         assert _fresh(kept).category_id == other.id
+
+
+def test_apply_to_similar_locks_the_similar_rows_refunds_in_the_same_statement(
+    acc: Account,
+) -> None:
+    """The refunds of a similar row take its new category, so they are written too. Locked
+    in a second statement, a refund (a credit) could be taken after a debit another writer
+    then needs, which is the deadlock `ledger.locking` rules out."""
+    other, groceries = _cat("Other"), _cat("Groceries")
+    row = _waiting(acc)
+    similar = _txn(acc, category=other, category_source="model")
+    auto = _refund_of(similar, "auto", merchant="Synthetic Returns")
+    hand = _refund_of(similar, "manual", merchant="Synthetic Returns")
+    unrelated = _refund_of(_txn(acc, merchant="Other Shop"), "auto", merchant="Synthetic Returns")
+
+    with CaptureQueriesContext(connection) as ctx:
+        assert set_category(row.id, groceries.id, apply_to_similar=True) == 2
+
+    locked = rows_locked_by(_similar_lock(ctx.captured_queries))
+    assert locked == {row.id, similar.id, auto.id, hand.id}
+    assert unrelated.id not in locked
+    for refund in (auto, hand):
+        assert (_fresh(refund).category_id, _fresh(refund).category_source) == (
+            groceries.id,
+            "refund",
+        )
 
 
 def test_apply_to_similar_still_finds_merchants_that_only_casefold_alike(acc: Account) -> None:
@@ -987,7 +1006,7 @@ def test_apply_to_similar_with_a_merchant_beyond_ascii(acc: Account) -> None:
     for kept in near:
         assert _fresh(kept).category_id == other.id
     # A plain ASCII merchant can't fold to this one, so it isn't locked.
-    assert near[1].id not in _rows_locked_by(_similar_lock(ctx.captured_queries))
+    assert near[1].id not in rows_locked_by(_similar_lock(ctx.captured_queries))
 
 
 def test_the_fold_character_sets_match_this_python() -> None:
@@ -1126,7 +1145,7 @@ def test_pairing_locks_legs_and_refunds_in_one_debits_first_statement(acc: Accou
     locks = [q["sql"] for q in ctx.captured_queries if "FOR UPDATE" in q["sql"]]
     debits_first = 'ORDER BY "ledger_transaction"."amount" >= 0 ASC, "ledger_transaction"."id" ASC'
     assert debits_first in locks[0], locks
-    assert _rows_locked_by(locks[0]) == {purchase.id, first.id, second.id, into.id}
+    assert rows_locked_by(locks[0]) == {purchase.id, first.id, second.id, into.id}
 
 
 def test_every_transaction_lock_in_pairing_is_debits_first(acc: Account) -> None:
