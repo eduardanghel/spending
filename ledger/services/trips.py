@@ -231,7 +231,12 @@ def tag_trips(ctx: StageContext, *, today: date) -> StageResult:
             target = trip_of.get(row.id)
             if target != row.trip_id:
                 writes.setdefault(target, []).append(row.id)
-        free_now = _hold(writes, to_delete)
+        free_now, kept = _hold(writes, to_delete)
+        # A trip Eddie locked a row on since the read turns manual, as `held` trips do.
+        if kept:
+            Trip.objects.filter(id__in=kept).update(source=Trip.Source.MANUAL)
+            counts["trips_updated"] += len(kept)
+            to_delete = [t for t in to_delete if t not in kept]
         now = timezone.now()
         for target, ids in writes.items():
             mine = [i for i in ids if i in free_now]
@@ -244,10 +249,16 @@ def tag_trips(ctx: StageContext, *, today: date) -> StageResult:
     return StageResult(NAME, ok=True, counts=dict(counts))
 
 
-def _hold(writes: Mapping[int | None, list[int]], to_delete: list[int]) -> set[int]:
+def _hold(
+    writes: Mapping[int | None, list[int]], to_delete: list[int]
+) -> tuple[set[int], set[int]]:
     """Lock the rows the stage is about to tag or untag, and the rows on the trips it deletes,
-    in one statement, debits first (`ledger.locking`). Returns the rows it may still write:
-    those Eddie hasn't locked to a trip since the read.
+    in one statement, debits first (`ledger.locking`). Returns the rows it may still write,
+    and the trips in `to_delete` it must keep.
+
+    The stage chose both from an unlocked read. A trip with a row Eddie has locked since is
+    kept, with all its rows, so the delete can't clear his row's trip. Of the rest, the rows
+    Eddie hasn't locked may be written.
 
     One update per trip locks rows in whatever order each reaches them, which can deadlock
     against an edit locking the same rows in order. Deleting a trip clears the trip of every
@@ -257,8 +268,11 @@ def _hold(writes: Mapping[int | None, list[int]], to_delete: list[int]) -> set[i
     if to_delete:
         wanted |= Q(trip_id__in=to_delete)
     locked = Transaction.objects.filter(wanted).select_for_update(of=("self",))
-    rows = locked.order_by(*DEBITS_FIRST).values_list("id", "trip_locked")
-    return {i for i, trip_locked in rows if not trip_locked}
+    rows = list(locked.order_by(*DEBITS_FIRST).values_list("id", "trip_id", "trip_locked"))
+    dying = set(to_delete)
+    kept = {trip for _, trip, trip_locked in rows if trip_locked and trip in dying}
+    free = {i for i, trip, trip_locked in rows if not trip_locked and trip not in kept}
+    return free, kept
 
 
 class TripGone(SafeError):
