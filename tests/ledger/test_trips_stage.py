@@ -612,3 +612,48 @@ def test_a_row_eddie_locks_after_the_read_keeps_his_trip(
     assert counts["rows_tagged"] == 2
     got = Transaction.objects.get(id=jp[0].id)
     assert (got.trip_id, got.trip_locked) == (mine.id, True)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_row_locked_to_a_dying_trip_after_the_read_keeps_the_trip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stage decides which auto trips to delete from an unlocked read. Eddie locks a row
+    on one of them before the stage locks that trip's rows, from his own connection. The
+    trip survives as manual, and the row keeps it, rather than the delete clearing it."""
+    import threading
+
+    import ledger.services.trips as stage
+
+    _home()
+    a = _account()
+    stale = TripFactory.create(name="Stale", auto_name="Stale", start=SEP, source="auto")
+    row = _txn(a, SEP, "GB", trip=stale)
+    other = _txn(a, SEP + timedelta(days=1), "GB", trip=stale)
+    real = stage._hold
+    locked = threading.Event()
+
+    def lock() -> None:
+        try:
+            # What locking a row in place writes, committed on its own connection.
+            Transaction.objects.filter(id=row.id).update(trip_locked=True)
+            locked.set()
+        finally:
+            connection.close()
+
+    def edit_then_hold(writes: Any, to_delete: list[int]) -> Any:
+        assert to_delete == [stale.id]  # the stage has already decided from its read
+        editor = threading.Thread(target=lock)
+        editor.start()
+        editor.join(5)
+        assert locked.is_set()
+        return real(writes, to_delete)
+
+    monkeypatch.setattr(stage, "_hold", edit_then_hold)
+    counts = _run()
+
+    assert counts == {**ZERO, "trips_updated": 1}
+    assert list(Trip.objects.values_list("id", "source")) == [(stale.id, "manual")]
+    got = Transaction.objects.get(id=row.id)
+    assert (got.trip_id, got.trip_locked) == (stale.id, True)
+    assert _trip_of(other) == stale.id
