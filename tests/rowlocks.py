@@ -89,3 +89,13 @@ def after_row_lock(commit: Callable[[], None]) -> Iterator[None]:
     with connection.execute_wrapper(wrapper):
         yield
     assert done, "nothing locked transaction rows"
+
+
+def rows_updated_by(sql: str) -> set[int] | None:
+    """The ids an update of transaction rows names in `id IN (...)`, or None if it is not
+    such an update. The ids come from the SQL Django logged, with its values filled in."""
+    if not sql.startswith('UPDATE "ledger_transaction" '):
+        return None
+    found = re.search(r'"ledger_transaction"\."id" IN \(([\d, ]+)\)', sql)
+    assert found, sql
+    return {int(i) for i in found.group(1).split(",")}
