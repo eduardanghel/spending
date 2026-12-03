@@ -183,11 +183,13 @@ def _tick_tracker(
 
     With `later`, the triage-later marker is rewritten in the same write, from the body as
     it is then. A merge may append follow-ups at the same moment, and the later write wins.
-    Both changes are idempotent, so a lost write is simply made again.
+    Both changes are idempotent, so a lost write is simply made again. A line typed in by
+    hand since the last rotation is stamped first, at the number this triage decided it by,
+    so a later merge's stamps can't move it (tracker.stamp_unstamped).
     """
     for attempt in range(RETRIES + 2):
         body = _tracker_body(tracker)
-        ticked = tick(body, numbers)
+        ticked = tick(_tracker.stamp_unstamped(body), numbers)
         if later is not None:
             ticked = with_marker(ticked, later(ticked), at)
         if ticked == body:

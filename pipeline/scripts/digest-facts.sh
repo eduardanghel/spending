@@ -35,6 +35,16 @@ undeployed() {
   done <<<"$merges"
   echo "$n"
 }
+# The Follow-ups tracker past tracker.py's WARN bytes, which collect-followups.py warns
+# about on each merge too. Change the number in both together.
+tracker_warning() {
+  jq -r '
+    def commas: tostring | gsub("(?<=\\d)(?=(\\d{3})+$)"; ",");
+    .[] | select(.title == "Follow-ups") | (.body // "" | utf8bytelength) as $n | select($n > 60000)
+    | "Warning: the tracker #\(.number) is \($n | commas) bytes, past the 60,000 warning level. "
+      + "Rotation moves only ticked lines, and GitHub caps an issue body at 65,536 characters, "
+      + "so triage the backlog down before merges stop writing to it."' "$1"
+}
 mkdir -p .agent
 {
   echo "# Facts for the 24 hours since $since (UTC)"
@@ -70,6 +80,7 @@ mkdir -p .agent
   unticked=$(jq '[.[] | select(.title == "Follow-ups") | .body | split("\n")[] | select(test("^[ \\t]*[-*+][ \\t]+\\[ \\][ \\t]+"))] | length' .agent/tracker.json)
   echo "Open follow-ups: $((unticked + $(jq length .agent/follow-ups.json))) ($unticked unticked on the tracker, $(jq length .agent/follow-ups.json) open issues)"
   jq -r '.[] | select(.title == "Follow-ups") | "Tracker #\(.number): \(.url)"' .agent/tracker.json
+  tracker_warning .agent/tracker.json
   echo "Open follow-up issues by state:"
   jq -r 'def state: [.labels[].name] | if index("verifying") then "verifying" elif index("needs-human") then "waiting on Eddie"
             elif index("in-progress") then "being built" elif index("ready") then "ready" else "other" end;

@@ -10,8 +10,9 @@ tracker.py), and existing lines are never reordered. The tracker is rewritten wh
 every merge, so once its body passes tracker.THRESHOLD, the ticked lines move to closed
 archive issues (label `tracker-archive`) and the live body keeps only what's left. Every
 remaining line is stamped first, so no item's number changes. This is checked on every
-merge, with new follow-ups or without. Each merge also stamps a line typed in by hand
-since, at the number it already has (tracker.stamp_unstamped).
+merge, with new follow-ups or without. If the body is still past tracker.WARN after that,
+it prints a warning. Each merge also stamps a line typed in by hand since, at the number
+it already has (tracker.stamp_unstamped).
 
 A run that dies part-way through a rotation loses nothing. A ticked line leaves the
 tracker only in the write that follows its archive, and a retry finds the archives by
@@ -210,6 +211,7 @@ def main(pr: str) -> None:
     # rotating are idempotent, so a lost write is simply made again. If archiving fails,
     # the new items still go in, on the whole body, and the run fails afterwards.
     unarchived: SystemExit | None = None
+    final = ""
     for attempt in range(RETRIES + 2):
         tracker = _tracker()
         if tracker is None:
@@ -234,6 +236,7 @@ def main(pr: str) -> None:
                     body = live
                 except _gh_retry.GhFailed as e:
                     unarchived = e
+        final = body
         if body == old:
             break
         if attempt > RETRIES:
@@ -244,6 +247,15 @@ def main(pr: str) -> None:
             gh("issue", "edit", str(tracker["number"]), "-R", R, "--body-file", path)
     if items:
         print(f"collected follow-ups from #{pr}")
+    if tracker is not None and unarchived is None and tracker_items.too_big(final):
+        # Shown on the run, and the daily summary says it too (digest-facts.sh). A failed
+        # archive isn't this: the run fails, and its pipeline bug says why.
+        print(
+            f"::warning::the Follow-ups tracker #{tracker['number']} is "
+            f"{len(final.encode()):,} bytes, past the {tracker_items.WARN:,} warning level, and "
+            "rotating can't shrink it. GitHub caps an issue body at 65,536 characters, so "
+            "triage the backlog down before merges stop writing to it."
+        )
     if unarchived is not None:
         sys.exit(f"couldn't archive the tracker's ticked follow-ups: {unarchived}")
 

@@ -11,7 +11,8 @@ grow forever. Once it passes THRESHOLD bytes, and its ticked lines add up to ROT
 they move to closed archive issues, ARCHIVE_MAX bytes at most each. Every line left behind
 is stamped first, so its number survives the lines above it going. The live body keeps a marker,
 `<!-- tracker-last-item: N -->`, with the highest number given, so an archived item's
-number is never handed out again.
+number is never handed out again. A body still past WARN after that can't shrink by
+rotating, so collect-followups.py and the daily summary warn about it.
 
 A line added by hand after a rotation has no stamp. Going by the line above, it could take
 an archived item's number, and triage would decide on the wrong item. So once the marker
@@ -37,6 +38,10 @@ from dataclasses import dataclass
 THRESHOLD = 50_000
 # The most one archive issue holds, under that documented cap.
 ARCHIVE_MAX = 60_000
+# Warn past this. Rotation moves only ticked lines, so a tracker that's mostly unticked
+# can't shrink, and each merge adds to it. collect-followups.py and the daily summary
+# (digest-facts.sh, which keeps its own copy of the number) warn while there's room left.
+WARN = 60_000
 # The least a rotation moves, in bytes of ticked lines. Without it, a tracker whose unticked
 # lines alone pass THRESHOLD would make a tiny archive issue on every merge after a triage.
 ROTATE_MIN = 10_000
@@ -147,6 +152,11 @@ def needs_rotation(body: str) -> bool:
     lines = _lines(body)
     ticked = sum(len(lines[it.line].encode()) + 1 for it in items(body) if it.ticked)
     return ticked >= ROTATE_MIN
+
+
+def too_big(body: str) -> bool:
+    """Past WARN bytes, getting close to GitHub's cap."""
+    return len(body.encode()) > WARN
 
 
 def rotate(body: str) -> tuple[str, list[str]]:

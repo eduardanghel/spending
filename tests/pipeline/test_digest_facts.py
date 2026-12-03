@@ -6,10 +6,12 @@ count_undeployed (orchestrate.sh): every "(#N)" merge the merge step wrote, and 
 merges that change something a deploy ships.
 """
 
+import importlib.util
 import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 SCRIPT = Path(__file__).resolve().parents[2] / "pipeline" / "scripts" / "digest-facts.sh"
 
@@ -94,3 +96,45 @@ def test_counts_as_the_orchestrator_does(tmp_path: Path) -> None:
     ]
     files = {"m5": ["docs/spec.md", "README.md"]}
     assert _count(tmp_path, merges, merged, files) == "3"
+
+
+def _tracker_warning(tmp_path: Path, trackers: list[dict[str, object]]) -> str:
+    path = tmp_path / "tracker.json"
+    path.write_text(json.dumps(trackers))
+    func = subprocess.run(
+        ["sed", "-n", "/^tracker_warning() {/,/^}/p", str(SCRIPT)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert func, "tracker_warning() not found"
+    proc = subprocess.run(
+        ["bash", "-c", f"set -euo pipefail\n{func}\ntracker_warning {path}"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
+def test_a_tracker_past_the_warning_level_is_flagged(tmp_path: Path) -> None:
+    # The same level collect-followups.py warns at, counted in bytes, as it counts them.
+    warn = _tracker_module().WARN
+    at = "£" * (warn // 2)  # two bytes each
+    assert len(at.encode()) == warn
+    assert _tracker_warning(tmp_path, [{"number": 9, "title": "Follow-ups", "body": at}]) == ""
+    over = at + "x"
+    note = _tracker_warning(tmp_path, [{"number": 9, "title": "Follow-ups", "body": over}])
+    assert "#9" in note
+    assert f"{warn + 1:,} bytes" in note
+    other = [{"number": 9, "title": "Something else", "body": over}]
+    assert _tracker_warning(tmp_path, other) == ""
+
+
+def _tracker_module() -> Any:
+    spec = importlib.util.spec_from_file_location("tracker", SCRIPT.with_name("tracker.py"))
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
