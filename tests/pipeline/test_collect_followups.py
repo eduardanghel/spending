@@ -318,6 +318,24 @@ def test_main_rotates_even_with_no_new_follow_ups(tmp_path: Path) -> None:
     assert len(state["body"].encode()) < tracker.THRESHOLD
 
 
+def test_a_hand_typed_line_keeps_its_number_through_merges(tmp_path: Path) -> None:
+    # After a rotation, a line typed in by hand numbers past every stamp. Each merge adds
+    # stamps, so the merge stamps the typed line first, at the number triage already knows.
+    tracker = _tracker_module()
+    body = (
+        INTRO_TEXT + "\n\n- [ ] Kept (from #9) <!-- item: 3 -->\n"
+        "<!-- tracker-last-item: 40 -->\n- [ ] Typed by hand\n"
+    )
+    assert tracker.unticked(body) == {3: "Kept (from #9)", 41: "Typed by hand"}
+    proc, state = _main(tmp_path, drop=0, body=body)
+    assert proc.returncode == 0, proc.stderr
+    assert tracker.unticked(state["body"]) == {
+        3: "Kept (from #9)",
+        41: "Typed by hand",
+        42: "Retry the bank sync (from #20)",
+    }
+
+
 def test_main_leaves_a_small_tracker_alone(tmp_path: Path) -> None:
     proc, state = _main(tmp_path, drop=0, extra={"pr_body": "No follow-ups."})
     assert proc.returncode == 0, proc.stderr

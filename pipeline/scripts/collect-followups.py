@@ -10,7 +10,8 @@ tracker.py), and existing lines are never reordered. The tracker is rewritten wh
 every merge, so once its body passes tracker.THRESHOLD, the ticked lines move to closed
 archive issues (label `tracker-archive`) and the live body keeps only what's left. Every
 remaining line is stamped first, so no item's number changes. This is checked on every
-merge, with new follow-ups or without.
+merge, with new follow-ups or without. Each merge also stamps a line typed in by hand
+since, at the number it already has (tracker.stamp_unstamped).
 
 A run that dies part-way through a rotation loses nothing. A ticked line leaves the
 tracker only in the write that follows its archive, and a retry finds the archives by
@@ -212,7 +213,8 @@ def main(pr: str) -> None:
                 )
             break
         old = tracker["body"] or ""
-        body = append_items(old, items, int(pr))
+        # A line typed in by hand is stamped before this merge's stamps could move it.
+        body = append_items(tracker_items.stamp_unstamped(old), items, int(pr))
         if unarchived is None and tracker_items.needs_rotation(body):
             live, ticked = tracker_items.rotate(body)
             if ticked:

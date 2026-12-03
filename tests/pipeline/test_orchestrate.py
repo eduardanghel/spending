@@ -2485,6 +2485,22 @@ def test_triage_again_for_a_stamped_item_not_left_for_later(tmp_path: Path) -> N
     assert TRIAGE in _acts(result)
 
 
+def test_a_line_typed_in_after_a_rotation_is_numbered_past_the_marker(tmp_path: Path) -> None:
+    # By the line above, the typed line would be 76, which the last triage left for later.
+    # Numbered as tracker.py does, it's 81: a new item, so triage runs.
+    body = ROTATED_BODY + _later("63,75,76", 3600) + "- [ ] Typed in by hand\n"
+    result, _ = _run(tmp_path, _state([_tracker(body)]))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE in _acts(result)
+
+
+def test_a_typed_line_already_left_for_later_doesnt_triage_again(tmp_path: Path) -> None:
+    body = ROTATED_BODY + _later("63,75,81", 3600) + "- [ ] Typed in by hand\n"
+    result, _ = _run(tmp_path, _state([_tracker(body)]))
+    assert result.returncode == 0, result.stderr
+    assert TRIAGE not in _acts(result)
+
+
 def test_only_the_newest_triage_marker_counts(tmp_path: Path) -> None:
     # An older marker left nothing for later; the newest left item 2.
     body = TRACKER_BODY + _later("", 7200) + _later("2", 60)

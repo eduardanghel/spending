@@ -219,7 +219,9 @@ case "$MODE" in
   triage)
     # The Follow-ups tracker. Its items are numbered as tracker.py numbers them: by the
     # `<!-- item: N -->` stamp at the end of a line, or else one past the line before (so
-    # by position, where nothing is stamped). Change both together, and orchestrate.sh too.
+    # by position, where nothing is stamped). Once a rotation has left its
+    # `<!-- tracker-last-item: N -->` marker, an unstamped line goes past that, every stamp
+    # (floor) and every number above it (top). Change both together, and orchestrate.sh too.
     # The numbers go out as triage_items: the agent decides exactly these, and items
     # appended during the run wait for the next triage. At most 30 unticked items go to one
     # run, so a long backlog is worked through over several: the oldest that the last
@@ -232,14 +234,20 @@ case "$MODE" in
     at=$(sed -nE 's/^<!-- triage-later: [0-9,]* at: ([0-9]+) -->$/\1/p' <<<"$marker")
     reoffer=false
     if [ -z "$at" ] || [ $(( $(date +%s) - at )) -ge 86400 ]; then reoffer=true; fi
-    jq -r '.body // ""' .agent/task.json | awk -v later=" $later " -v reoffer="$reoffer" '
+    floor=$(jq -r '(.body // "" | split("\n") | map(sub("\r$"; ""))) as $l
+      | [$l[] | scan("<!-- tracker-last-item: ([0-9]+) -->") | .[0] | tonumber] as $m
+      | if $m == [] then "" else [$m[], ($l[] | select(test("^[ \t]*[-*+][ \t]+\\[[ xX]\\][ \t]+"))
+          | capture("<!-- item: (?<k>[0-9]+) -->[ \t]*$") | .k | tonumber)] | max end' .agent/task.json)
+    jq -r '.body // ""' .agent/task.json | awk -v later=" $later " -v reoffer="$reoffer" -v floor="$floor" '
       { sub(/\r$/, "") }
       /^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]+/ {
         sub(/[ \t]+$/, "")
         if (match($0, /[ \t]*<!-- item: [0-9]+ -->$/)) {
           s = substr($0, RSTART, RLENGTH); $0 = substr($0, 1, RSTART - 1)
           gsub(/[^0-9]/, "", s); n = s + 0
-        } else n++
+        } else if (floor == "") n++
+        else n = (top > floor + 0 ? top : floor + 0) + 1
+        if (n > top) top = n
         if ($0 !~ /^[ \t]*[-*+][ \t]+\[ \]/) next
         sub(/^[ \t]*[-*+][ \t]+\[ \][ \t]*/, "")
         if (index(later, " " n " ")) { if (reoffer == "true") deferred[++d] = n ". " $0 }
