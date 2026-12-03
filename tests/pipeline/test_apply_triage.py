@@ -277,6 +277,35 @@ def test_main_ticks_the_right_items_after_the_tracker_was_rotated(tmp_path: Path
     assert "| 3 | Retry the bank sync (from #15) | dropped |" in comment[-1]
 
 
+def test_main_stamps_a_hand_typed_line_at_the_number_triage_used(tmp_path: Path) -> None:
+    # After a rotation, a line typed in by hand numbers past every stamp, so a stamp added
+    # before the next merge would move it. Triage stamps it at the number it decided on.
+    rotated = (
+        "Non-blocking follow-ups from merged PRs.\n\n"
+        "- [ ] Cache the FX table (from #12) <!-- item: 1 -->\n"
+        "<!-- tracker-last-item: 40 -->\n"
+        "- [ ] Typed by hand\n"
+        "- [ ] Typed by hand too\n"
+    )
+    result = {
+        "status": "done",
+        "summary": "s",
+        "triage": [
+            _item(1, "later", reason="needs M3"),
+            _item(41, "dropped", reason="obsolete"),
+            _item(42, "later", reason="needs M3"),
+        ],
+        "followups": [],
+    }
+    proc, calls = _main(tmp_path, result, [rotated], items="1 41 42")
+    assert proc.returncode == 0, proc.stderr
+    edit = [c for c in calls if c[:2] == ["issue", "edit"]][-1]
+    body = edit[edit.index("--body-file") + 1].removeprefix("FILE:")
+    assert "- [x] Typed by hand <!-- item: 41 -->\n" in body
+    assert "- [ ] Typed by hand too <!-- item: 42 -->\n" in body
+    assert "- [ ] Cache the FX table (from #12) <!-- item: 1 -->\n" in body
+
+
 def test_main_validates_against_the_items_the_brief_gave(tmp_path: Path) -> None:
     # The brief gave items 1, 3 and 4; item 5 arrived mid-run and isn't the agent's to decide.
     grown = TRACKER + "- [ ] Trim the logs (from #18)\n"
