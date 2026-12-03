@@ -17,6 +17,9 @@
 # there isn't any. Env: GITHUB_REPOSITORY; NOW and THRESHOLD for tests.
 set -euo pipefail
 R="${GITHUB_REPOSITORY:?}"
+# Bodies go to gh as files, through gh_body (gh_body.sh says why).
+# shellcheck source=pipeline/scripts/gh_body.sh
+. "$(dirname "$0")/gh_body.sh"
 now="${NOW:-$(date -u +%s)}"
 threshold="${THRESHOLD:-7200}"
 cutoff=$((now - threshold))
@@ -91,7 +94,7 @@ $markers"
 
 if [ -z "$n" ]; then
   for l in pipeline needs-human; do gh label create "$l" -R "$R" >/dev/null 2>&1 || true; done
-  gh issue create -R "$R" --title "$title" --label pipeline --label needs-human --body "$body"
+  gh_body issue create -R "$R" --title "$title" --label pipeline --label needs-human "$body"
 else
-  gh issue comment "$n" -R "$R" --body "$body"
+  gh_body issue comment "$n" -R "$R" "$body"
 fi

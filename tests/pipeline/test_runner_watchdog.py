@@ -26,6 +26,12 @@ log = open(os.environ["FAKE_LOG"], "a")
 def opt(name):
     return args[args.index(name) + 1] if name in args else None
 
+def body():
+    # Bodies go as files: a body on the command line could hit Linux's 128 KiB cap.
+    if "--body" in args:
+        sys.exit("fake gh: a body was passed on the command line")
+    return open(opt("--body-file"), encoding="utf-8").read()
+
 def out(data):
     expr = opt("--jq")
     text = json.dumps(data)
@@ -51,10 +57,10 @@ elif args[:2] == ["issue", "view"]:
     n = int(args[2])
     out(next(i for i in state["issues"] if i["number"] == n))
 elif args[:2] == ["issue", "comment"]:
-    log.write(json.dumps(["comment", int(args[2]), opt("--body")]) + "\n")
+    log.write(json.dumps(["comment", int(args[2]), body()]) + "\n")
 elif args[:2] == ["issue", "create"]:
     labels = [args[i + 1] for i, a in enumerate(args) if a == "--label"]
-    log.write(json.dumps(["create", opt("--title"), labels, opt("--body")]) + "\n")
+    log.write(json.dumps(["create", opt("--title"), labels, body()]) + "\n")
     print("https://github.com/o/r/issues/99")
 elif args[:2] == ["label", "create"]:
     pass

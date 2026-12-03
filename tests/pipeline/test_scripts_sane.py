@@ -24,7 +24,9 @@ PROTECTED_CALL = re.compile(r'"\$\(protected (?P<name>[\w.-]+)\)"')
 YAML_CALL = re.compile(
     r"(?P<before>[^\n]*?)(?:ctl/|pipeline/|\.github/workflows/)scripts/(?P<name>\w[\w.-]*)"
 )
-INTERPRETER = re.compile(r"(python3( -I)?|bash|sh)\s*$")
+# Sourcing a script (`. file` or `source file`) runs it in the caller's shell, like an
+# interpreter would, so it needs no executable bit either.
+INTERPRETER = re.compile(r"(python3( -I)?|bash|sh|(^|\s)(source|\.))\s*$")
 
 
 def _direct_calls() -> set[str]:

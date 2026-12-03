@@ -8,9 +8,12 @@ rewrite anything under .agent/. A fake gh records each call and answers from env
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
+
+import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "pipeline" / "scripts" / "agent-report.sh"
 SHA = "a" * 40
@@ -743,3 +746,64 @@ def test_no_gh_call_takes_a_body_on_its_command_line() -> None:
     # Every body goes through gh_body, so none can hit the 128 KiB cap on one argument.
     text = SCRIPT.read_text()
     assert not re.findall(r"--body[ =]", text)
+
+
+# A mktemp that hands out /dev/full for a body file: the write fails with "No space left on
+# device", as on a full disk. FAKE_MKTEMP=fail makes the body file's mktemp fail instead,
+# as in a directory it can't write to. A directory (-d) still comes from the real mktemp.
+FAKE_MKTEMP = r"""#!/usr/bin/env bash
+if [ "$1" = -p ]; then
+  [ "$FAKE_MKTEMP" = fail ] && { echo "mktemp: Permission denied" >&2; exit 1; }
+  echo /dev/full; exit 0
+fi
+exec REAL_MKTEMP "$@"
+"""
+
+
+def _with_fake_mktemp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+    # _run puts its own bin first on PATH, so the fake goes in a directory after it.
+    fake = tmp_path / "fake"
+    fake.mkdir(parents=True)
+    real = shutil.which("mktemp")
+    assert real
+    (fake / "mktemp").write_text(FAKE_MKTEMP.replace("REAL_MKTEMP", real))
+    (fake / "mktemp").chmod(0o755)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    verdict = json.dumps({"status": "pass", "summary": "All criteria hold."})
+    return _run(run_dir, MODE="verify", NUMBER="42", RESULT=verdict, FAKE_MKTEMP=how)
+
+
+@pytest.mark.parametrize("how", ["full", "fail"])
+def test_a_body_that_cant_be_written_stops_the_script_before_gh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    # A truncated body must never be posted. A failed write (a full disk) or a body file
+    # that can't be made (an unwritable directory) ends the script before gh is called.
+    result, calls = _with_fake_mktemp(tmp_path, monkeypatch, how)
+    assert result.returncode != 0
+    assert not any("--body-file" in c for c in calls), calls
+    assert "couldn't write a body" in result.stderr, result.stderr
+
+
+def test_triage_leaves_no_temp_file_behind(tmp_path: Path) -> None:
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    result_file = tmp_path / "result.json"
+    triage = [_triage(1, "dropped"), _triage(2, "later")]
+    result_file.write_text(json.dumps({"status": "done", "summary": "s", "triage": triage}))
+    result, _ = _run(
+        tmp_path,
+        MODE="triage",
+        NUMBER="88",
+        BRANCH="staging",
+        RESULT_FILE=str(result_file),
+        TRIAGE_ITEMS="1 2",
+        FAKE_BODY_FILE=_tracker_file(tmp_path),
+        TMPDIR=str(tmp),
+    )
+    assert result.returncode == 0, result.stderr
+    assert not list(tmp.iterdir())
