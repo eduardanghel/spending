@@ -9,17 +9,28 @@ Nth (the last repeats). FAKE_FRESH is what the first pass writes as its fresh wa
 
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parents[2] / "pipeline" / "scripts"
 BUG = "77"
 SHA = "abc123"
 
+# A body must come as --body-file, never inline. It's logged as the text it holds, since
+# the file is gone by the time a test looks.
 FAKE_GH = r"""#!/usr/bin/env bash
-echo "$*" >> "$FAKE_LOG"
+logged=() prev=""
+for a in "$@"; do
+  [ "$a" != --body ] || { echo "fake gh: inline --body in $*" >&2; exit 3; }
+  if [ "$prev" = --body-file ]; then logged+=("$(cat "$a")"); else logged+=("$a"); fi
+  prev=$a
+done
+echo "${logged[*]}" >> "$FAKE_LOG"
 case "$*" in
   "workflow run"*|"label create"*) ;;
   *"run list"*agent.yml*"Agent build #"*) echo "${FAKE_BUILDS:-0}" ;;
@@ -36,7 +47,7 @@ case "$*" in
   "issue create"*)
     [ -z "${FAKE_CREATE_FAILS:-}" ] || exit 1
     prev=""
-    for a in "$@"; do [ "$prev" != --body ] || printf '%s' "$a" > "$FAKE_LOG.body"; prev=$a; done
+    for a in "$@"; do [ "$prev" != --body-file ] || cat "$a" > "$FAKE_LOG.body"; prev=$a; done
     echo "https://github.com/o/r/issues/78" ;;
   "api"*) echo "${FAKE_REVIEW:-}" ;;
   "pr view"*"still failing"*) echo "${FAKE_SAID_CAP:-0}" ;;
@@ -81,7 +92,8 @@ exit 1
 def _run(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     scripts = tmp_path / "scripts"
     scripts.mkdir(parents=True)
-    shutil.copy(SCRIPTS / "orchestrate-loop.sh", scripts / "orchestrate-loop.sh")
+    for name in ("orchestrate-loop.sh", "gh_body.sh"):
+        shutil.copy(SCRIPTS / name, scripts / name)
     (scripts / "orchestrate.sh").write_text(FAKE_ORCHESTRATE)
     (scripts / "orchestrate.sh").chmod(0o755)
     (scripts / "pipeline_bug.py").write_text(FAKE_BUG)
@@ -387,3 +399,37 @@ def test_fresh_item_waits_out_its_window(tmp_path: Path) -> None:
     result, calls = _run(tmp_path / "b", FAKE_RC="11", FAKE_FRESH="1", FRESH_MARGIN_SECONDS="0")
     assert result.returncode == 0, result.stderr
     assert calls.count("pass") == 5  # the first, the fresh wait's, then three polls
+
+
+def test_no_gh_call_takes_a_body_on_its_command_line() -> None:
+    # Every body goes through gh_body, so none can hit the 128 KiB cap on one argument.
+    text = (SCRIPTS / "orchestrate-loop.sh").read_text()
+    assert not re.findall(r"--body[ =]", text)
+
+
+def test_comments_and_bugs_get_their_bodies_as_files(tmp_path: Path) -> None:
+    # The fake gh fails on an inline --body, so each of these would fail without a file.
+    result, calls = _run(tmp_path / "ask", FAKE_BUILDS="3")
+    assert result.returncode == 0, result.stderr
+    assert any(c.startswith(f"issue comment {BUG} -R o/r --body-file @eduardanghel") for c in calls)
+
+    result, calls = _run(tmp_path / "handover", **HANDOVER)
+    assert result.returncode == 0, result.stderr
+    assert any(c.startswith("pr comment 5 -R o/r --body-file CI on abc123") for c in calls)
+
+    result, _ = _run(tmp_path / "bug", FAKE_BUG_RC="1")
+    assert result.returncode == 0, result.stderr
+    assert "orchestrate: boom on purpose" in (tmp_path / "bug" / "calls.log.body").read_text()
+
+
+@pytest.mark.parametrize(
+    "env", [{}, {"FAKE_BUG_RC": "1"}, {"FAKE_RCS": "11 0", "FAKE_FRESH": "0"}, HANDOVER]
+)
+def test_temp_files_go_when_the_loop_ends(tmp_path: Path, env: dict[str, str]) -> None:
+    # The pass log, the fresh-wait file and the bug's files all live in $BODIES, which the
+    # loop's one EXIT trap removes.
+    tmpdir = tmp_path / "tmpdir"
+    tmpdir.mkdir()
+    result, _ = _run(tmp_path / "run", **env, TMPDIR=str(tmpdir), FRESH_MARGIN_SECONDS="0")
+    assert result.returncode == 0, result.stderr
+    assert list(tmpdir.iterdir()) == []

@@ -16,8 +16,11 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 deadline=$((SECONDS + ${LOOP_BUDGET:-1200}))
 again=0; errors=0; polls=0; fresh_waited=false
-passlog="$(mktemp)"; FRESH_WAIT_FILE="$(mktemp)"; export FRESH_WAIT_FILE
-trap 'rm -f "$passlog" "$FRESH_WAIT_FILE"' EXIT
+# Every body goes to gh as a file, through gh_body (gh_body.sh says why). Every temp file
+# goes in $BODIES too, so the one EXIT trap gh_body.sh sets removes them all.
+# shellcheck source=pipeline/scripts/gh_body.sh
+. "$HERE/gh_body.sh"
+passlog="$(mktemp -p "$BODIES")"; FRESH_WAIT_FILE="$(mktemp -p "$BODIES")"; export FRESH_WAIT_FILE
 
 handover() {
   echo "orchestrator: $1; handing over to a fresh run"
@@ -29,7 +32,7 @@ handover() {
 ask_once() {
   local kind=$1 n=$2 phrase=$3 body=$4 said
   said=$(gh "$kind" view "$n" -R "$GITHUB_REPOSITORY" --json comments --jq "[.comments[].body | select(contains(\"$phrase\"))] | length") || return 0
-  if [ "${said:-0}" = 0 ]; then gh "$kind" comment "$n" -R "$GITHUB_REPOSITORY" --body "$body"; fi
+  if [ "${said:-0}" = 0 ]; then gh_body "$kind" comment "$n" -R "$GITHUB_REPOSITORY" "$body"; fi
 }
 
 # Completed agent runs of a mode on a number, matched on the exact run title.
@@ -88,8 +91,8 @@ fallback_bug() {  # $1 = error file, $2 = log file, $3 = run URL
     body=$(fallback_body "$err" "$3" "$log" "$marker")
   done
   for l in pipeline bug ready; do gh label create "$l" -R "$GITHUB_REPOSITORY" --force >/dev/null || true; done
-  url=$(gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --label pipeline --label bug --label ready \
-          --body "$body") || return 1
+  url=$(gh_body issue create -R "$GITHUB_REPOSITORY" --title "$title" --label pipeline --label bug --label ready \
+          "$body") || return 1
   echo "${url##*/}"
 }
 
@@ -103,7 +106,7 @@ ci_handover() {  # $1 = PR, $2 = head SHA, $3 = pipeline bug
     ask_once issue "$3" "CI hasn't started" "@eduardanghel The orchestrator is broken and its fix PR's CI hasn't started. Needs a look."
     exit 0
   fi
-  gh pr comment "$1" -R "$GITHUB_REPOSITORY" --body "CI on ${2:0:7} hasn't finished, so the orchestrator handed over to a fresh run to keep waiting.
+  gh_body pr comment "$1" -R "$GITHUB_REPOSITORY" "CI on ${2:0:7} hasn't finished, so the orchestrator handed over to a fresh run to keep waiting.
 $marker" || true
   handover "CI on the fix PR #$1 isn't finished"
 }
@@ -112,7 +115,7 @@ $marker" || true
 # bug, then build or review the fix's PR, then tell Eddie when it only needs merging.
 self_fix() {
   local rc=$1 errfile logfile bug sha pr ci review run_url="${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID:-0}"
-  errfile="$(mktemp)"; logfile="$(mktemp)"
+  errfile="$(mktemp -p "$BODIES")"; logfile="$(mktemp -p "$BODIES")"
   { echo "orchestrate: pass exited $rc three times in a row"
     grep -v '^[[:space:]]*$' "$passlog" | tail -n 5; } > "$errfile"
   tail -n 150 "$passlog" > "$logfile"
@@ -121,7 +124,6 @@ self_fix() {
     echo "orchestrator: pipeline_bug.py failed too; filing a plain bug"
     bug=$(fallback_bug "$errfile" "$logfile" "$run_url") || bug=""
   fi
-  rm -f "$errfile" "$logfile"
   if ! [[ "$bug" =~ ^[1-9][0-9]*$ ]]; then echo "orchestrator: couldn't file a pipeline bug"; return 1; fi
   echo "orchestrator: pass failed 3 times; pipeline bug is #$bug"
   local busy
