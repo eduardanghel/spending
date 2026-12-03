@@ -10,7 +10,8 @@ tracker.py), and existing lines are never reordered. The tracker is rewritten wh
 every merge, so once its body passes tracker.THRESHOLD, the ticked lines move to closed
 archive issues (label `tracker-archive`) and the live body keeps only what's left. Every
 remaining line is stamped first, so no item's number changes. This is checked on every
-merge, with new follow-ups or without.
+merge, with new follow-ups or without. Each merge also stamps a line typed in by hand
+since, at the number it already has (tracker.stamp_unstamped).
 
 A run that dies part-way through a rotation loses nothing. A ticked line leaves the
 tracker only in the write that follows its archive, and a retry finds the archives by
@@ -40,6 +41,9 @@ NONE = re.compile(r"^(none|n/a|nothing)\b", re.IGNORECASE)
 SOURCE = re.compile(r"\s*\(from #\d+\)\s*$")
 TITLE = "Follow-ups"
 ARCHIVE_LABEL = "tracker-archive"
+# Who writes the archives: the orchestrator runs this with the workflow's GITHUB_TOKEN, and
+# gh lists issues that token made as by this app. No person's login can hold a "/".
+BOT_LOGIN = "app/github-actions"
 INTRO = (
     "Non-blocking follow-ups from merged PRs. While fewer follow-up issues are waiting or "
     "being built than there are ordinary run slots, a triage run turns more of them into issues."
@@ -147,16 +151,24 @@ def archive(tracker: int, lines: list[str]) -> None:
     """Make sure every one of those ticked lines is in a closed archive issue.
 
     Lines an archive of this tracker already holds (from a run that died part-way) aren't
-    archived again, and an archive such a run left open is closed.
+    archived again, and an archive such a run left open is closed. Only the pipeline's own
+    archives count: anyone who can label issues could otherwise label one that claims to
+    hold lines, and they'd leave the tracker without ever being archived.
     """
+    # The listing comes newest first, and a retry needs only the archives made by the run
+    # that died, whose lines are still on the tracker; older archives' lines left it long
+    # ago. So the limit could bite only if one rotation made over 1000 archives, which a
+    # tracker kept near THRESHOLD bytes can't.
     listing = gh(
         *("issue", "list", "-R", R, "--label", ARCHIVE_LABEL, "--state", "all"),
-        *("--limit", "1000", "--json", "number,state,body"),
+        *("--limit", "1000", "--json", "number,state,body,author"),
     )
     held: set[int] = set()
     for issue in json.loads(listing or "[]"):
         text = issue.get("body") or ""
-        if tracker_items.archive_of(text) != tracker:
+        author = issue.get("author") or {}
+        ours = author.get("is_bot") is True and author.get("login") == BOT_LOGIN
+        if not ours or tracker_items.archive_of(text) != tracker:
             continue
         held |= {it.number for it in tracker_items.items(text)}
         if issue.get("state") == "OPEN":
@@ -212,7 +224,8 @@ def main(pr: str) -> None:
                 )
             break
         old = tracker["body"] or ""
-        body = append_items(old, items, int(pr))
+        # A line typed in by hand is stamped before this merge's stamps could move it.
+        body = append_items(tracker_items.stamp_unstamped(old), items, int(pr))
         if unarchived is None and tracker_items.needs_rotation(body):
             live, ticked = tracker_items.rotate(body)
             if ticked:

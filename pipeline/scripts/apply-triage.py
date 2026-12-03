@@ -16,8 +16,9 @@ with the items still left for later and the time. The orchestrator waits for new
 a day, before triaging again, and the brief offers items that aren't `later` first.
 
 Items are numbered as tracker.py says: by the stamp at the end of their line, or else one
-past the line before. A number never changes, so it holds while items are appended or
-ticked lines are archived mid-run.
+past the line before (past every number given, once the tracker has been rotated). A
+number never changes, so it holds while items are appended or ticked lines are archived
+mid-run.
 
 Each created issue carries a pipeline-written marker per item it covers
 (`<!-- triage-item: <tracker>#<n> -->`), added after cleaning, so the agent can't forge one.

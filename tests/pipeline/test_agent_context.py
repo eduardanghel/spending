@@ -7,6 +7,8 @@ import time
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[2] / "pipeline" / "scripts" / "agent-context.sh"
 
 FAKE_GH = r"""#!/usr/bin/env python3
@@ -107,13 +109,38 @@ def test_stamped_items_go_out_by_their_stamp_without_it(tmp_path: Path) -> None:
         "<!-- tracker-last-item: 700 -->\n"
     )
     items, md = _brief(tmp_path, body)
-    assert items == [63, 75, 76, 90]
+    # The unstamped line numbers past the marker: 76 may belong to an archived item.
+    assert items == [63, 75, 701, 90]
     assert md.splitlines() == [
         "63. Old one (from #9)",
         "75. Older wording kept",
-        "76. Appended later (from #40)",
+        "701. Appended later (from #40)",
         "90. ",
     ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # Typed by hand after a rotation, above and below the stamped lines.
+        "- [ ] Typed at the top\n- [ ] Kept (from #9) <!-- item: 3 -->\n"
+        "<!-- tracker-last-item: 40 -->\n- [ ] Typed at the end\n",
+        # A typed line above a stamp already past the marker, and one between two stamps.
+        "- [ ] A\n- [ ] B <!-- item: 3 -->\n- [ ] C\n- [ ] D <!-- item: 41 -->\n- [ ] E\n"
+        "<!-- tracker-last-item: 40 -->\n",
+        # Two markers, and a ticked line with a stamp, with \r\n line ends.
+        "- [x] T <!-- item: 50 -->\r\n<!-- tracker-last-item: 7 -->\r\n- [ ] U\r\n"
+        "<!-- tracker-last-item: 12 -->\r\n",
+        # A marker of 0 is still a marker.
+        "- [ ] a\n- [ ] e <!-- item: 5 -->\n<!-- tracker-last-item: 0 -->\n",
+        # Never rotated: one past the line before, even with stamps out of order.
+        "- [ ] A <!-- item: 5 -->\n- [ ] B <!-- item: 3 -->\n- [ ] C\n",
+    ],
+)
+def test_the_brief_numbers_typed_lines_as_tracker_py_does(tmp_path: Path, body: str) -> None:
+    tracker = _tracker_module()
+    items, _ = _brief(tmp_path, body)
+    assert items == [it.number for it in tracker.items(body) if not it.ticked]
 
 
 def test_the_brief_numbers_items_as_apply_triage_does(tmp_path: Path) -> None:

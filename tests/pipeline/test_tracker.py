@@ -81,6 +81,81 @@ def test_next_number_follows_the_highest_ever_given(tracker: ModuleType) -> None
     assert tracker.next_number(rotated) == 41
 
 
+def test_a_line_added_by_hand_after_a_rotation_numbers_past_the_marker(
+    tracker: ModuleType,
+) -> None:
+    # Items up to 40 were given, and 4-40 archived. A line typed in without a stamp must not
+    # take 4, or triage would decide on the archived item 4 instead.
+    rotated = "- [ ] A <!-- item: 3 -->\n<!-- tracker-last-item: 40 -->\n"
+    by_hand = rotated + "- [ ] Typed in by hand\n- [ ] And another\n"
+    assert _numbers(tracker, by_hand) == {
+        3: (False, "A"),
+        41: (False, "Typed in by hand"),
+        42: (False, "And another"),
+    }
+    assert tracker.next_number(by_hand) == 43
+    # Wherever it's typed: above the stamped lines too.
+    above = "- [ ] Typed at the top\n" + rotated
+    assert _numbers(tracker, above) == {41: (False, "Typed at the top"), 3: (False, "A")}
+    assert tracker.next_number(above) == 42
+
+
+def test_lines_added_by_hand_never_share_a_number(tracker: ModuleType) -> None:
+    # Two typed lines with a stamped one between them, and one typed above a stamp that's
+    # already past the marker: each gets a number nothing else has.
+    body = (
+        "- [ ] Typed first\n- [ ] Kept <!-- item: 3 -->\n- [ ] Typed second\n"
+        "- [ ] Typed above 41\n- [ ] Appended after the rotation <!-- item: 41 -->\n"
+        "<!-- tracker-last-item: 40 -->\n"
+    )
+    numbers = [it.number for it in tracker.items(body)]
+    assert numbers == [42, 3, 43, 44, 41]
+    assert tracker.next_number(body) == 45
+
+
+def test_without_a_marker_unstamped_lines_still_go_by_position(tracker: ModuleType) -> None:
+    # A tracker that was never rotated keeps the numbers triage already knows: one past the
+    # line before, even when a hand edit put the stamps out of order.
+    body = "- [ ] Typed at the top\n- [ ] A\n- [ ] B <!-- item: 3 -->\n- [ ] C\n"
+    assert [it.number for it in tracker.items(body)] == [1, 2, 3, 4]
+    shuffled = "- [ ] A <!-- item: 5 -->\n- [ ] B <!-- item: 3 -->\n- [ ] C\n"
+    assert [it.number for it in tracker.items(shuffled)] == [5, 3, 4]
+
+
+def test_a_marker_of_zero_is_still_a_marker(tracker: ModuleType) -> None:
+    # As agent-context.sh and orchestrate.sh read it.
+    body = "- [ ] a\n- [ ] e <!-- item: 5 -->\n<!-- tracker-last-item: 0 -->\n"
+    assert [it.number for it in tracker.items(body)] == [6, 5]
+
+
+def test_stamp_unstamped_freezes_hand_typed_numbers(tracker: ModuleType) -> None:
+    body = (
+        "Intro\r\n- [ ] Typed at the top  \r\n- [x] Kept <!-- item: 3 -->\r\n"
+        "<!-- tracker-last-item: 40 -->\r\n- [ ] Typed at the end\r\n"
+    )
+    stamped = tracker.stamp_unstamped(body)
+    assert stamped == (
+        "Intro\r\n- [ ] Typed at the top <!-- item: 41 -->\r\n- [x] Kept <!-- item: 3 -->\r\n"
+        "<!-- tracker-last-item: 40 -->\r\n- [ ] Typed at the end <!-- item: 42 -->\r\n"
+    )
+    assert tracker.items(stamped) == tracker.items(body)
+    assert tracker.stamp_unstamped(stamped) == stamped
+
+
+def test_stamp_unstamped_leaves_a_never_rotated_tracker_alone(tracker: ModuleType) -> None:
+    assert tracker.stamp_unstamped(TRACKER) == TRACKER
+
+
+def test_a_hand_added_line_keeps_its_number_through_the_next_rotation(
+    tracker: ModuleType,
+) -> None:
+    rotated = "- [x] A <!-- item: 3 -->\n<!-- tracker-last-item: 40 -->\n- [ ] By hand\n"
+    live, archived = tracker.rotate(rotated)
+    assert tracker.unticked(live) == {41: "By hand"}
+    assert [it.number for it in tracker.items("\n".join(archived))] == [3]
+    assert tracker.next_number(live) == 42
+
+
 # --- rotation ----------------------------------------------------------------------------
 
 
@@ -100,6 +175,31 @@ def _big(tracker: ModuleType, n: int = 1500, every: int = 7) -> str:
 def test_a_small_tracker_is_not_rotated(tracker: ModuleType) -> None:
     assert not tracker.needs_rotation(TRACKER)
     assert tracker.needs_rotation(_big(tracker))
+
+
+def _open_backlog(tracker: ModuleType, ticked: int) -> str:
+    """Over the threshold on unticked lines alone, plus `ticked` short ticked lines."""
+    lines = [
+        f"- [ ] Open follow-up {i}, long enough to fill the body {'.' * 60}" for i in range(800)
+    ]
+    lines += [f"- [x] Done {i:04d} (from #{i:04d})" for i in range(ticked)]
+    body = "Intro.\n\n" + "\n".join(lines) + "\n"
+    assert len(body.encode()) > tracker.THRESHOLD
+    return body
+
+
+def test_unticked_lines_alone_never_rotate(tracker: ModuleType) -> None:
+    assert not tracker.needs_rotation(_open_backlog(tracker, ticked=0))
+
+
+def test_too_little_ticked_waits_for_more(tracker: ModuleType) -> None:
+    # One triage ticking a few items would otherwise make a tiny archive on every merge.
+    few = _open_backlog(tracker, ticked=5)
+    assert not tracker.needs_rotation(few)
+    # Once the ticked lines add up to ROTATE_MIN bytes, they go.
+    line = len(b"- [x] Done 0000 (from #0000)\n")
+    enough = _open_backlog(tracker, ticked=tracker.ROTATE_MIN // line + 1)
+    assert tracker.needs_rotation(enough)
 
 
 def test_rotation_keeps_every_unticked_number(tracker: ModuleType) -> None:

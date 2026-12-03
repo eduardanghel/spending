@@ -56,7 +56,8 @@ mkdir -p .agent
   gh issue list -R "$R" --label release --state open --json number,title,url --jq '.[] | "- #\(.number) \(.title) \(.url)"'
   echo
   echo "## Issues closed (verified or retired)"
-  gh issue list -R "$R" --state closed --search "closed:>=$since" --limit 100 --json number,title,stateReason,url \
+  # Follow-ups archives are closed as soon as they're made. They're bookkeeping, not work.
+  gh issue list -R "$R" --state closed --search "closed:>=$since -label:tracker-archive" --limit 100 --json number,title,stateReason,url \
     --jq '.[] | "- #\(.number) \(.title) (\(.stateReason)) \(.url)"'
   echo
   echo "## PRs merged"

@@ -1419,12 +1419,17 @@ start_triage() {  # $1 = the tracker issue
   # a day after that triage, when they're offered again. Otherwise a triage that left
   # everything for later would be started again by its own hand-back, forever. Items are
   # numbered as tracker.py does: by a line's `<!-- item: N -->` stamp, or else one past the
-  # line before.
+  # line before. Once a rotation has left its tracker-last-item marker, an unstamped line
+  # goes past that, every stamp and every number above it.
   if [ "$(jq --argjson now "$(date +%s)" '
-      (.body // "" | split("\n") | map(sub("\r$"; ""))
-        | [.[] | select(test("^[ \t]*[-*+][ \t]+\\[[ xX]\\][ \t]+"))]
-        | reduce .[] as $l ({n: 0, open: []};
-            .n = (($l | capture("<!-- item: (?<k>[0-9]+) -->[ \t]*$") | .k | tonumber) // (.n + 1))
+      def stamp: capture("<!-- item: (?<k>[0-9]+) -->[ \t]*$") | .k | tonumber;
+      (.body // "" | split("\n") | map(sub("\r$"; ""))) as $all
+      | ($all | [.[] | select(test("^[ \t]*[-*+][ \t]+\\[[ xX]\\][ \t]+"))]) as $lines
+      | [$all[] | scan("<!-- tracker-last-item: ([0-9]+) -->") | .[0] | tonumber] as $marks
+      | (if $marks == [] then null else [$marks[], ($lines[] | stamp)] | max end) as $floor
+      | ($lines | reduce .[] as $l ({n: 0, top: 0, open: []};
+            .n = (($l | stamp) // (if $floor == null then .n else [.top, $floor] | max end) + 1)
+            | .top = ([.top, .n] | max)
             | if ($l | test("^[ \t]*[-*+][ \t]+\\[ \\]")) then .open += [.n] else . end)
         | .open) as $open
       | ([.body // "" | scan("<!-- triage-later: ([0-9,]*) at: ([0-9]+) -->")] | last) as $m
