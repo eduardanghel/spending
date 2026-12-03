@@ -130,7 +130,8 @@ elif args[:2] == ["issue", "create"] and "tracker-archive" in args and state.get
 elif args[:2] == ["issue", "create"] and "tracker-archive" in args:
     number = 200 + len(archives)
     title = args[args.index("--title") + 1]
-    archives.append({"number": number, "state": "OPEN", "title": title, "body": given_body(args)})
+    archives.append({"number": number, "state": "OPEN", "title": title, "body": given_body(args),
+                     "author": {"id": "BOT_kgDO", "is_bot": True, "login": "app/github-actions"}})
     out = f"https://github.com/owner/repo/issues/{number}"
 elif args[:2] == ["issue", "create"]:
     state["body"] = given_body(args)
@@ -282,6 +283,10 @@ def _big_tracker(n: int = 1800) -> str:
 INTRO_TEXT = "Non-blocking follow-ups from merged PRs."
 
 
+# The pipeline writes with the workflow's token, so its archives are by github-actions.
+BOT = {"is_bot": True, "login": "app/github-actions"}
+
+
 def _archived(tracker: ModuleType, state: dict[str, Any]) -> dict[int, str]:
     return {it.number: it.text for a in state["archives"] for it in tracker.items(a["body"])}
 
@@ -399,7 +404,13 @@ def test_a_retry_archives_only_the_lines_no_archive_has(tmp_path: Path) -> None:
     body = _big_tracker()
     _, lines = tracker.rotate(body)
     first = tracker.archive_bodies(88, lines)[0]
-    old = {"number": 150, "state": "CLOSED", "title": "Follow-ups archive", "body": first}
+    old = {
+        "number": 150,
+        "state": "CLOSED",
+        "title": "Follow-ups archive",
+        "body": first,
+        "author": BOT,
+    }
     proc, state = _main(tmp_path, drop=0, body=body, extra={"archives": [old]})
     assert proc.returncode == 0, proc.stderr
     numbers = [it.number for a in state["archives"] for it in tracker.items(a["body"])]
@@ -415,6 +426,7 @@ def test_another_trackers_archives_dont_count(tmp_path: Path) -> None:
         "state": "CLOSED",
         "title": "Follow-ups archive",
         "body": tracker.archive_bodies(77, lines)[0],
+        "author": BOT,
     }
     proc, state = _main(tmp_path, drop=0, body=body, extra={"archives": [other]})
     assert proc.returncode == 0, proc.stderr
@@ -422,6 +434,39 @@ def test_another_trackers_archives_dont_count(tmp_path: Path) -> None:
     assert {it.number for a in mine for it in tracker.items(a["body"])} == {
         it.number for it in tracker.items(body) if it.ticked
     }
+
+
+@pytest.mark.parametrize(
+    "author",
+    [
+        {"is_bot": False, "login": "someone"},
+        {"is_bot": True, "login": "app/other-app"},
+        {"is_bot": False, "login": "app/github-actions"},
+        None,
+    ],
+)
+def test_an_archive_written_by_anyone_else_doesnt_count(
+    tmp_path: Path, author: dict[str, Any] | None
+) -> None:
+    # Anyone who can label issues could otherwise make collect drop ticked lines that were
+    # never archived, by labelling an issue that claims to hold them.
+    tracker = _tracker_module()
+    body = _big_tracker()
+    _, lines = tracker.rotate(body)
+    forged = {
+        "number": 150,
+        "state": "OPEN",
+        "title": "Follow-ups archive",
+        "body": "\n".join(tracker.archive_bodies(88, lines)),
+        "author": author,
+    }
+    proc, state = _main(tmp_path, drop=0, body=body, extra={"archives": [forged]})
+    assert proc.returncode == 0, proc.stderr
+    ours = [a for a in state["archives"] if a["number"] != forged["number"]]
+    assert _archived(tracker, {"archives": ours}) == {
+        it.number: it.text for it in tracker.items(body) if it.ticked
+    }
+    assert state["archives"][0]["state"] == "OPEN"  # not ours to close
 
 
 def test_a_failed_archive_still_lets_the_new_follow_ups_in(tmp_path: Path) -> None:
