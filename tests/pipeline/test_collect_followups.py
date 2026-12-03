@@ -321,6 +321,7 @@ def test_main_rotates_a_tracker_over_the_threshold(tmp_path: Path) -> None:
     assert state["archives"][0]["title"].startswith("Follow-ups archive: items 1")
     assert live.startswith(INTRO_TEXT)
     assert "<!-- triage-later: 7 at: 1 -->" in live
+    assert "::warning::" not in proc.stdout
 
 
 def test_main_rotates_even_with_no_new_follow_ups(tmp_path: Path) -> None:
@@ -369,6 +370,28 @@ def test_a_big_open_backlog_with_little_ticked_makes_no_archive(tmp_path: Path) 
     assert proc.returncode == 0, proc.stderr
     assert state["archives"] == []
     assert state["body"].startswith(body.rstrip())
+
+
+def test_a_tracker_that_cant_shrink_past_the_warning_level_warns(tmp_path: Path) -> None:
+    # Nearly everything is unticked, so rotation can't shrink it. Each merge adds to it,
+    # until GitHub refuses the write, so it warns while there's room left.
+    tracker = _tracker_module()
+    body = _big_tracker().replace("- [x]", "- [ ]")
+    assert len(body.encode()) > tracker.WARN
+    proc, state = _main(tmp_path, drop=0, body=body)
+    assert proc.returncode == 0, proc.stderr
+    assert state["archives"] == []
+    size = len(state["body"].encode())
+    warning = [ln for ln in proc.stdout.splitlines() if ln.startswith("::warning::")]
+    assert len(warning) == 1
+    assert "#88" in warning[0]
+    assert f"{size:,} bytes" in warning[0]
+
+
+def test_a_small_tracker_doesnt_warn(tmp_path: Path) -> None:
+    proc, _ = _main(tmp_path, drop=0)
+    assert proc.returncode == 0, proc.stderr
+    assert "::warning::" not in proc.stdout
 
 
 def test_a_retry_after_a_part_way_rotation_loses_nothing(tmp_path: Path) -> None:

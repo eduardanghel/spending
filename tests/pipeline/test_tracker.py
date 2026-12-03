@@ -261,3 +261,19 @@ def test_archive_bodies_hold_every_line_and_stay_small(tracker: ModuleType) -> N
     assert all(tracker.archive_of(b) == 109 for b in bodies)
     assert tracker.archive_of("<!-- tracker-archive-of: 110 -->") == 110
     assert tracker.archive_of("Just an issue.") is None
+
+
+# --- the warning below GitHub's cap ------------------------------------------------------
+
+
+def test_the_warning_level_sits_between_rotation_and_the_cap(tracker: ModuleType) -> None:
+    assert tracker.THRESHOLD < tracker.WARN < 65_536
+
+
+def test_too_big_counts_bytes_past_the_warning_level(tracker: ModuleType) -> None:
+    line = "- [ ] An item £ long enough\n"  # the pound sign is two bytes
+    body = line * (tracker.WARN // len(line.encode()))
+    body += "x" * (tracker.WARN - len(body.encode()))
+    assert len(body.encode()) == tracker.WARN
+    assert not tracker.too_big(body)
+    assert tracker.too_big(body + "x")
