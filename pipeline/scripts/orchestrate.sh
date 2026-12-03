@@ -115,7 +115,8 @@ R="${GITHUB_REPOSITORY:?}"
 OWNER="${OWNER:-eduardanghel}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # Every body goes to gh as a file, through gh_body: a deploy failure's log tail, for one,
-# is untrusted and can be long (gh_body.sh says why).
+# is untrusted and can be long (gh_body.sh says why). Every temp file goes in $BODIES too,
+# so the EXIT trap gh_body.sh sets removes them all.
 # shellcheck source=pipeline/scripts/gh_body.sh
 . "$HERE/gh_body.sh"
 # Protected scripts (they guard the security model) stay in .github/workflows/scripts. Agent
@@ -194,7 +195,7 @@ own_bug() {  # $1 = step, $2 = issue number
 collect_followups() {  # $1 = PR
   local err rc bug
   if [ "$DRY_RUN" = true ]; then log "→ python3 collect-followups.py $1"; fi
-  err=$(mktemp)
+  err=$(mktemp -p "$BODIES")
   rc=0; DRY_RUN="$DRY_RUN" python3 -I "$HERE/collect-followups.py" "$1" 2>"$err" || rc=$?
   cat "$err" >&2   # either way: a retry that then succeeded still says what failed
   if [ "$rc" -ne 0 ]; then
@@ -229,7 +230,7 @@ fi
 # still go to gh. Below MIN_BUDGET requests left, the pass starts and merges nothing: the
 # 3-hourly cron and the next run's wake-up pick things up after the reset.
 MIN_BUDGET=200
-SNAP_FILE=$(mktemp)
+SNAP_FILE=$(mktemp -p "$BODIES")
 take_snapshot() {
   python3 -I "$HERE/snapshot.py" --stop-below "$MIN_BUDGET" > "$SNAP_FILE" ||
     { log "couldn't read the pipeline state"; exit 1; }
@@ -279,7 +280,7 @@ file_capped() {  # $1 = mode, $2 = issue or PR
     log "#$2: the $1 agent hit its cap, but run $live; filing no pipeline bug until it ends"
     return
   fi
-  err=$(mktemp); logs=$(mktemp)
+  err=$(mktemp -p "$BODIES"); logs=$(mktemp -p "$BODIES")
   echo "run ended without a result $MAX_ATTEMPTS times" > "$err"
   while read -r id url status conclusion; do
     [ -n "$id" ] || continue
@@ -384,7 +385,7 @@ apply_plan() {
     return
   fi
   for f in $files; do
-    tmp=$(mktemp)
+    tmp=$(mktemp -p "$BODIES")
     gh api "repos/$R/contents/$f?ref=staging" -H "Accept: application/vnd.github.raw" > "$tmp"
     if [ "$DRY_RUN" = true ]; then log "→ apply $f"; else PLAN_ISSUE="$1" python3 -I "$HERE/apply-plan.py" "$tmp"; fi
     if [ "${3:-}" != keep-open ]; then
@@ -472,9 +473,9 @@ fi
 # priority issues holding the pipeline, which the start list reads, and the merged
 # corrections still to apply, which step 3 reads. It's given the items with runs in flight
 # (this pass hasn't started any yet): they're held too, and released once their runs end.
-hold_file=$(mktemp); corrections_file=$(mktemp)
+hold_file=$(mktemp -p "$BODIES"); corrections_file=$(mktemp -p "$BODIES")
 # tee streams what it does to the log as it goes, so a failure part-way still shows it.
-hold_log=$(mktemp)
+hold_log=$(mktemp -p "$BODIES")
 in_flight=$(snap '[.runs[] | select(.number != null) | .number] | unique | map(tostring) | join(" ")')
 DRY_RUN="$DRY_RUN" HOLD_ACTIVE_FILE="$hold_file" HOLD_CORRECTIONS_FILE="$corrections_file" HOLD_IN_FLIGHT="$in_flight" \
   python3 -I "$HERE/hold.py" | tee "$hold_log"
@@ -519,7 +520,7 @@ fi
 # died at once wakes nobody. A fresh build or verify counts towards the cap, as it's most
 # likely a real run; a fresh PR doesn't, as most are just a comment landing.
 # Written to a file from a top-level call, so set -e holds.
-fresh_file=$(mktemp)
+fresh_file=$(mktemp -p "$BODIES")
 snap -r --argjson cut "$((pass_start - 120))" '
   def t: (. // "1970-01-01T00:00:00Z") | fromdateiso8601;
   (.recent_runs // []) as $done
@@ -766,7 +767,7 @@ count_undeployed() {
     return
   fi
   # A file, not a pipe into the loop, so a failing git log stops the pass instead of counting 0.
-  merges=$(mktemp)
+  merges=$(mktemp -p "$BODIES")
   git log --merges --first-parent --format='%H %s' "$last..$STAGING" > "$merges"
   # Merged PRs the snapshot knows aren't agent PRs.
   others=$(snap -c '[.merged_prs[] | select(.headRefName | test("^claude/issue-[0-9]+$") | not) | .number]')
@@ -892,7 +893,7 @@ while read -r n merged; do
     log "#$n: not applying the corrections file from #$merged while its pipeline bug is open"; continue
   fi
   log "#$n: applying the corrections file from #$merged"
-  out=$(mktemp); err=$(mktemp)
+  out=$(mktemp -p "$BODIES"); err=$(mktemp -p "$BODIES")
   set +e; (set -e; apply_plan "$n" "$merged" keep-open) >"$out" 2>"$err"; rc=$?; set -e
   cat "$out"; cat "$err" >&2
   if [ "$rc" = 0 ]; then
@@ -921,7 +922,7 @@ failed_batch() {  # $1 = the failed deploy's SHA, $2 = its run's URL
     echo "No staging deploy has succeeded on record, so the suspects are every merge since the last known good deploy (unknown). The failed run is $2."
     return
   fi
-  list=$(mktemp)
+  list=$(mktemp -p "$BODIES")
   if ! git fetch --quiet origin "+refs/heads/staging:$STAGING" ||
      ! git log --merges --first-parent --format=%s "$good..$1" > "$list"; then
     echo "Couldn't read staging's history from ${good:0:7} to ${1:0:7}. The failed run is $2."
@@ -1074,7 +1075,7 @@ while IFS= read -r ms; do
     if [ "$(gh issue list -R "$R" --label release --state all --limit 100 --json title | jq --arg t "Release ${ms%% *} to prod" '[.[] | select(.title == $t)] | length')" = 0 ]; then
       if ! side_step_ok release-email; then log "not sending the $ms release email while its pipeline bug is open"; continue; fi
       # The subshell has set -e on, so any failing step stops it and lands here.
-      err=$(mktemp)
+      err=$(mktemp -p "$BODIES")
       set +e; (set -e; release_email "$ms") 2>"$err"; rc=$?; set -e
       cat "$err" >&2
       if [ "$rc" != 0 ]; then
@@ -1107,7 +1108,7 @@ if [ -n "$notes" ]; then
     if ! side_step_ok prod-notes; then
       log "not posting the prod notes on #$n while their pipeline bug is open"
     else
-      err=$(mktemp)
+      err=$(mktemp -p "$BODIES")
       set +e; (set -e; post_notes "$n" "$release") 2>"$err"; rc=$?; set -e
       cat "$err" >&2
       if [ "$rc" != 0 ]; then
@@ -1369,13 +1370,12 @@ verify_deployed() {  # $1 = the merge commit; fails unless the last good deploy 
   if [ "$staging_read" != ok ]; then why_not="couldn't read staging's history"; return 1; fi
   # 1 means it isn't an ancestor, and anything else an error: either way, not yet.
   local err rc=0
-  err=$(mktemp)
+  err=$(mktemp -p "$BODIES")
   git merge-base --is-ancestor "$1" "$good" 2>"$err" || rc=$?
   if [ "$rc" = 1 ]; then why_not="its merge isn't deployed yet (${1:0:7} isn't in ${good:0:7})"
   elif [ "$rc" != 0 ]; then
     why_not="couldn't tell whether ${1:0:7} is in ${good:0:7} (git: $(head -c 300 "$err" | tr '\n' ' '))"
   fi
-  rm -f "$err"
   [ "$rc" = 0 ]
 }
 verify_after() {  # $1 = issue: the latest "verify again after" epoch, or nothing
@@ -1514,7 +1514,7 @@ build_start_list() {
          | sort_by(.number) | .[:1][] | "triage ordinary \(.number)"'
 }
 # Written from a top-level call, not $( ), so set -e holds and a failing read stops the pass.
-start_list=$(mktemp)
+start_list=$(mktemp -p "$BODIES")
 build_start_list > "$start_list"
 # fd 3, so a gh call in a start function can't read the list from stdin.
 n_started=0

@@ -101,7 +101,7 @@ elif verb == "pr list":
     data = [it for it in state["prs"] if matches(it, "OPEN")]
 elif verb in ("issue view", "pr view"):
     data = find(pos[0], pos[2])
-elif verb in ("issue comment", "issue edit"):
+elif verb in ("issue comment", "issue edit", "pr comment", "pr edit"):
     # Writes, which only reach here when DRY_RUN is off. FAKE_GH_FAIL lists the verbs that
     # fail, as gh does on a 502.
     if verb in os.environ.get("FAKE_GH_FAIL", "").split(","):
@@ -186,10 +186,18 @@ if sys.argv[1] in os.environ.get("FAKE_COLLECT_FAIL", "").split():
     sys.exit(f"collect-followups: gh pr view failed: HTTP 502 for #{sys.argv[1]}")
 """
 
+# The orchestrator's temp files go when the pass ends, so the error file is recorded as a
+# copy that outlasts it.
 FAKE_PIPELINE_BUG = """import json, os, shutil, sys
 if os.environ.get("FAKE_BUG_ARGS"):
+    args = sys.argv[1:]
+    if "--error-file" in args:
+        i = args.index("--error-file") + 1
+        kept = f"{os.environ['FAKE_BUG_ARGS']}.{os.getpid()}.error"
+        shutil.copy(args[i], kept)
+        args[i] = kept
     with open(os.environ["FAKE_BUG_ARGS"], "a") as f:
-        f.write(json.dumps(sys.argv[1:]) + "\\n")
+        f.write(json.dumps(args) + "\\n")
 if "--open-steps" in sys.argv:
     sys.stdout.write(os.environ.get("FAKE_OPEN_STEPS", ""))
     sys.exit(int(os.environ.get("FAKE_OPEN_STEPS_RC", "0")))
@@ -1947,6 +1955,44 @@ def test_deploy_failure_bug_gets_its_body_as_a_file(tmp_path: Path) -> None:
     assert "--body-file <<< The staging deploy of t failed" in create
     assert line in create
     assert not (tmp_path / "pwned").exists()
+
+
+def test_parked_pipeline_fix_gets_its_comment_as_a_file(tmp_path: Path) -> None:
+    # PR #21 fixes pipeline bug #3 and its review has used every try. dispatch_capped
+    # parks it with a comment to Eddie on the PR, which reaches gh whole, in a file.
+    green = _green_prs((21, 3), labels=TRIES)
+    state = _state([_issue(3, "pipeline", "bug")], prs=green["prs"])
+    state["runs"]["ci.yml"] = green["ci"]
+    result, calls = _run(tmp_path, state, DRY_RUN="false")
+    assert result.returncode == 10, result.stderr
+    comments = [c for c in calls if c.startswith(("pr comment", "issue comment"))]
+    assert comments == [
+        "pr comment 21 -R o/r --body-file <<< @eduardanghel The review agent failed 3 times"
+        " in a row without a result on this pipeline fix, so it's parked. The run logs are"
+        " in the Actions tab. Reply here to retry."
+    ]
+    assert "pr edit 21 -R o/r --add-label needs-human" in calls
+    assert not any(c.startswith("workflow run agent.yml") for c in calls)
+
+
+@pytest.mark.parametrize("case", ["quiet", "parked", "deploy-failure"])
+def test_temp_files_go_when_the_pass_ends(tmp_path: Path, case: str) -> None:
+    # Every temp file the pass makes lives in $BODIES, which its EXIT trap removes.
+    if case == "quiet":
+        state = _state([])
+    elif case == "parked":
+        green = _green_prs((21, 3), labels=TRIES)
+        state = _state([_issue(3, "pipeline", "bug")], prs=green["prs"])
+        state["runs"]["ci.yml"] = green["ci"]
+    else:
+        state = _state([])
+        _broken(state)
+        state["failed_log"] = "Error: boom\n"
+    tmpdir = tmp_path / "tmpdir"
+    tmpdir.mkdir()
+    result, _ = _run(tmp_path / "run", state, DRY_RUN="false", TMPDIR=str(tmpdir))
+    assert result.returncode in (0, 10), result.stderr
+    assert list(tmpdir.iterdir()) == []
 
 
 def test_no_gh_call_takes_a_body_on_its_command_line() -> None:
