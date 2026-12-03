@@ -113,14 +113,23 @@ if args[:2] == ["pr", "view"] and state.get("fail_view", 0) > 0:
     print("HTTP 502: Bad Gateway (https://api.github.com/graphql)", file=sys.stderr)
     sys.exit(1)
 archives = state.setdefault("archives", [])
+
+
+def fields(issues):
+    # As gh does: only the fields --json names, so a field dropped from it goes missing.
+    names = args[args.index("--json") + 1].split(",")
+    return [{k: v for k, v in issue.items() if k in names} for issue in issues]
+
+
 if args[:2] == ["pr", "view"]:
     pr_body = state.get("pr_body", "## Follow-ups\n- Retry the bank sync\n")
     out = json.dumps({"body": pr_body, "comments": []})
 elif args[:2] == ["issue", "list"] and "tracker-archive" in args:
-    out = json.dumps(archives)
+    out = json.dumps(fields(archives))
 elif args[:2] == ["issue", "list"]:
     open_trackers = [] if state["body"] is None else [state["body"]]
-    out = json.dumps([{"number": 88, "title": "Follow-ups", "body": b} for b in open_trackers])
+    trackers = [{"number": 88, "title": "Follow-ups", "body": b} for b in open_trackers]
+    out = json.dumps(fields(trackers))
 elif args[:2] == ["issue", "create"] and "tracker-archive" in args and state.get("fail_archive"):
     state["fail_archive"] -= 1
     with open(path, "w") as f:
@@ -467,6 +476,32 @@ def test_an_archive_written_by_anyone_else_doesnt_count(
         it.number: it.text for it in tracker.items(body) if it.ticked
     }
     assert state["archives"][0]["state"] == "OPEN"  # not ours to close
+
+
+def test_an_archive_listed_without_its_author_doesnt_count(
+    collect: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # archive() trusts an archive only by its author, so the listing has to ask for it. A
+    # listing without one holds nothing, and every line is archived again.
+    tracker = _tracker_module()
+    _, lines = tracker.rotate(_big_tracker())
+    ours = [
+        {"number": 150 + i, "state": "CLOSED", "body": text}
+        for i, text in enumerate(tracker.archive_bodies(88, lines))
+    ]
+    calls: list[tuple[str, ...]] = []
+
+    def gh(*args: str, retry: bool = True) -> str:
+        calls.append(args)
+        if args[:2] == ("issue", "list"):
+            return json.dumps(ours)
+        if args[:2] == ("issue", "create"):
+            return f"https://github.com/owner/repo/issues/{300 + len(calls)}"
+        return ""
+
+    monkeypatch.setattr(collect, "gh", gh)
+    collect.archive(88, lines)
+    assert sum(c[:2] == ("issue", "create") for c in calls) == len(ours)
 
 
 def test_a_failed_archive_still_lets_the_new_follow_ups_in(tmp_path: Path) -> None:
