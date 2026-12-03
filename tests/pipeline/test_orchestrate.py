@@ -577,6 +577,7 @@ def test_capped_run_tails_each_failed_job(tmp_path: Path) -> None:
         "displayTitle": "Agent build #1",
         "url": "https://x/runs/500",
         "status": "completed",
+        "conclusion": "failure",
         "event": "workflow_dispatch",
     }
     state["runs"]["agent.yml"] = [run]
@@ -598,11 +599,60 @@ def test_capped_run_tails_each_failed_job(tmp_path: Path) -> None:
     assert result.returncode == 10, result.stderr
     text = logs.read_text()
     assert "work: uv sync failed" in text
-    assert "=== https://x/runs/500, job work" in text
-    assert "=== https://x/runs/500, job publish" in text
+    assert "=== https://x/runs/500 (completed, failure), job work" in text
+    assert "=== https://x/runs/500 (completed, failure), job publish" in text
     assert "publish report line 199" in text
     assert "publish report line 149" not in text  # each job is capped on its own
     assert "brief should not be read" not in text
+
+
+def _capped_runs(*runs: tuple[int, str, str | None]) -> dict[str, Any]:
+    """A capped build of #1 whose last agent runs are (id, status, conclusion), newest first."""
+    state = _state([_issue(1, "ready", "kind:chunk", "attempt-1", "attempt-2", "attempt-3")])
+    state["runs"]["agent.yml"] = [
+        {
+            "databaseId": rid,
+            "displayTitle": "Agent build #1",
+            "url": f"https://x/runs/{rid}",
+            "status": status,
+            "conclusion": conclusion,
+            "event": "workflow_dispatch",
+        }
+        for rid, status, conclusion in runs
+    ]
+    return state
+
+
+def test_capped_run_header_shows_status_and_conclusion(tmp_path: Path) -> None:
+    # Without them a bug filed against a cancelled run read like one against a failure.
+    state = _capped_runs((502, "completed", "cancelled"), (501, "completed", "failure"))
+    state["run_jobs"] = {"501": [{"databaseId": 61, "name": "work", "conclusion": "failure"}]}
+    state["job_logs"] = {"61": "work: boom\n"}
+    logs = tmp_path / "bug-logs.txt"
+    result, _ = _run(tmp_path, state, FAKE_BUG_LOGS=str(logs))
+    assert result.returncode == 10, result.stderr
+    text = logs.read_text()
+    assert "=== https://x/runs/502 (completed, cancelled; last 50 lines" in text
+    assert "=== https://x/runs/501 (completed, failure), job work (last 50 lines" in text
+
+
+def test_capped_run_still_in_flight_files_no_bug(tmp_path: Path) -> None:
+    # #357's bug was filed while its last run was still going: the run had handed back
+    # (publish done, so it no longer holds its item) but hadn't completed. --log-failed had
+    # nothing to show, and the empty bug paused every build. The run wakes us when it ends.
+    state = _capped_runs((503, "in_progress", None), (502, "completed", "failure"))
+    state["run_jobs"] = {
+        "503": [
+            {"databaseId": 71, "name": "work", "status": "completed", "conclusion": "failure"},
+            {"databaseId": 72, "name": "publish", "status": "completed", "conclusion": "success"},
+        ]
+    }
+    args = tmp_path / "bug-args.jsonl"
+    result, _ = _run(tmp_path, state, FAKE_BUG_ARGS=str(args))
+    assert result.returncode == 0, result.stderr
+    assert not args.exists() or _bug_calls(args) == []
+    assert "#1: the build agent hit its cap, but run 503 is still in_progress" in result.stdout
+    assert "waits on pipeline bug" not in result.stdout
 
 
 def _bug_calls(path: Path) -> list[list[str]]:

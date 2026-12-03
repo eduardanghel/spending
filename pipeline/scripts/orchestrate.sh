@@ -106,7 +106,7 @@
 set -euo pipefail
 AGAIN=10
 POLL=11
-# Set by dispatch_capped, apply_plan, ask_pr and the start list when they filed a pipeline
+# Set by file_capped, dispatch_capped, apply_plan, ask_pr and the start list when they filed a pipeline
 # bug or asked Eddie instead of acting. These functions are never called from if/||/&&, because bash turns off
 # set -e inside them there.
 asked=false
@@ -261,29 +261,40 @@ fi
 # fault, so they share one bug, and each later item adds itself to it. The mode pauses at
 # once, for the rest of this pass too.
 file_capped() {  # $1 = mode, $2 = issue or PR
-  local err logs id url bug jobs jid jname
+  local err logs id url status conclusion bug jobs jid jname runs live head
+  # The last three runs, newest first. A run that has handed back no longer holds its item,
+  # but may still be going: then --log-failed has nothing for it yet and the bug would be
+  # empty. Its hand-back job wakes a pass that waits for it to finish, which files the bug.
+  runs=$(gh run list -R "$R" --workflow agent.yml --limit 100 --json databaseId,displayTitle,url,status,conclusion |
+    jq -r --arg t "Agent $1 #$2" '[.[] | select(.displayTitle == $t)][:3][] | "\(.databaseId) \(.url) \(.status) \(.conclusion // "none")"')
+  live=$(awk 'NF && $3 != "completed" { print $1 " is still " $3; exit }' <<<"$runs")
+  if [ -n "$live" ]; then
+    log "#$2: the $1 agent hit its cap, but run $live; filing no pipeline bug until it ends"
+    return
+  fi
   err=$(mktemp); logs=$(mktemp)
   echo "run ended without a result $MAX_ATTEMPTS times" > "$err"
-  gh run list -R "$R" --workflow agent.yml --limit 100 --json databaseId,displayTitle,url |
-    jq -r --arg t "Agent $1 #$2" '[.[] | select(.displayTitle == $t)][:3][] | "\(.databaseId) \(.url)"' |
-    while read -r id url; do
-      # Each failed job gets its own tail. Tailing the whole run showed only publish's
-      # Report, which comes last and buried the work job's error.
-      jobs=$(gh run view "$id" -R "$R" --json jobs </dev/null 2>/dev/null \
-               --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | "\(.databaseId) \(.name)"') || jobs=""
-      if [ -z "$jobs" ]; then
-        echo "=== $url (last 50 lines of the failed steps)"
-        { gh run view "$id" -R "$R" --log-failed </dev/null 2>/dev/null || true; } | tail -n 50 | cut -c1-300
-        continue
-      fi
-      while read -r jid jname; do
-        echo "=== $url, job $jname (last 50 lines of its failed steps)"
-        { gh run view --job "$jid" -R "$R" --log-failed </dev/null 2>/dev/null || true; } | tail -n 50 | cut -c1-300
-      done <<<"$jobs"
-    done > "$logs"
+  while read -r id url status conclusion; do
+    [ -n "$id" ] || continue
+    head="$url ($status, $conclusion"
+    # Each failed job gets its own tail. Tailing the whole run showed only publish's
+    # Report, which comes last and buried the work job's error.
+    jobs=$(gh run view "$id" -R "$R" --json jobs </dev/null 2>/dev/null \
+             --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | "\(.databaseId) \(.name)"') || jobs=""
+    if [ -z "$jobs" ]; then
+      echo "=== $head; last 50 lines of the failed steps)"
+      { gh run view "$id" -R "$R" --log-failed </dev/null 2>/dev/null || true; } | tail -n 50 | cut -c1-300
+      continue
+    fi
+    while read -r jid jname; do
+      echo "=== $head), job $jname (last 50 lines of its failed steps)"
+      { gh run view --job "$jid" -R "$R" --log-failed </dev/null 2>/dev/null || true; } | tail -n 50 | cut -c1-300
+    done <<<"$jobs"
+  done <<<"$runs" > "$logs"
   bug=$(file_bug "agent-$1" "$err" "$logs" "$2")
   log "#$2: the $1 agent ended without a result $MAX_ATTEMPTS times; it waits on pipeline bug #$bug"
   open_steps=$(printf '%s\nagent-%s\n' "$open_steps" "$1" | sed '/^$/d' | sort -u)
+  asked=true
 }
 
 # Whether an issue, or a PR's issue, is labelled pipeline, read from the snapshot.
@@ -329,10 +340,10 @@ dispatch_capped() {  # $1 = mode, $2 = number, $3 = pr|issue
     if is_pipeline_work "$2" "$3"; then
       act gh "$3" edit "$2" -R "$R" --add-label needs-human
       act gh "$3" comment "$2" -R "$R" --body "@$OWNER The $1 agent failed $MAX_ATTEMPTS times in a row without a result on this pipeline fix, so it's parked. The run logs are in the Actions tab. Reply here to retry."
+      asked=true
     else
       file_capped "$1" "$2"
     fi
-    asked=true
     return
   fi
   if mode_paused "$1" "$2" "$3"; then return; fi
@@ -482,11 +493,12 @@ while read -r n m published at; do
 done < <(snap '.runs[] | select(.number != null)
            | "\(.number) \(.mode) \(.publish_done) \(.updatedAt // "1970-01-01T00:00:00Z" | fromdateiso8601)"')
 n_runs=$(snap '.runs | length')
-# A full page of runs may hide more. Then the count, and which items have a run, can't be
-# trusted: nothing starts, and no item loses its in-progress label for want of a listed run.
+# A full page of runs may hide more, and a run index that lags the newest runs misses
+# them. Then the count, and which items have a run, can't be trusted: nothing starts, and
+# no item loses its in-progress label for want of a listed run.
 runs_complete=$(snap '.runs_complete')
 if [ "$runs_complete" != true ]; then
-  log "couldn't list every agent run in flight (a page came back full); starting nothing this pass"
+  log "couldn't list every agent run in flight (a page came back full, or the run index is behind the newest runs); starting nothing this pass"
   [ "$n_runs" -ge "$MAX_RUNS" ] || n_runs=$MAX_RUNS
 fi
 # An item an earlier pass started may have a run that isn't listed yet. Its labels then
@@ -1214,7 +1226,6 @@ start_issue() {  # $1 = issue, $2 = urgent|ordinary
     fi
     # The new pipeline bug goes first on the next pass.
     file_capped "$mode" "$n"
-    asked=true
     return
   fi
   if mode_paused "$mode" "$n" issue; then return; fi
