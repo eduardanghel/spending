@@ -114,6 +114,10 @@ asked=false
 R="${GITHUB_REPOSITORY:?}"
 OWNER="${OWNER:-eduardanghel}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# Every body goes to gh as a file, through gh_body: a deploy failure's log tail, for one,
+# is untrusted and can be long (gh_body.sh says why).
+# shellcheck source=pipeline/scripts/gh_body.sh
+. "$HERE/gh_body.sh"
 # Protected scripts (they guard the security model) stay in .github/workflows/scripts. Agent
 # runs copy them next to this script; everywhere else they're at the repo root. The protected
 # copy is looked for first, so a pipeline/ script of the same name can never stand in for it.
@@ -138,6 +142,9 @@ DRY_RUN="${DRY_RUN:-false}"
 
 log() { echo "orchestrator: $*"; }
 act() { log "→ $*"; [ "$DRY_RUN" = true ] || "$@"; }
+# act for a gh call with a body, which goes as its last argument: gh_body hands it to gh as
+# a file. The log shows the text where the file goes.
+act_body() { log "→ gh ${*:1:$#-1} --body-file <<< ${!#}"; [ "$DRY_RUN" = true ] || gh_body "$@"; }
 count_labels() { jq -r --arg p "$1" '[.labels[].name | select(startswith($p))] | length'; }
 has_label() { jq -e --arg l "$1" '[.labels[].name] | index($l) != null' >/dev/null; }
 # gh workflow run returns before the run is listed. Wait until it is, or an orchestrator
@@ -339,7 +346,7 @@ dispatch_capped() {  # $1 = mode, $2 = number, $3 = pr|issue
   if [ "$tries" -ge "$MAX_ATTEMPTS" ]; then
     if is_pipeline_work "$2" "$3"; then
       act gh "$3" edit "$2" -R "$R" --add-label needs-human
-      act gh "$3" comment "$2" -R "$R" --body "@$OWNER The $1 agent failed $MAX_ATTEMPTS times in a row without a result on this pipeline fix, so it's parked. The run logs are in the Actions tab. Reply here to retry."
+      act_body "$3" comment "$2" -R "$R" "@$OWNER The $1 agent failed $MAX_ATTEMPTS times in a row without a result on this pipeline fix, so it's parked. The run logs are in the Actions tab. Reply here to retry."
       asked=true
     else
       file_capped "$1" "$2"
@@ -354,7 +361,7 @@ dispatch_capped() {  # $1 = mode, $2 = number, $3 = pr|issue
 
 ask_pr() {  # $1 = PR, $2 = why Eddie is needed
   act gh pr edit "$1" -R "$R" --add-label needs-human
-  act gh pr comment "$1" -R "$R" --body "@$OWNER $2 Reply here with how to proceed, and your reply re-queues it."
+  act_body pr comment "$1" -R "$R" "@$OWNER $2 Reply here with how to proceed, and your reply re-queues it."
   asked=true
 }
 
@@ -371,7 +378,7 @@ apply_plan() {
     files=$(gh pr view "$2" -R "$R" --json files --jq '.files[].path | select(endswith(".issues.json"))' | head -1)
   fi
   if [ -z "$files" ]; then
-    act gh issue comment "$1" -R "$R" --body "@$OWNER The plan PR #$2 merged without a \`docs/plans/*.issues.json\` file, so no issues were created. Needs a look."
+    act_body issue comment "$1" -R "$R" "@$OWNER The plan PR #$2 merged without a \`docs/plans/*.issues.json\` file, so no issues were created. Needs a look."
     act gh issue edit "$1" -R "$R" --add-label needs-human
     asked=true
     return
@@ -659,8 +666,8 @@ merge_pr() {  # $1 = PR, $2 = the files it changes
   fi
   title=$(jq -r .title <<<"$info")
   why=$(jq -r .body <<<"$info" | sed -n 's/^<!-- why: \(.*\) -->$/\1/p' | head -1)
-  act gh pr merge "$pr" -R "$R" --merge --delete-branch --match-head-commit "$sha" \
-    --subject "$title (#$pr)" --body "${why:-Merged after CI and an independent agent review.}"
+  act_body pr merge "$pr" -R "$R" --merge --delete-branch --match-head-commit "$sha" \
+    --subject "$title (#$pr)" "${why:-Merged after CI and an independent agent review.}"
   # The merge has happened, so nothing here may stop the pass before the deploy.
   branch=$(jq -r .headRefName <<<"$info")
   if [[ "$branch" =~ ^claude/issue-([0-9]+)$ ]]; then
@@ -669,7 +676,7 @@ merge_pr() {  # $1 = PR, $2 = the files it changes
       apply_plan "$issue" "$pr"   # if it asked Eddie, step 3 now skips the issue
     else
       act gh issue edit "$issue" -R "$R" --add-label verifying --remove-label ready
-      act gh issue comment "$issue" -R "$R" --body "Merged in #$pr. It will be verified on staging after the deploy."
+      act_body issue comment "$issue" -R "$R" "Merged in #$pr. It will be verified on staging after the deploy."
       # A corrections file in Eddie's correction is applied by step 3 on a later pass.
     fi
   fi
@@ -791,7 +798,7 @@ gate_held() {  # $1 = PR, $2 = why it waits; uses $info
   if has_label gate-held <<<"$info"; then return 0; fi
   age=$(jq -r '(now - ((.updatedAt // "1970-01-01T00:00:00Z") | fromdateiso8601)) | floor' <<<"$info")
   [ "$age" -gt 3600 ] || return 0
-  if ! act gh pr comment "$1" -R "$R" --body "@$OWNER PR #$1 is approved and green, but it has waited over an hour to merge because $2. It merges by itself once that clears. If it never does, something needs a look."; then
+  if ! act_body pr comment "$1" -R "$R" "@$OWNER PR #$1 is approved and green, but it has waited over an hour to merge because $2. It merges by itself once that clears. If it never does, something needs a look."; then
     log "PR #$1: couldn't tell Eddie it's held; trying again next pass"; return 0
   fi
   if ! act gh label create gate-held -R "$R" --color EDEDED --force >/dev/null ||
@@ -889,7 +896,7 @@ while read -r n merged; do
   set +e; (set -e; apply_plan "$n" "$merged" keep-open) >"$out" 2>"$err"; rc=$?; set -e
   cat "$out"; cat "$err" >&2
   if [ "$rc" = 0 ]; then
-    act gh issue comment "$n" -R "$R" --body "Applied the corrections file from #$merged: the issues it rewrote or retired are updated.
+    act_body issue comment "$n" -R "$R" "Applied the corrections file from #$merged: the issues it rewrote or retired are updated.
 <!-- corrections-applied: $merged -->"
   else
     { echo "corrections-apply: applying the corrections file from #$merged failed"; echo; cat "$err"; } > "$err.error"
@@ -962,7 +969,7 @@ if [ "$deploy_busy" = false ] && [ -n "$last" ] && [ "$last_ok" = false ]; then
       back+=(--remove-label "$l")
     done
     act gh issue edit "$fixing" -R "$R" "${back[@]}"
-    act gh issue comment "$fixing" -R "$R" --body "The staging deploy failed again at $(jq -r '.headSha[:7]' <<<"$last") ($conclusion): $(jq -r .url <<<"$last"). Back to a build."
+    act_body issue comment "$fixing" -R "$R" "The staging deploy failed again at $(jq -r '.headSha[:7]' <<<"$last") ($conclusion): $(jq -r .url <<<"$last"). Back to a build."
     exit $AGAIN
   fi
   # The newest decisive deploy ended in anything but success: the newest one, or one
@@ -974,9 +981,9 @@ if [ "$deploy_busy" = false ] && [ -n "$last" ] && [ "$last_ok" = false ]; then
     logs=$(gh run view "$id" -R "$R" --log-failed 2>/dev/null | tail -n 150 | cut -c1-300 || true)
     ms=$(gh api "repos/$R/milestones?state=open&sort=due_on" --jq 'sort_by(.title) | .[0].title // empty')
     # shellcheck disable=SC2016
-    act gh issue create -R "$R" --label ready --label bug --label deploy-failure ${ms:+--milestone "$ms"} \
+    act_body issue create -R "$R" --label ready --label bug --label deploy-failure ${ms:+--milestone "$ms"} \
       --title "Staging deploy failed at ${sha:0:7}" \
-      --body "$(printf 'The staging deploy of %s failed: %s\n\nThis includes the acceptance tests, which run after the deploy. Find the root cause and fix it. Use `gcloud logging read` and Error Reporting on the staging project if it fails at runtime.\n\n**What this deploy took**\n\n%s\n\n<details><summary>Failed step log (tail)</summary>\n\n```\n%s\n```\n</details>' "$sha" "$url" "$batch" "$logs")"
+      "$(printf 'The staging deploy of %s failed: %s\n\nThis includes the acceptance tests, which run after the deploy. Find the root cause and fix it. Use `gcloud logging read` and Error Reporting on the staging project if it fails at runtime.\n\n**What this deploy took**\n\n%s\n\n<details><summary>Failed step log (tail)</summary>\n\n```\n%s\n```\n</details>' "$sha" "$url" "$batch" "$logs")"
     exit $AGAIN
   fi
 fi
@@ -1043,7 +1050,7 @@ $notes_marker"
     fi
   fi
   ensure_label release 1D76DB
-  act gh issue create -R "$R" --label release --milestone "$ms" --title "Release ${ms%% *} to prod" --body "@$OWNER **$ms** is complete and verified on staging. You can promote it to prod whenever you like.
+  act_body issue create -R "$R" --label release --milestone "$ms" --title "Release ${ms%% *} to prod" "@$OWNER **$ms** is complete and verified on staging. You can promote it to prod whenever you like.
 
 $before**Deploy:** run \`make promote\` in the repo. It shows exactly what goes, asks you to confirm, fast-forwards \`main\` and starts *Deploy prod*.
 
@@ -1086,10 +1093,10 @@ done <<<"$milestones"
 post_notes() {  # $1 = issue number, $2 = its body
   local body
   body=$(jq -r '.body // "" | gsub("[\r\n]*<!-- prod-notes: [0-9]+ -->[\r\n]*"; "")' <<<"$2")
-  act gh issue comment "$1" -R "$R" --body "@$OWNER the next prod deploy needs these steps.
+  act_body issue comment "$1" -R "$R" "@$OWNER the next prod deploy needs these steps.
 
 $(notes_section)"
-  act gh issue edit "$1" -R "$R" --body "$body
+  act_body issue edit "$1" -R "$R" "$body
 
 $notes_marker"
 }
@@ -1127,7 +1134,7 @@ while read -r n p; do
   [ "$said" -eq 0 ] || continue
   log "#$n: its PR #$p was merged by hand; sending it to verification"
   act gh issue edit "$n" -R "$R" --add-label verifying --remove-label ready
-  act gh issue comment "$n" -R "$R" --body "Merged in #$p. It will be verified on staging after the deploy."
+  act_body issue comment "$n" -R "$R" "Merged in #$p. It will be verified on staging after the deploy."
   moved=true
 done < <(snap '.merged_prs[] | select(.headRefName | test("^claude/issue-[0-9]+$")) | "\(.headRefName | ltrimstr("claude/issue-")) \(.number)"' |
          awk '!seen[$1]++')
@@ -1221,7 +1228,7 @@ start_issue() {  # $1 = issue, $2 = urgent|ordinary
   if [ "$a" -ge "$MAX_ATTEMPTS" ]; then
     if has_label pipeline <<<"$issue"; then
       act gh issue edit "$n" -R "$R" --add-label needs-human
-      act gh issue comment "$n" -R "$R" --body "@$OWNER The agent tried to fix this pipeline bug $MAX_ATTEMPTS times without producing a PR. The failure's logs are in the issue, and the run logs are linked in the comments above. Reply here with guidance and it will try again."
+      act_body issue comment "$n" -R "$R" "@$OWNER The agent tried to fix this pipeline bug $MAX_ATTEMPTS times without producing a PR. The failure's logs are in the issue, and the run logs are linked in the comments above. Reply here with guidance and it will try again."
       return
     fi
     # The new pipeline bug goes first on the next pass.

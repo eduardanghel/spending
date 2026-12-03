@@ -9,6 +9,7 @@ the tests assert on those lines.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from datetime import UTC, datetime
@@ -23,13 +24,21 @@ FAKE_GH = r"""#!/usr/bin/env python3
 import json, os, re, subprocess, sys
 
 args = sys.argv[1:]
+# A --body-file is logged as the text it holds, as act logs it, since the file is gone by
+# the time a test looks.
+logged = list(args)
+if "--body-file" in args:
+    i = args.index("--body-file") + 1
+    with open(args[i]) as f:
+        logged[i] = "<<< " + f.read()
 with open(os.environ["FAKE_LOG"], "a") as f:
-    f.write(" ".join(a.replace("\n", " ") for a in args) + "\n")  # one line per call
+    f.write(" ".join(a.replace("\n", " ") for a in logged) + "\n")  # one line per call
 with open(os.environ["FAKE_STATE"]) as f:
     state = json.load(f)
 
 VALUED = {"-R", "--label", "--state", "--json", "--jq", "--limit", "--workflow", "--commit",
-          "--branch", "--status", "--head", "--milestone", "-H", "--search", "--job"}
+          "--branch", "--status", "--head", "--milestone", "-H", "--search", "--job",
+          "--body-file", "--title"}
 pos, opts = [], {}
 i = 0
 while i < len(args):
@@ -75,6 +84,12 @@ if verb == "run list":
     if one("--status") is not None:  # gh takes a conclusion here too, such as success
         data = [r for r in data if one("--status") in (r.get("status"), r.get("conclusion"))]
     data = data[: int(one("--limit", "20"))]
+elif verb == "run view" and "--log-failed" in args and one("--job") is None:
+    sys.stdout.write(state.get("failed_log", ""))
+    sys.exit(0)
+elif verb == "issue create":  # a write, as below
+    print("https://github.com/o/r/issues/99")
+    sys.exit(0)
 elif verb == "run view" and one("--job") is not None:
     sys.stdout.write(state.get("job_logs", {}).get(one("--job"), ""))
     sys.exit(0)
@@ -306,7 +321,7 @@ def _run(
     scripts = tmp_path / "scripts"
     scripts.mkdir(parents=True)
     shutil.copy(SCRIPTS / "orchestrate.sh", scripts / "orchestrate.sh")
-    for name in ("snapshot.py", "gh_retry.py"):
+    for name in ("snapshot.py", "gh_retry.py", "gh_body.sh"):
         shutil.copy(SCRIPTS / name, scripts / name)
     (scripts / "pipeline_bug.py").write_text(FAKE_PIPELINE_BUG)
     (scripts / "hold.py").write_text(FAKE_HOLD)
@@ -1740,7 +1755,7 @@ def test_pipeline_fix_still_waits_for_a_full_deploy_queue(tmp_path: Path) -> Non
     assert _merged(result) == []
 
 
-GATE_NOTE = "gh pr comment 40 -R o/r --body @eduardanghel PR #40 is approved and green"
+GATE_NOTE = "gh pr comment 40 -R o/r --body-file <<< @eduardanghel PR #40 is approved and green"
 
 
 def test_eddie_hears_of_a_pr_held_by_a_gate_for_an_hour(tmp_path: Path) -> None:
@@ -1915,6 +1930,30 @@ def test_deploy_failure_lists_batch(tmp_path: Path) -> None:
     result, _ = _run(tmp_path / "d", state)
     assert result.returncode == 0, result.stderr
     assert not any(a.startswith("gh issue create") for a in _acts(result))
+
+
+def test_deploy_failure_bug_gets_its_body_as_a_file(tmp_path: Path) -> None:
+    # The failed step's log is untrusted and can be long, so it reaches gh in a file, never
+    # on the command line, and arrives exactly as it was.
+    state = _state([])
+    _broken(state)
+    line = "Error: $(touch pwned) `id` \"quoted\" 'single' ${HOME} \\n"
+    state["failed_log"] = line + "\n"
+    result, calls = _run(tmp_path, state, DRY_RUN="false")
+    assert result.returncode == 10, result.stderr
+    (create,) = [c for c in calls if c.startswith("issue create")]
+    assert " --body " not in create
+    assert "--label deploy-failure" in create
+    assert "--body-file <<< The staging deploy of t failed" in create
+    assert line in create
+    assert not (tmp_path / "pwned").exists()
+
+
+def test_no_gh_call_takes_a_body_on_its_command_line() -> None:
+    # Every body goes through act_body and gh_body, so none can hit the 128 KiB cap on one
+    # argument or carry untrusted text on the command line.
+    text = (SCRIPTS / "orchestrate.sh").read_text()
+    assert not re.findall(r"--body[ =]", text)
 
 
 def test_newer_green_deploy_clears_broken(tmp_path: Path) -> None:
@@ -2766,11 +2805,11 @@ def test_open_release_issue_gets_the_pending_notes_once(tmp_path: Path) -> None:
     acts = _note_acts(result)
     assert len(acts) == 2, acts
     comment, edit = acts
-    assert comment.startswith("gh issue comment 211 -R o/r --body ")
+    assert comment.startswith("gh issue comment 211 -R o/r --body-file <<< ")
     assert "**Before you deploy**" in comment
     assert "### Add the admin's older URL (#258)" in comment
     # The marker goes in the body, which every pass reads anyway, so no pass reads comments.
-    assert edit.startswith("gh issue edit 211 -R o/r --body Old body")
+    assert edit.startswith("gh issue edit 211 -R o/r --body-file <<< Old body")
     marker = edit[edit.index("<!-- prod-notes: ") :]
 
     # The next pass sees the marker and posts nothing.
@@ -2797,7 +2836,7 @@ def test_old_marker_goes_from_a_body_edited_on_the_web(tmp_path: Path) -> None:
     result, _ = _run(tmp_path, _state([_release(211, stale)]), **_notes(tmp_path, PROD_NOTES))
     assert result.returncode == 0, result.stderr
     (edit,) = _calls(result, "gh issue edit 211")
-    assert edit.startswith("gh issue edit 211 -R o/r --body Old body\n\n<!-- prod-notes: ")
+    assert edit.startswith("gh issue edit 211 -R o/r --body-file <<< Old body\n\n<!-- prod-notes: ")
 
 
 def test_no_notes_comment_without_pending_notes(tmp_path: Path) -> None:
