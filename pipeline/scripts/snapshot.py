@@ -260,9 +260,10 @@ def snapshot(repo: str, stop_below: int) -> dict[str, Any]:
 
     # Runs still going are listed by status, each status on its own, because a listing of
     # the latest runs drops a long build once enough shorter runs have finished after it.
-    # A full page may hide more, and then the count can't be trusted: runs_complete is
-    # false, and the orchestrator starts nothing and frees nothing. The jobs aren't read
-    # then either, so every run listed counts as still publishing.
+    # A full page may hide more, and an index that lags the newest runs (checked below)
+    # misses them. Either way the count can't be trusted: runs_complete is false, and the
+    # orchestrator starts nothing and frees nothing. The jobs aren't read then either, so
+    # every run listed counts as still publishing.
     live: list[dict[str, Any]] = []
     seen: set[int] = set()
     for status in LIVE_STATUSES:
