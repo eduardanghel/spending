@@ -7,9 +7,9 @@ stamps is numbered by position, as it always was. collect-followups.py stamps ea
 appends, with a number past the highest ever given.
 
 The tracker body is rewritten on every merge, and GitHub caps an issue body, so it can't
-grow forever. Once it passes THRESHOLD bytes, its ticked lines move to closed archive
-issues, ARCHIVE_MAX bytes at most each. Every line left behind is stamped first, so its
-number survives the lines above it going. The live body keeps a marker,
+grow forever. Once it passes THRESHOLD bytes, and its ticked lines add up to ROTATE_MIN,
+they move to closed archive issues, ARCHIVE_MAX bytes at most each. Every line left behind
+is stamped first, so its number survives the lines above it going. The live body keeps a marker,
 `<!-- tracker-last-item: N -->`, with the highest number given, so an archived item's
 number is never handed out again.
 
@@ -37,6 +37,9 @@ from dataclasses import dataclass
 THRESHOLD = 50_000
 # The most one archive issue holds, under that documented cap.
 ARCHIVE_MAX = 60_000
+# The least a rotation moves, in bytes of ticked lines. Without it, a tracker whose unticked
+# lines alone pass THRESHOLD would make a tiny archive issue on every merge after a triage.
+ROTATE_MIN = 10_000
 
 CHECKLIST = re.compile(r"^([ \t]*[-*+][ \t]+\[)([ xX])(\][ \t]+)(.*?)[ \t]*$")
 STAMP = re.compile(r"[ \t]*<!-- item: ([0-9]+) -->$")
@@ -138,7 +141,12 @@ def next_number(body: str) -> int:
 
 
 def needs_rotation(body: str) -> bool:
-    return len(body.encode()) > THRESHOLD
+    """Over THRESHOLD, with at least ROTATE_MIN bytes of ticked lines to move."""
+    if len(body.encode()) <= THRESHOLD:
+        return False
+    lines = _lines(body)
+    ticked = sum(len(lines[it.line].encode()) + 1 for it in items(body) if it.ticked)
+    return ticked >= ROTATE_MIN
 
 
 def rotate(body: str) -> tuple[str, list[str]]:

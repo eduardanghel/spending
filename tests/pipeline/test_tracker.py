@@ -177,6 +177,31 @@ def test_a_small_tracker_is_not_rotated(tracker: ModuleType) -> None:
     assert tracker.needs_rotation(_big(tracker))
 
 
+def _open_backlog(tracker: ModuleType, ticked: int) -> str:
+    """Over the threshold on unticked lines alone, plus `ticked` short ticked lines."""
+    lines = [
+        f"- [ ] Open follow-up {i}, long enough to fill the body {'.' * 60}" for i in range(800)
+    ]
+    lines += [f"- [x] Done {i:04d} (from #{i:04d})" for i in range(ticked)]
+    body = "Intro.\n\n" + "\n".join(lines) + "\n"
+    assert len(body.encode()) > tracker.THRESHOLD
+    return body
+
+
+def test_unticked_lines_alone_never_rotate(tracker: ModuleType) -> None:
+    assert not tracker.needs_rotation(_open_backlog(tracker, ticked=0))
+
+
+def test_too_little_ticked_waits_for_more(tracker: ModuleType) -> None:
+    # One triage ticking a few items would otherwise make a tiny archive on every merge.
+    few = _open_backlog(tracker, ticked=5)
+    assert not tracker.needs_rotation(few)
+    # Once the ticked lines add up to ROTATE_MIN bytes, they go.
+    line = len(b"- [x] Done 0000 (from #0000)\n")
+    enough = _open_backlog(tracker, ticked=tracker.ROTATE_MIN // line + 1)
+    assert tracker.needs_rotation(enough)
+
+
 def test_rotation_keeps_every_unticked_number(tracker: ModuleType) -> None:
     body = _big(tracker)
     live, _ = tracker.rotate(body)

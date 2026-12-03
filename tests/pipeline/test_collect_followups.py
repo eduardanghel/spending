@@ -343,6 +343,20 @@ def test_main_leaves_a_small_tracker_alone(tmp_path: Path) -> None:
     assert not any(c[:2] == ["issue", "edit"] for c in state["calls"])
 
 
+def test_a_big_open_backlog_with_little_ticked_makes_no_archive(tmp_path: Path) -> None:
+    # The unticked lines alone pass the threshold. One triage ticked a couple: they wait,
+    # rather than each merge making a tiny archive issue.
+    tracker = _tracker_module()
+    body = (
+        _big_tracker().replace("- [x]", "- [ ]").replace("- [ ] Follow-up 1,", "- [x] Follow-up 1,")
+    )
+    assert len(body.encode()) > tracker.THRESHOLD
+    proc, state = _main(tmp_path, drop=0, body=body)
+    assert proc.returncode == 0, proc.stderr
+    assert state["archives"] == []
+    assert state["body"].startswith(body.rstrip())
+
+
 def test_a_retry_after_a_part_way_rotation_loses_nothing(tmp_path: Path) -> None:
     # The archives were made, then every write of the tracker failed, so the run died.
     tracker = _tracker_module()
